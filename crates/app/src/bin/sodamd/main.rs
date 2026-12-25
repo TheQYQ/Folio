@@ -31,6 +31,7 @@ use std::{
     io,
     ops::{Range, RangeInclusive},
     path::{Component, Path, PathBuf},
+    process::ExitCode,
     sync::{
         Arc,
         atomic::{self, AtomicBool},
@@ -169,12 +170,17 @@ enum TextCommand {
     TaskStatus,
 }
 
-fn main() -> eframe::Result<()> {
+fn main() -> ExitCode {
     let mut prefs = sodamd_config::load();
+    let lang = if prefs.lang == "zh" {
+        Lang::Zh
+    } else {
+        Lang::En
+    };
     prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
     let (width, height) = prefs.window_size.unwrap_or((1040.0, 807.0));
     let zoom = prefs.zoom_factor;
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             // eframe builds the window before the app exists. Scaling the
             // requested size here and applying `zoom` in the creator keeps the
@@ -187,7 +193,9 @@ fn main() -> eframe::Result<()> {
             .with_icon(window_icon()),
         ..Default::default()
     };
-    eframe::run_native(
+    options.wgpu_options.power_preference =
+        wgpu::util::power_preference_from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    match eframe::run_native(
         "SodaMD",
         options,
         Box::new(move |cc| {
@@ -203,7 +211,21 @@ fn main() -> eframe::Result<()> {
             shell.set_repaint_wake(Arc::new(move || wake_ctx.request_repaint()));
             Ok(Box::new(shell) as Box<dyn eframe::App>)
         }),
-    )
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let message = error.to_string();
+            eprintln!("SodaMD failed to start: {message}");
+            let s = strings(lang);
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title(s.startup_error_title)
+                .set_description(s.startup_error_body(&message))
+                .set_buttons(rfd::MessageButtons::Ok)
+                .show();
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn window_icon() -> Arc<egui::IconData> {
@@ -4282,7 +4304,7 @@ impl eframe::App for Shell {
         self.sync_title(ctx);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         for path in std::mem::take(&mut self.print_temps) {
             let _ = std::fs::remove_file(path);
         }

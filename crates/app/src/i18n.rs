@@ -53,6 +53,8 @@ pub struct Strings {
     pub item_export_pdf: &'static str,
     pub item_print: &'static str,
     pub print_failed: &'static str,
+    /// Title of the native dialog shown when the graphics renderer fails to start.
+    pub startup_error_title: &'static str,
     pub item_close_tab: &'static str,
     pub item_next_tab: &'static str,
     pub item_prev_tab: &'static str,
@@ -307,6 +309,14 @@ impl Strings {
         }
     }
 
+    /// Message shown in a native dialog if the graphics backend cannot start.
+    pub fn startup_error_body(&self, error: &str) -> String {
+        match self.lang {
+            Lang::En => format!("Unable to initialize the graphics renderer.\n\nDetails: {error}"),
+            Lang::Zh => format!("无法初始化图形渲染器。\n\n错误详情：{error}"),
+        }
+    }
+
     /// Explains which local image references could not be embedded after an
     /// HTML export succeeded with warnings.
     pub fn html_missing_images(&self, missing: &[String]) -> String {
@@ -370,6 +380,7 @@ pub static EN: Strings = Strings {
     item_export_pdf: "Export PDF...",
     item_print: "Print...",
     print_failed: "The system could not send this PDF to a printer. Export the PDF and print it from a PDF reader.",
+    startup_error_title: "SodaMD failed to start",
     item_close_tab: "Close Tab",
     item_next_tab: "Next Tab",
     item_prev_tab: "Previous Tab",
@@ -546,6 +557,7 @@ pub static ZH: Strings = Strings {
     item_export_pdf: "导出 PDF…",
     item_print: "打印…",
     print_failed: "系统无法将 PDF 发送到打印机。请导出 PDF 后用 PDF 阅读器打印。",
+    startup_error_title: "SodaMD 启动失败",
     item_close_tab: "关闭标签页",
     item_next_tab: "下一个标签页",
     item_prev_tab: "上一个标签页",
@@ -799,5 +811,8 @@ mod tests {
         assert!(!en.searching.is_empty() && !zh.searching.is_empty());
         assert!(!en.exporting_pdf.is_empty() && !zh.exporting_pdf.is_empty());
         assert!(!en.scanning_assets.is_empty() && !zh.scanning_assets.is_empty());
+        assert_ne!(en.startup_error_title, zh.startup_error_title);
+        assert!(en.startup_error_body("boom").contains("boom"));
+        assert!(zh.startup_error_body("boom").contains("boom"));
     }
 }
