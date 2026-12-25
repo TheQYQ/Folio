@@ -10,6 +10,11 @@
 
 ## 近期变更（2026-12-20 → 2026-12-25）
 
+- **2026-12-25：渲染后端切至 `wgpu`（DX12/WARP）并补齐启动失败弹窗。**
+  - **背景**：在无 OpenGL 2.0+ 驱动的 Windows 环境（如锐捷 QXL 云桌面 / VM / RDP），`eframe` 的 `glow` 后端报 `Error: OpenGL(PainterError("egui_glow requires opengl 2.0+. "))` 且在 `windows_subsystem = "windows"` 下静默退出。
+  - **改动**：`Cargo.toml` / `crates/app/Cargo.toml` 将 `eframe` 切为 `wgpu` 并显式启用 `wgpu = { version = "22.1", default-features = false, features = ["dx12"] }`（仅新增 3 个依赖：`d3d12 22.0.0`、`pollster 0.3.0`、`range-alloc 0.1.5`，均为 `MIT OR Apache-2.0`）；`main.rs` 默认使用 `LowPower`（支持 `WGPU_POWER_PREF` 覆盖），`on_exit(&mut self)` 去除 `glow` 参数，启动失败时弹出中英文 `rfd::MessageDialog`（`i18n.rs` 新增 `startup_error_title` / `startup_error_body`）。
+  - **实机验证与体积**：在本机锐捷 QXL 云桌面实测 debug 与 release 均可正常启动渲染 `README.md`（窗口 `1040×807`，关闭退出码 `0`）；六道门禁全绿（`fmt=0 clippy=0 test=0 build=0 doc=0 release=0`），`Check-Coverage.ps1` 零缺失，workspace 测试 **582 passed / 0 failed / 6 ignored**。release 二进制 `28,074,496 → 34,365,440 B`（`32.77 MiB`，`+6.00 MiB`，SHA-256 `20BC8592C0D62475A38FF7E9D7CE52131523AF600523ED90978182D6CA34959B`）；Inno Setup 安装包 `13,069,733 → 14,525,087 B`（`13.85 MiB`，`+1.39 MiB`，占未压缩 exe **42.27%**，SHA-256 `63E50E1BEA5A3AAC76A46B4779B86139E1C4CB0C7C659B606156FA7D2F8EEF58`）。`cargo audit` / `cargo deny` 需在 CI 复核。
+
 - **2026-12-25：内嵌中文字体扩充至 GBK 全集（F24）。**
   - `assets/fonts/gb2312-subset.txt` 升级为 `assets/fonts/gbk-subset.txt`（`scripts/fonts/gb2312-charset.py` 重命名为 `gbk-charset.py`），使用内置 `gbk` codec 与平假名/片假名区间（`U+3040–U+30FF`，含 `・` `U+30FB`）生成 **22,874 个码位 / 20,902 个汉字**（完整 `U+4E00–U+9FA5`，111 个区间），严格覆盖旧 GB2312 子集（`old=8,549, new=22,874, is_superset=True, lost=[]`）。
   - 重新生成双字重子集：`NotoSansSC-Regular.subset.ttf` `7,761,280 B`（`cmap=22,187`，SHA-256 `232acb4ef2c65957dcbe63ed3367ecae281871a22240a22a59dc93e6d0342566`），`NotoSansSC-Bold.subset.ttf` `7,754,064 B`（`cmap=22,187`，SHA-256 `7d982a7285d9553440be2a10b18249b744800104c740f0e2ad88bba0208fe215`）；`assets/fonts/README.md` 与 `fonts.rs` 注释同步更新。

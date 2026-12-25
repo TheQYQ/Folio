@@ -46,6 +46,14 @@ and this project adheres to
   missing-glyph boxes for non-GB2312 Simplified names and Traditional Chinese
   in both the editor and exported PDFs (`assets/fonts/gbk-subset.txt`,
   release binary `17,524,224 → 28,074,496 B`, `+10.06 MiB`).
+- Switched `eframe` 0.29 from `glow` (OpenGL 2.0+ only) to `wgpu` with
+  `dx12` enabled on Windows, so SodaMD runs on cloud desktops, VMs, RDP, and
+  machines without OpenGL 2.0+ drivers (falling back to Windows WARP software
+  rendering when needed) with `LowPower` default adapter preference
+  (overridable via `WGPU_POWER_PREF`), and added a bilingual native error
+  dialog (`rfd::MessageDialog`) if renderer initialization ever fails instead
+  of silently exiting (`target/release/sodamd.exe`: `34,365,440 B`,
+  `+6.00 MiB`; Inno Setup installer: `14,525,087 B`, `+1.39 MiB`).
 
 ### Fixed
 

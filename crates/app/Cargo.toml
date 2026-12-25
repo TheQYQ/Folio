@@ -20,6 +20,7 @@ pulldown-cmark.workspace = true
 printpdf = { version = "0.14", default-features = false, features = ["text_layout", "png", "jpeg", "gif", "webp"] }
 rfd.workspace = true
 syntect.workspace = true
+wgpu.workspace = true
 
 [build-dependencies]
 winresource = "0.1"
