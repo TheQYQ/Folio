@@ -4,7 +4,7 @@
 //! tool can never deadlock on a full pipe. Commands are executed directly,
 //! never through a shell.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -180,6 +180,7 @@ fn kill_tree(child: &mut std::process::Child) {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        use std::ffi::OsStr;
         let mut kill = Command::new("taskkill");
         kill.args([
             OsStr::new("/PID"),

@@ -129,16 +129,19 @@ fn find_tool(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
 fn tool_names(name: &str) -> Vec<OsString> {
-    let mut names = Vec::new();
-    #[cfg(windows)]
-    {
-        for suffix in [".exe", ".cmd", ".bat"] {
-            names.push(OsString::from(format!("{name}{suffix}")));
-        }
-    }
+    let mut names: Vec<OsString> = [".exe", ".cmd", ".bat"]
+        .into_iter()
+        .map(|suffix| OsString::from(format!("{name}{suffix}")))
+        .collect();
     names.push(OsString::from(name));
     names
+}
+
+#[cfg(not(windows))]
+fn tool_names(name: &str) -> Vec<OsString> {
+    vec![OsString::from(name)]
 }
 
 #[allow(clippy::too_many_arguments)]
