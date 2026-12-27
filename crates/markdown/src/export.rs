@@ -108,6 +108,13 @@ pub fn to_html_gfm(markdown: &str) -> String {
     out
 }
 
+/// Renders markdown as a CommonMark HTML fragment without GFM extensions.
+pub fn to_html_commonmark(markdown: &str) -> String {
+    let mut out = String::new();
+    push_body_inner(&mut out, markdown, Options::empty(), None, false, false);
+    out
+}
+
 /// Renders markdown as an HTML fragment with the export extensions, including
 /// footnotes in addition to GFM.
 pub fn to_html(markdown: &str) -> String {
@@ -179,6 +186,7 @@ pub fn to_html_document_with_local_images_and_options(
         export_options(),
         Some(&mut embedder),
         true,
+        true,
     );
     out.push_str("</body>\n</html>\n");
     (out, embedder.report)
@@ -197,7 +205,7 @@ fn push_body(out: &mut String, markdown: &str) {
 }
 
 fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
-    push_body_inner(out, markdown, options, None, false);
+    push_body_inner(out, markdown, options, None, false, true);
 }
 
 fn push_body_inner(
@@ -206,6 +214,7 @@ fn push_body_inner(
     options: Options,
     mut images: Option<&mut ImageEmbedder<'_>>,
     sanitize_standalone: bool,
+    gfm_extensions: bool,
 ) {
     let parser = Parser::new_ext(markdown, options);
     let mut events = Vec::new();
@@ -318,7 +327,10 @@ fn push_body_inner(
         }
     }
 
-    html::push_html(out, finish_events(events, sanitize_standalone).into_iter());
+    html::push_html(
+        out,
+        finish_events(events, sanitize_standalone, gfm_extensions).into_iter(),
+    );
 }
 
 fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
@@ -328,13 +340,17 @@ fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
 /// Normalizes the event stream to what the GFM reference output expects:
 ///
 /// - directly nested `<strong>` tags collapse into one (`****foo****`),
-/// - plain text gains GitHub's autolink literals,
-/// - raw HTML passes through the tagfilter (`<title>` is escaped).
+/// - plain text gains GitHub's autolink literals (GFM only),
+/// - raw HTML passes through the tagfilter (`<title>` is escaped) (GFM only).
 ///
 /// When `sanitize_standalone` is true (document exports), inline event handler
 /// attributes and dangerous URL schemes (`javascript:`, `vbscript:`, non-image
 /// `data:`) are additionally neutralized without affecting fragment GFM output.
-fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event<'_>> {
+fn finish_events(
+    events: Vec<Event<'_>>,
+    sanitize_standalone: bool,
+    gfm_extensions: bool,
+) -> Vec<Event<'_>> {
     // pulldown-cmark splits text at potential delimiters; the reference
     // renderer sees one text node, and autolink boundaries depend on that.
     // Buffer consecutive `Text` events in a `String` for amortized O(N) merging.
@@ -432,7 +448,13 @@ fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event
                 out.push(event);
             }
             Event::Text(text) if link_depth == 0 && code_depth == 0 && !in_image_alt => {
-                push_autolinks(&mut out, &text);
+                if gfm_extensions {
+                    push_autolinks(&mut out, &text);
+                } else if text.contains('"') {
+                    out.push(raw_event(escape_gfm_text(&text)));
+                } else {
+                    out.push(Event::Text(text));
+                }
             }
             Event::Text(text) => {
                 if text.contains('"') {
@@ -442,7 +464,11 @@ fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event
                 }
             }
             Event::Html(html) => {
-                let filtered = tagfilter(&html);
+                let filtered = if gfm_extensions {
+                    tagfilter(&html)
+                } else {
+                    html.to_string()
+                };
                 let safe = if sanitize_standalone {
                     sanitize_raw_html_events(&filtered)
                 } else {
@@ -451,7 +477,11 @@ fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event
                 out.push(Event::Html(safe.into()));
             }
             Event::InlineHtml(html) => {
-                let filtered = tagfilter(&html);
+                let filtered = if gfm_extensions {
+                    tagfilter(&html)
+                } else {
+                    html.to_string()
+                };
                 let safe = if sanitize_standalone {
                     sanitize_raw_html_events(&filtered)
                 } else {
@@ -805,7 +835,7 @@ fn escape_gfm_text(text: &str) -> String {
 fn document_with_options(markdown: &str, title: &str, options: &HtmlExportOptions) -> String {
     let mut out = String::with_capacity(markdown.len() + 4096);
     push_document_head(&mut out, title, options);
-    push_body_inner(&mut out, markdown, export_options(), None, true);
+    push_body_inner(&mut out, markdown, export_options(), None, true, true);
     out.push_str("</body>\n</html>\n");
     out
 }
