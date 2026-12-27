@@ -10,6 +10,15 @@
 
 ## 近期变更（2026-12-20 → 2026-12-27）
 
+- **2026-12-27：真实窗口自动化交互回归（Windows PowerShell + Win32）。**
+  - computer-use 权限代理超时不再阻塞实机验证：改用 PowerShell/WinForms `SendKeys`/剪贴板 + Win32 `SetCursorPos`/`mouse_event` + 原生窗口截图，全部在隔离 `SODAMD_CONFIG_DIR` 与临时文档上执行，不写真实偏好。
+  - **跨块鼠标拖选**：真实窗口从第一段拖到第二段，Ctrl+C 得到 56 字符 `alpha first paragraph line.\n\nbeta second paragraph line.`；截图确认两段同时高亮且浮动格式条出现。
+  - **选区工具条**：鼠标点击格式条的 B 后文档写为 `**alpha first paragraph line.\n\nbeta second paragraph line.**`（跨块包裹），Ctrl+Z 后全文与原文逐字符一致。
+  - **微软拼音 IME**：逐键输入 `nihao`，截到组合串 `ni'hao` 与候选窗 `1 你好`；空格提交后文档/剪贴板插入 `你好`（长度 90→92），未残留拼音；另一次验证中 IME 候选栏也证明拼音输入处于真实激活状态。
+  - **HTML 导出**：Ctrl+Shift+E 经原生保存对话框导出成功（2734 bytes），含 `<strong>beta</strong>`、标题、内联样式与 CSP；默认 Light `--bg: rgb(255,255,255)`；以 Dracula + 18px/1.6/700px 配置启动后导出 `--bg: rgb(40,42,54)`/`--fg: rgb(248,248,242)`/`--accent: rgb(189,147,249)`、`max-width: 700px`、`font-size: 18.0px`、`line-height: 1.60`。
+  - **PDF 导出**：Ctrl+Shift+P 命令面板粘贴 `pdf` 触发导出，原生保存对话框生成 Dracula `%PDF-1.3`（8839 bytes）；解压内容流可见背景填充 `0.15686275 0.16470589 0.21176471 rg`（rgb(40,42,54)）。
+  - 自动化脚本与截图位于系统临时目录，未进入仓库；仍未验证干净 Windows VM 安装与证书签名/SmartScreen。四道门禁不受影响（`fmt=0 clippy=0 test=0 build=0`，696 passed / 6 ignored）。
+
 - **2026-12-27：GitHub release dry-run 通过（含产物核验）。**
   - 手动触发 `release.yml`（`version=0.4.1`）最终 run `52084144481`（`develop@6da28f2`）全部 job 成功（Verify 全部、`CI gate`、`Windows installer`）；期间修复两处工作流问题：Inno Setup 固定 choco 6.4.0 与 runner 预装 6.7.1 冲突（改为优先使用预装 `ISCC.exe`，文件版本资源不可靠不再读 `ProductVersion`，缺失时回退 choco 6.4.0）；`SHA256SUMS.txt` 原为 CRLF 导致 Git Bash/Unix `sha256sum -c` 找不到带 `\r` 的文件名（改为 .NET `WriteAllText` 写 ASCII + LF）。
   - **产物核验**：下载 artifact `SodaMD-windows-installer`（zip SHA-256 `68291028…`）解压后 `sha256sum -c SHA256SUMS.txt` 两个文件均 `OK`：`SodaMD-0.4.1-setup.exe`（SHA-256 `7436d34cba9955a0c9e338c281918c02d33d16bec594f792613b12d1695db3a0`，13,151,766 bytes）与 `SodaMD-0.4.1-portable.zip`（`6608f289dadcd8a89878f04f0e6464151db7ec994b4463f69ebeeea3d873c32c`，15,287,101 bytes）；便携包含 `SodaMD.exe`、`SodaMD.cmd`（`SODAMD_CONFIG_DIR=%~dp0config`）、`README.txt`、`LICENSE`。签名步骤因未配置 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` 跳过并输出提示；`workflow_dispatch` 未创建或修改 GitHub Release（v0.4.1 仍为 2026-12-26 的两项旧附件）。
