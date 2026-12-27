@@ -19,7 +19,7 @@ use eframe::egui::{
 use sodamd_theme::Tokens;
 
 use super::images::Images;
-use super::table_grid::{self, GridState};
+use super::table_grid::{self, EditorState};
 use super::{decorations, layout, markdown, math, syntax};
 use crate::commands::table_model;
 use crate::style;
@@ -1270,7 +1270,7 @@ fn char_at_pointer(geoms: &[DragGeom], pos: Pos2) -> Option<usize> {
 
 fn handle_pointer_drag(
     ui: &Ui,
-    grid: &mut GridState,
+    grid: &mut EditorState,
     geoms: &[DragGeom],
     selection_rect: &mut Option<Rect>,
 ) {
@@ -1319,7 +1319,7 @@ fn segmented_view(
     images: &mut Images,
     width: f32,
     scan: Arc<DocumentScan>,
-    mut grid: GridState,
+    mut grid: EditorState,
 ) {
     let id = edit_id(tab.id);
     let spans = document_spans(ui.ctx(), id, tab, false);
@@ -1662,7 +1662,7 @@ fn segment_editor(
     font_size: f32,
     width: f32,
     page: &Page,
-    grid: &mut GridState,
+    grid: &mut EditorState,
     replacements: &mut Vec<(Range<usize>, String)>,
     selection_rect: &mut Option<Rect>,
     caret_rect: &mut Option<Rect>,
@@ -3726,7 +3726,7 @@ mod tests {
         let local = text[global.clone()].to_owned();
         let start = char_index(&text, global.start);
         let widget = table_grid::segment_id(id, 4, index);
-        let grid = table_grid::GridState {
+        let grid = table_grid::EditorState {
             segmented: true,
             epoch: 4,
             active_segment: Some(index),
@@ -3776,7 +3776,7 @@ mod tests {
             col: 0,
         };
         let widget = table_grid::cell_id(id, 1, location);
-        let grid = table_grid::GridState {
+        let grid = table_grid::EditorState {
             segmented: true,
             epoch: 1,
             active_cell: Some(location),
@@ -5247,7 +5247,7 @@ mod tests {
         TextEditState::default().store(&ctx, id);
         TextEditState::default().store(&ctx, seg_id);
         TextEditState::default().store(&ctx, cell_id);
-        let mut grid = table_grid::GridState::default();
+        let mut grid = table_grid::EditorState::default();
         table_grid::track_widget(&mut grid, seg_id);
         table_grid::track_widget(&mut grid, cell_id);
         table_grid::store_state(&ctx, id, grid);
@@ -5291,7 +5291,7 @@ mod tests {
         let id = edit_id(100);
         let seg_id = table_grid::segment_id(id, 0, 1);
         TextEditState::default().store(&ctx, seg_id);
-        let mut grid = table_grid::GridState::default();
+        let mut grid = table_grid::EditorState::default();
         table_grid::track_widget(&mut grid, seg_id);
         table_grid::store_state(&ctx, id, grid);
 

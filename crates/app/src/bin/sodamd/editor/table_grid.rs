@@ -36,9 +36,10 @@ pub struct PendingSelection {
     pub focus: bool,
 }
 
-/// Per-tab table state stored in egui memory.
+/// Per-tab editor state stored in egui memory: selection, focus and undo
+/// history shared by the block view and its table cells.
 #[derive(Clone, Default)]
-pub struct GridState {
+pub struct EditorState {
     pub(super) epoch: u64,
     pub segmented: bool,
     pub selection: Option<Range<usize>>,
@@ -67,7 +68,7 @@ pub struct GridState {
 
 /// Records a whole-document text change (external rewrite) as one undo step.
 pub(super) fn record_text_change(
-    grid: &mut GridState,
+    grid: &mut EditorState,
     before_text: &str,
     before_selection: Range<usize>,
     after_text: &str,
@@ -83,7 +84,7 @@ pub(super) fn record_text_change(
 
 /// Records non-overlapping source replacements as one undo step.
 pub(super) fn record_replacements(
-    grid: &mut GridState,
+    grid: &mut EditorState,
     text: &str,
     replacements: &[(Range<usize>, String)],
     before_selection: Range<usize>,
@@ -166,8 +167,8 @@ fn state_id(id: Id) -> Id {
     id.with("table-grid-state")
 }
 
-pub fn load_state(ctx: &egui::Context, id: Id) -> GridState {
-    ctx.data(|data| data.get_temp::<GridState>(state_id(id)))
+pub fn load_state(ctx: &egui::Context, id: Id) -> EditorState {
+    ctx.data(|data| data.get_temp::<EditorState>(state_id(id)))
         .unwrap_or_default()
 }
 
@@ -187,7 +188,7 @@ pub(super) fn history_key(ctx: &egui::Context, id: Id) -> u64 {
     hasher.finish()
 }
 
-pub fn store_state(ctx: &egui::Context, id: Id, state: GridState) {
+pub fn store_state(ctx: &egui::Context, id: Id, state: EditorState) {
     ctx.data_mut(|data| data.insert_temp(state_id(id), state));
 }
 
@@ -201,7 +202,7 @@ pub fn request_selection(ctx: &egui::Context, id: Id, range: Range<usize>, focus
     store_state(ctx, id, state);
 }
 
-pub(super) fn track_widget(state: &mut GridState, widget: Id) {
+pub(super) fn track_widget(state: &mut EditorState, widget: Id) {
     if !state.tracked.contains(&widget) {
         state.tracked.push(widget);
     }
@@ -222,11 +223,11 @@ fn purge_tracked(ctx: &egui::Context, tracked: Vec<Id>) {
 /// Removes all persisted table/segment state and tracked widget buffers for `id`.
 pub fn clear(ctx: &egui::Context, id: Id) {
     let tracked = ctx
-        .data_mut(|data| data.get_temp::<GridState>(state_id(id)))
+        .data_mut(|data| data.get_temp::<EditorState>(state_id(id)))
         .map(|state| state.tracked)
         .unwrap_or_default();
     purge_tracked(ctx, tracked);
-    ctx.data_mut(|data| data.remove::<GridState>(state_id(id)));
+    ctx.data_mut(|data| data.remove::<EditorState>(state_id(id)));
 }
 
 /// Invalidates widget ids after a command changed the table's shape or source.
@@ -267,9 +268,9 @@ pub fn reset(ctx: &egui::Context, id: Id) {
     store_state(
         ctx,
         id,
-        GridState {
+        EditorState {
             epoch,
-            ..GridState::default()
+            ..EditorState::default()
         },
     );
     TextEditState::default().store(ctx, id);
@@ -428,7 +429,7 @@ pub fn show_table(
     tokens: &Tokens,
     font_size: f32,
     width: f32,
-    state: &mut GridState,
+    state: &mut EditorState,
     pending: Option<&PendingSelection>,
     readonly: bool,
     lang: crate::Lang,
@@ -597,7 +598,7 @@ fn show_cell(
     tokens: &Tokens,
     font_size: f32,
     column_width: f32,
-    state: &mut GridState,
+    state: &mut EditorState,
     pending: Option<&PendingSelection>,
     readonly: bool,
     found: Option<&Found>,
