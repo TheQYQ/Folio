@@ -2461,11 +2461,8 @@ pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool
 pub fn history_step(ctx: &egui::Context, id: egui::Id, text: &mut String, redo: bool) -> bool {
     let grid = table_grid::load_state(ctx, id);
     if grid.segmented {
-        let available = if redo {
-            !grid.redo.is_empty()
-        } else {
-            !grid.undo.is_empty()
-        };
+        let (undo, redo_available) = grid.document_history.available();
+        let available = if redo { redo_available } else { undo };
         if available {
             let Some(selection) = table_grid::step_document_history(ctx, id, text, redo) else {
                 return false;

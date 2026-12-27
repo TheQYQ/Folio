@@ -7,6 +7,7 @@
 pub mod assets;
 mod decorations;
 pub mod find;
+mod history;
 pub mod images;
 mod layout;
 mod markdown;

@@ -32,6 +32,11 @@ and this project adheres to
 
 ### Changed
 
+- Extracted the segmented editor's document-level undo/redo stacks into
+  `editor/history.rs` (`DocumentHistory`), with direct tests for undo/redo
+  selections, redo clearing and the 100-step bound; `table_grid.rs` keeps the
+  widget-facing wrappers. This is the first slice of the editor state
+  unification; the universal block view is still pending.
 - Release workflow pins GitHub Actions to commit SHAs and Inno Setup to 6.4.0.
 - File → Version History is now History & Recovery. The window shows saved
   versions plus autosave, latest recovery-backup status and any history
