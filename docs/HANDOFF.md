@@ -3,12 +3,16 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（696 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（695 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：移除 EditMode 测试缝（Phase 3 收尾）。**
+  - 删除 `EditMode` 与 `Page.mode`，生产所有非 source 文档固定走块视图；source 模式保留整页纯文本 `TextEdit`。golden 测试改为只测块视图（去掉 page 对照与 mode seam 测试）；`document_scan_and_render_caches_reuse_until_revision_changes` 改为只验证 `DocumentScan` 缓存复用。
+  - 旧整页 WYSIWYG 的 `if !source` 分支仍物理留在 `text_view` 中但生产不可达，待后续死代码清理；workspace 测试 695 passed / 6 ignored（app 492、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）。
 
 - **2026-12-27：全文档块视图与跨块选区（Phase 3 主体）。**
   - **块视图**：`blocks()` 接入 `DocumentScan`/`segments`/`widget_ranges`，所有非 source 的 WYSIWYG 文档都按顶层块分段；表格仍走独立网格 widget；`virtual_item_visible` 对未测量块只挂载视口邻域，避免 5MB 文档在首帧为每个段落建 widget。`Page::Auto` 不再依赖表格存在与否（`Page::mode = Page` 仅保留为测试对照）。
@@ -355,7 +359,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（696 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（695 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security

@@ -3677,7 +3677,6 @@ impl Shell {
                 readonly: self.readonly,
                 virtualize: true,
                 lang: self.lang,
-                mode: editor::EditMode::Auto,
             };
             let images = &mut self.images;
             // The whole sheet, margins and all, moves through one viewport so

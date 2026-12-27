@@ -45,21 +45,6 @@ pub struct Found {
     pub current: Option<usize>,
 }
 
-/// Which editing surface a page draws with.
-///
-/// `Auto` keeps the historical dispatch (segmented when tables exist); the
-/// explicit variants let tests and the migration compare both surfaces on the
-/// same document. Production only builds `Auto` until the unified surface
-/// replaces the dispatch, so the explicit variants are test-only for now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub enum EditMode {
-    #[default]
-    Auto,
-    Page,
-    Segmented,
-}
-
 /// Everything a page shows besides the text itself.
 #[derive(Default)]
 pub struct Page {
@@ -79,8 +64,6 @@ pub struct Page {
     pub virtualize: bool,
     /// UI language for inline editor controls (code copy button, table toolbar).
     pub lang: crate::Lang,
-    /// Which editing surface to use; defaults to the table-based dispatch.
-    pub mode: EditMode,
 }
 
 /// Draws the document on the page column: at most `content_max_width` wide,
@@ -451,11 +434,7 @@ fn text_view(
         }
     }
     let scan = document_scan(ui.ctx(), id, tab);
-    let segmented = match page.mode {
-        EditMode::Auto | EditMode::Segmented => true,
-        EditMode::Page => false,
-    };
-    if !page.source && segmented {
+    if !page.source {
         if !grid.segmented {
             // A selection requested before the first segmented frame, or the
             // whole-text caret, moves onto the segment or cell widget that
@@ -6105,27 +6084,14 @@ mod tests {
         let mut tab = crate::tabs::Tab::new(150);
         tab.text = "intro\n\n![alt](missing.png)\n\n$x^2$\n\nend\n".to_owned();
         let id = edit_id(tab.id);
-        let page = Page {
-            mode: super::EditMode::Page,
-            ..Page::default()
-        };
+        let page = Page::default();
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
         let scan = ctx
             .data(|data| {
                 data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
             })
             .expect("scan cached");
-        let image = ctx
-            .data(|data| data.get_temp::<std::sync::Arc<super::ImageCache>>(id.with("image-cache")))
-            .expect("image cache");
-        let formula = ctx
-            .data(|data| {
-                data.get_temp::<std::sync::Arc<super::FormulaCache>>(id.with("formula-cache"))
-            })
-            .expect("formula cache");
         assert_eq!(scan.revision, tab.revision);
-        assert_eq!(image.images.len(), 1);
-        assert_eq!(formula.formulas.len(), 1);
 
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
         let scan2 = ctx
@@ -6133,17 +6099,7 @@ mod tests {
                 data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
             })
             .expect("scan cached");
-        let image2 = ctx
-            .data(|data| data.get_temp::<std::sync::Arc<super::ImageCache>>(id.with("image-cache")))
-            .expect("image cache");
-        let formula2 = ctx
-            .data(|data| {
-                data.get_temp::<std::sync::Arc<super::FormulaCache>>(id.with("formula-cache"))
-            })
-            .expect("formula cache");
         assert!(std::sync::Arc::ptr_eq(&scan, &scan2));
-        assert!(std::sync::Arc::ptr_eq(&image, &image2));
-        assert!(std::sync::Arc::ptr_eq(&formula, &formula2));
 
         tab.text.push_str("more\n");
         tab.edited();

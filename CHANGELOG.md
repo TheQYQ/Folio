@@ -45,6 +45,11 @@ and this project adheres to
 
 ### Changed
 
+- Removed the `Page::mode`/`EditMode` test seam; all non-source WYSIWYG
+  documents now always use the block editor, while source mode keeps the
+  whole-page plain `TextEdit` path. The old page-WYSIWYG branches physically
+  remaining inside `text_view` are no longer reachable from production and
+  are candidates for the next dead-code cleanup.
 - Added `editor::commit_external_edit` as the shared path for text commands,
   slash commands, smart-wrap/URL-paste hooks, clipboard paste, cut, image
   insertion and list/quote continuation: one revision bump, selection handoff,

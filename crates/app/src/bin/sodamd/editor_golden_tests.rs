@@ -13,25 +13,14 @@ use crate::{Shell, TextCommand, editor, fonts, style};
 
 #[derive(Clone, Copy, Debug)]
 struct PageSpec {
-    mode: editor::EditMode,
     source: bool,
     readonly: bool,
     virtualize: bool,
 }
 
 impl PageSpec {
-    fn page() -> Self {
-        Self {
-            mode: editor::EditMode::Page,
-            source: false,
-            readonly: false,
-            virtualize: true,
-        }
-    }
-
     fn segmented() -> Self {
         Self {
-            mode: editor::EditMode::Segmented,
             source: false,
             readonly: false,
             virtualize: true,
@@ -40,7 +29,6 @@ impl PageSpec {
 
     fn build(self) -> editor::Page {
         editor::Page {
-            mode: self.mode,
             source: self.source,
             readonly: self.readonly,
             virtualize: self.virtualize,
@@ -295,55 +283,34 @@ fn mouse_drag_selects_across_block_boundary() {
 }
 
 #[test]
-fn mode_seam_forces_each_surface() {
-    let table = "| a | b |\n| - | - |\n| c | d |";
-    let mut harness = Harness::new(301, table, PageSpec::page());
+fn typing_a_character_lands_in_its_block() {
+    let mut harness = Harness::new(311, "alpha\n\nbeta", PageSpec::segmented());
+    let end = harness.shell.tabs[0].text.chars().count();
+    harness.select(end..end, true);
     harness.frame(vec![]);
-    assert!(!harness.is_segmented(), "Page must ignore tables");
-
-    let mut harness = Harness::new(302, "plain text", PageSpec::segmented());
-    harness.frame(vec![]);
-    assert!(
-        harness.is_segmented(),
-        "Segmented must not wait for a table"
-    );
+    harness.frame(vec![Event::Text("!".into())]);
+    let snap = harness.snapshot();
+    assert_eq!(snap.text, "alpha\n\nbeta!");
+    assert_eq!(snap.selection, end + 1..end + 1);
+    assert_eq!(snap.history, (true, false));
 }
 
 #[test]
-fn typing_a_character_matches_between_page_and_segmented() {
-    let mut traces = Vec::new();
-    for (id, spec) in [(311, PageSpec::page()), (312, PageSpec::segmented())] {
-        let mut harness = Harness::new(id, "alpha\n\nbeta", spec);
-        let end = harness.shell.tabs[0].text.chars().count();
-        harness.select(end..end, true);
-        harness.frame(vec![]);
-        harness.frame(vec![Event::Text("!".into())]);
-        traces.push(harness.snapshot());
-    }
-    assert_eq!(traces[0].text, "alpha\n\nbeta!");
-    assert_eq!(traces[0].text, traces[1].text);
-    assert_eq!(traces[0].selection, traces[1].selection);
-    assert_eq!(traces[0].history, traces[1].history);
-}
+fn external_format_command_is_undoable() {
+    let mut harness = Harness::new(321, "hello\n", PageSpec::segmented());
+    harness.select(0..5, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    harness
+        .shell
+        .apply_command(&harness.ctx, TextCommand::Wrap("**", "**"));
+    harness.frame(vec![]);
+    assert_eq!(harness.shell.tabs[0].text, "**hello**\n");
 
-#[test]
-fn external_format_command_is_undoable_from_both_surfaces() {
-    for (id, spec) in [(321, PageSpec::page()), (322, PageSpec::segmented())] {
-        let mut harness = Harness::new(id, "hello\n", spec);
-        harness.select(0..5, true);
-        harness.frame(vec![]);
-        harness.frame(vec![]);
-        harness
-            .shell
-            .apply_command(&harness.ctx, TextCommand::Wrap("**", "**"));
-        harness.frame(vec![]);
-        assert_eq!(harness.shell.tabs[0].text, "**hello**\n");
-
-        harness.frame(vec![ctrl(Key::Z)]);
-        assert_eq!(harness.shell.tabs[0].text, "hello\n");
-        harness.frame(vec![ctrl(Key::Y)]);
-        assert_eq!(harness.shell.tabs[0].text, "**hello**\n");
-    }
+    harness.frame(vec![ctrl(Key::Z)]);
+    assert_eq!(harness.shell.tabs[0].text, "hello\n");
+    harness.frame(vec![ctrl(Key::Y)]);
+    assert_eq!(harness.shell.tabs[0].text, "**hello**\n");
 }
 
 #[test]
@@ -404,16 +371,14 @@ fn leaving_segmented_view_drops_stale_document_history() {
 }
 
 #[test]
-fn cjk_text_and_selection_survive_both_surfaces() {
-    for (id, spec) in [(331, PageSpec::page()), (332, PageSpec::segmented())] {
-        let mut harness = Harness::new(id, "中文 **加粗**", spec);
-        let end = harness.shell.tabs[0].text.chars().count();
-        harness.select(end..end, true);
-        harness.frame(vec![]);
-        harness.frame(vec![Event::Text("结束".into())]);
-        assert_eq!(harness.shell.tabs[0].text, "中文 **加粗**结束");
-        let snap = harness.snapshot();
-        assert_eq!(snap.selection, end + 2..end + 2);
-        assert_eq!(snap.history, (true, false));
-    }
+fn cjk_text_and_selection_survive_block_editing() {
+    let mut harness = Harness::new(331, "中文 **加粗**", PageSpec::segmented());
+    let end = harness.shell.tabs[0].text.chars().count();
+    harness.select(end..end, true);
+    harness.frame(vec![]);
+    harness.frame(vec![Event::Text("结束".into())]);
+    assert_eq!(harness.shell.tabs[0].text, "中文 **加粗**结束");
+    let snap = harness.snapshot();
+    assert_eq!(snap.selection, end + 2..end + 2);
+    assert_eq!(snap.history, (true, false));
 }
