@@ -45,6 +45,21 @@ pub struct Found {
     pub current: Option<usize>,
 }
 
+/// Which editing surface a page draws with.
+///
+/// `Auto` keeps the historical dispatch (segmented when tables exist); the
+/// explicit variants let tests and the migration compare both surfaces on the
+/// same document. Production only builds `Auto` until the unified surface
+/// replaces the dispatch, so the explicit variants are test-only for now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum EditMode {
+    #[default]
+    Auto,
+    Page,
+    Segmented,
+}
+
 /// Everything a page shows besides the text itself.
 #[derive(Default)]
 pub struct Page {
@@ -64,6 +79,8 @@ pub struct Page {
     pub virtualize: bool,
     /// UI language for inline editor controls (code copy button, table toolbar).
     pub lang: crate::Lang,
+    /// Which editing surface to use; defaults to the table-based dispatch.
+    pub mode: EditMode,
 }
 
 /// Draws the document on the page column: at most `content_max_width` wide,
@@ -434,7 +451,12 @@ fn text_view(
         }
     }
     let scan = document_scan(ui.ctx(), id, tab);
-    if !page.source && !scan.tables.is_empty() {
+    let segmented = match page.mode {
+        EditMode::Auto => !scan.tables.is_empty(),
+        EditMode::Page => false,
+        EditMode::Segmented => true,
+    };
+    if !page.source && segmented {
         if !grid.segmented {
             // A selection requested before the first segmented frame, or the
             // whole-text caret, moves onto the segment or cell widget that

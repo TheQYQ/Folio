@@ -3,12 +3,17 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（672 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（676 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：编辑器差分测试缝与纯正文基准语料（Phase 2）。**
+  - `Page` 新增 `EditMode { Auto, Page, Segmented }`（`Auto` 保持原表格触发；显式值供测试与迁移对比）；新增 `editor_golden_tests.rs` 脚本化编辑 trace，覆盖页面/分段两种表面的打字、外部格式命令与撤销/重做、CJK 选区，以及模式缝强制切换。
+  - `scripts/bench/New-BenchCorpus.ps1` 新增同尺寸无表格对照语料 `files/bench-plain-5mb.md`（seed 20261223，SHA-256 `39a0eb70…`），`Measure-SodamdStartup.ps1`/`Summarize-Bench.py`/README 增加 `file-plain-5mb` 场景。
+  - **验证**：workspace 测试 676 passed / 6 ignored（app 474、config 12、document 54、fs 60、markdown 55、conformance 3、theme 18）；语料生成器重跑 5 个文件 + 1000 笔记全部通过（1005 行数据清单）。release 性能实测与基线报告尚未运行，留待下次机器测量。
 
 - **2026-12-27：历史与恢复安全修复和入口统一。**
   - **安全修复**：`restore_version` 现在先要求当前缓冲区快照记录成功，失败则显示错误并保持文本不变；冲突对话框的 Reload 经 `reload_from_conflict` 先保存当前编辑到版本历史，快照失败时保持冲突、不覆盖文本；保存后的历史记录失败与恢复备份写入失败分别记录到 `Shell.history_error`/`Shell.backup_state`，不再静默丢弃。
@@ -304,7 +309,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（672 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（676 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security

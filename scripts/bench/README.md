@@ -6,7 +6,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| [New-BenchCorpus.ps1](New-BenchCorpus.ps1) | 确定性生成 100KB/1MB/2.5MB/5MB Markdown 文件和 1000 文件目录，写 `manifest.csv`（大小 + SHA-256）。 |
+| [New-BenchCorpus.ps1](New-BenchCorpus.ps1) | 确定性生成 100KB/1MB/2.5MB/5MB Markdown 文件、同尺寸的纯正文 5MB 对照文件和 1000 文件目录，写 `manifest.csv`（大小 + SHA-256）。 |
 | [Measure-SodamdStartup.ps1](Measure-SodamdStartup.ps1) | 在 Windows 上实测新进程到首个可见 SodaMD 主窗口的耗时与工作集内存；只关闭/清理自己启动的子进程。 |
 | [Summarize-Bench.py](Summarize-Bench.py) | 只用标准库读取原始 CSV，输出各场景中位数/最小/最大和机器可读 JSON。 |
 
@@ -58,14 +58,14 @@ python scripts/bench/Summarize-Bench.py "$root\results\startup-samples.csv" `
 | `-Seed` | `20261223` | 决定章节数值/文本变体；同一 seed 输出逐字节确定。 |
 | `-WorkspaceFiles` | `1000` | `workspace-1000/note-*.md` 的数量；测量脚本要求恰为 1000 个。 |
 
-生成器写出 `files/bench-100kb.md`、`files/bench-1mb.md`、`files/bench-2.5mb.md`、`files/bench-5mb.md`、`workspace-1000/note-0001.md`…`note-1000.md` 与 `manifest.csv`（1004 行数据，不包含 manifest 自身）。它按固定模板生成中英文标题、段落、列表、任务列表、每 4 节一个 GFM 表格、围栏 `rust`/`json` 代码块、公式、引用和链接，最后用 ASCII 附录补齐，并在写盘后重新读取校验字节数。固定 seed 下重复生成应得到相同 SHA-256；修改模板或 seed 会改变基线语料，不能与本次数字直接比较。更换 `-WorkspaceFiles` 或 seed 时建议使用新的输出目录，避免旧编号文件残留。
+生成器写出 `files/bench-100kb.md`、`files/bench-1mb.md`、`files/bench-2.5mb.md`、`files/bench-5mb.md`、`files/bench-plain-5mb.md`、`workspace-1000/note-0001.md`…`note-1000.md` 与 `manifest.csv`（1005 行数据，不包含 manifest 自身）。它按固定模板生成中英文标题、段落、列表、任务列表、每 4 节一个 GFM 表格（纯正文对照文件去掉表格块，其余模板与目标大小相同）、围栏 `rust`/`json` 代码块、公式、引用和链接，最后用 ASCII 附录补齐，并在写盘后重新读取校验字节数。固定 seed 下重复生成应得到相同 SHA-256；修改模板或 seed 会改变基线语料，不能与本次数字直接比较。更换 `-WorkspaceFiles` 或 seed 时建议使用新的输出目录，避免旧编号文件残留。
 
 ### 测量脚本参数与输出
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `-ExePath`（必填） | — | 被测 `sodamd.exe`；不会被修改。 |
-| `-CorpusDir` | `%TEMP%\sodamd-bench\corpus` | 由生成器产生的语料目录；脚本先校验四个文件的大小和 1000 个 note 文件数量。 |
+| `-CorpusDir` | `%TEMP%\sodamd-bench\corpus` | 由生成器产生的语料目录；脚本先校验五个文件的大小和 1000 个 note 文件数量。 |
 | `-ResultsDir` | `%TEMP%\sodamd-bench\results` | 输出 `startup-samples.csv` 的目录。 |
 | `-Samples` | `7` | 每个场景保留的有效样本数。 |
 | `-Warmup` | `1` | 每个场景开始时丢弃的预热进程数（不写入 CSV）。 |
@@ -87,7 +87,7 @@ python scripts/bench/Summarize-Bench.py "$root\results\startup-samples.csv" `
 
 ## 场景与指标定义
 
-六个场景按固定顺序依次执行（全部使用新进程，不复用进程）：
+七个场景按固定顺序依次执行（全部使用新进程，不复用进程）：
 
 | 场景 | 命令行参数 | 含义 |
 |---|---|---|
@@ -95,7 +95,8 @@ python scripts/bench/Summarize-Bench.py "$root\results\startup-samples.csv" `
 | `file-100kb` | `files/bench-100kb.md` | 启动即打开 100KB 合成文档。 |
 | `file-1mb` | `files/bench-1mb.md` | 1MB 文档。 |
 | `file-2.5mb` | `files/bench-2.5mb.md` | 2.5MB 文档。 |
-| `file-5mb` | `files/bench-5mb.md` | 5MB 文档。 |
+| `file-5mb` | `files/bench-5mb.md` | 5MB 文档（含 GFM 表格）。 |
+| `file-plain-5mb` | `files/bench-plain-5mb.md` | 5MB 纯正文对照文档（无表格块，用于覆盖非分段视图路径）。 |
 | `dir-1000` | `workspace-1000/` | 以 1000 个 `.md` 文件的目录作为工作区启动（只列目录树；不逐个打开文件）。 |
 
 - **启动耗时**：新进程冷启动到主窗口首次可见的 wall-clock。窗口可见由 `EnumWindows` 轮询检测（请求 1 ms 定时器分辨率并 `Thread.Sleep(1)`，分辨率约 1–2 ms）；`Process.Start` 前的 `Stopwatch` 起算包含进程创建开销。源码注释称窗口在首帧后才显示，因此“首次可见”是首帧完成的近似代理，**不是**已证明首帧绘制完成或输入/编辑就绪的精确时刻。

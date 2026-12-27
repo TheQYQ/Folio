@@ -8,6 +8,15 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- Scripted editor trace tests covering page and segmented surfaces on the same
+  document (typing, external format command + undo/redo, CJK selection) with a
+  `Page` edit-mode seam.
+- Bench corpus scenario `file-plain-5mb` for a table-free 5MB control document;
+  `Measure-SodamdStartup.ps1` and `Summarize-Bench.py` report it alongside the
+  existing table-bearing scenario.
+
 ### Changed
 
 - File → Version History is now History & Recovery. The window shows saved

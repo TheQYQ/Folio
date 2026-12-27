@@ -12,6 +12,8 @@ mod chrome;
 mod commands;
 mod dialogs;
 mod editor;
+#[cfg(test)]
+mod editor_golden_tests;
 mod fonts;
 #[path = "../../i18n.rs"]
 mod i18n;
@@ -3589,6 +3591,7 @@ impl Shell {
                 readonly: self.readonly,
                 virtualize: true,
                 lang: self.lang,
+                mode: editor::EditMode::Auto,
             };
             let images = &mut self.images;
             // The whole sheet, margins and all, moves through one viewport so

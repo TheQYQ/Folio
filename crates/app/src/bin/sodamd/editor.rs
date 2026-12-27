@@ -16,8 +16,8 @@ mod table_grid;
 mod view;
 
 pub use view::{
-    Found, Jump, Page, SelectionFormats, byte_in_code_or_front_matter, clear_state, edit_id,
-    feed_undo, focus, has_editor_focus, has_text_focus, history_available, history_key,
+    EditMode, Found, Jump, Page, SelectionFormats, byte_in_code_or_front_matter, clear_state,
+    edit_id, feed_undo, focus, has_editor_focus, has_text_focus, history_available, history_key,
     history_step, is_segmented, navigate_table, page_padding, refocus, reset_state, select_all,
     select_chars, selection, selection_formats, show, text_replaced,
 };
