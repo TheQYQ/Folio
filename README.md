@@ -16,7 +16,7 @@ SodaMD 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完�
   图片预览（菜单、Ctrl+V / Shift+Insert 或拖入的本地图片存到同级 `<文件名>.assets/`），
   以及把未引用图片移入 `<文件名>.assets/.sodamd-trash/` 的清理入口（移动而非删除），
   以及支持行内与展示公式的 TeX 子集排版
-  （包含矩阵、`cases`、`aligned` 等环境）。
+  （包含矩阵、`cases`、`aligned`/`split` 等环境，`\overset`/`\phantom`/`\substack` 等常用命令，以及表格单元格内整行围栏的多行 `$$...$$` 展示公式）。
 - **专注写作**：源码模式、专注模式、打字机模式与只读模式；撤销/重做、查找替换，
   列表、任务和引用的 Enter 续写与悬挂缩进，以及编辑器右键菜单、选区浮动格式条
   （行内格式与列表/任务/引用转换）、行首 `/` 快捷插入块与输入定界符自动包裹选区。
@@ -92,7 +92,7 @@ HTML 导出的断言下限为 672；两项都只升不降。
 | Crate | 职责 |
 |---|---|
 | `sodamd-app` | 应用壳与 egui 编辑器：窗口、菜单、标签页、侧边栏、快捷键、主题接入、中英界面与 PDF 导出 |
-| `sodamd-document` | 块树模型（只供 GFM 一致性语料）、大纲、版本历史；撤销/重做由编辑器使用的 egui `TextEdit` 承担 |
+| `sodamd-document` | 块树模型（只供 GFM 一致性语料）、大纲、版本历史；块视图撤销/重做由 app 的 `DocumentHistory` 承担，source 模式使用 egui `TextEdit` undoer |
 | `sodamd-markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性测试 |
 | `sodamd-fs` | 编码探测、原子写、文件监听与目录操作 |
 | `sodamd-theme` | 设计 token `Tokens` 与 build.rs 自动生成的主题预设 |

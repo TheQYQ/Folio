@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-27
+
+### Added
+
+- Fenced multi-line display math (`$$...$$`) inside GFM table cells works when
+  `<br>` supplies the line breaks: `math_source` now accepts the
+  newline-trimmed content span, and `cell_text`/`cell_job` reserve each source
+  line of the formula separately so subsequent cell lines collapse to zero
+  height.
+- TeX subset additions: `\overset`, `\underset`, `\stackrel`,
+  `\phantom`, `\hphantom`, `\vphantom`, `\smash` (including `[t]`/`[b]`),
+  `\substack`, and aliases `\dots`, `\lnot`, `\gets`, `\mid`, `\colon`,
+  `\dfrac`; text wrappers `\textrm`, `\textnormal`, `\textbf`, `\textit` and
+  `\texttt` now reuse the existing text styles.
+
+### Fixed
+
+- `split` and the new `flalign`/`flalign*` aliases now align like `aligned`
+  rather than centering their columns.
+- Documented reboot/session persistence as an accepted risk: the installer
+  only copies files and writes HKCU associations (no service, driver or
+  startup entry); normal exit saves saved-file paths and window size, while
+  untitled tabs, cursor/scroll positions and crashes remain outside session
+  restore.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

@@ -18,7 +18,7 @@ no GPL dependencies.
   are stored in a sibling `<document>.assets/` folder), cleanup that moves
   unreferenced images into `<document>.assets/.sodamd-trash/` without deleting
   them, and typeset math for inline and display formulas with a TeX subset
-  (including matrices, `cases`, `aligned`, and similar environments).
+  (including matrices, `cases`, `aligned`/`split` environments, common commands such as `\overset`, `\phantom` and `\substack`, plus multi-line fenced `$$...$$` display formulas inside table cells).
 - **Focused writing**: source, focus, typewriter, and read-only modes; undo and
   redo, find and replace, and Enter continuation with hanging indents for
   lists, tasks, and blockquotes; an editor context menu, a floating format
@@ -128,7 +128,7 @@ The repository root is a single Cargo workspace with six crates under
 | Crate | Role |
 |---|---|
 | `sodamd-app` | Application shell and egui editor: windows, menus, tabs, sidebar, shortcuts, theme wiring, Chinese/English UI, PDF export |
-| `sodamd-document` | Block-tree model (used only by the GFM conformance corpus), outline, version history; undo/redo is handled by the editor's egui `TextEdit` |
+| `sodamd-document` | Block-tree model (used only by the GFM conformance corpus), outline, version history; block view undo/redo uses the app's `DocumentHistory`, while source mode uses egui's `TextEdit` undoer |
 | `sodamd-markdown` | pulldown-cmark parsing/serialization, HTML export, GFM conformance |
 | `sodamd-fs` | Encoding detection, atomic writes, file watching, directory operations |
 | `sodamd-theme` | Design-token `Tokens` and build.rs-generated theme presets |
