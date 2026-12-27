@@ -69,13 +69,22 @@ cargo run --bin sodamd -- docs/        # open a folder as the workspace
 The app is packaged with [Inno Setup](https://jrsoftware.org/isinfo.php)
 (`packaging/windows/SodaMD.iss`). After the full CI passes,
 `.github/workflows/release.yml` builds `target/release/sodamd.exe` and produces
-`SodaMD-<version>-setup.exe` together with `SHA256SUMS.txt`:
+`SodaMD-<version>-setup.exe`, `SodaMD-<version>-portable.zip` together with
+`SHA256SUMS.txt`:
 
-- Pushing a `v*` tag publishes a GitHub Release with the installer and its
-  checksum. The tag version must equal the workspace version, and its commit
-  must be in `origin/main` history.
+- Pushing a `v*` tag publishes a GitHub Release with the installer, portable
+  archive and checksums. The tag version must equal the workspace version, and
+  its commit must be in `origin/main` history.
 - Manually running the workflow only uploads the build artifacts under the
-  name `SodaMD-windows-installer`; it does not create a Release.
+  name `SodaMD-windows-installer` (installer, portable archive and checksums);
+  it does not create a Release.
+- The portable archive's `SodaMD.cmd` points `SODAMD_CONFIG_DIR` at the sibling
+  `config` directory so preferences, version history and recovery snapshots
+  stay beside the executable; running `SodaMD.exe` directly uses the normal
+  per-user profile.
+- When `WINDOWS_CERTIFICATE_BASE64` and `WINDOWS_CERTIFICATE_PASSWORD` secrets
+  are configured, the workflow signs the executable and installer with
+  `signtool` and verifies them; otherwise signing is skipped with a notice.
 
 The installer script defaults to `{autopf}\SodaMD` (Inno Setup's standard
 administrator installation). The desktop shortcut and Markdown file

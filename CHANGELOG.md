@@ -10,6 +10,12 @@ and this project adheres to
 
 ### Added
 
+- Release builds also publish `SodaMD-<version>-portable.zip` with `SodaMD.exe`,
+  a `SodaMD.cmd` launcher that keeps config beside the executable and a
+  `README.txt`; `SHA256SUMS.txt` covers both the installer and the portable zip.
+- Optional Windows code signing in the release workflow using
+  `WINDOWS_CERTIFICATE_BASE64` / `WINDOWS_CERTIFICATE_PASSWORD` secrets
+  (`signtool` sign + verify); skipped with a notice when unconfigured.
 - HTML export accepts `HtmlExportOptions` (theme palette, body font size, line
   height, content width, auto-dark switch); app HTML export now follows the
   active theme and editor typography instead of the hard-coded default palette.
@@ -26,6 +32,7 @@ and this project adheres to
 
 ### Changed
 
+- Release workflow pins GitHub Actions to commit SHAs and Inno Setup to 6.4.0.
 - File → Version History is now History & Recovery. The window shows saved
   versions plus autosave, latest recovery-backup status and any history
   snapshot error, while the startup recovery prompt keeps its explicit

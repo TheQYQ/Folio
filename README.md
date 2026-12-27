@@ -51,11 +51,13 @@ cargo run --bin sodamd -- docs/        # 启动时打开文件夹作为工作区
 
 应用通过 [Inno Setup](https://jrsoftware.org/isinfo.php)（`packaging/windows/SodaMD.iss`）打包。
 `.github/workflows/release.yml` 在完整 CI 通过后构建 `target/release/sodamd.exe`，
-生成 `SodaMD-<version>-setup.exe` 与 `SHA256SUMS.txt`：
+生成 `SodaMD-<version>-setup.exe`、`SodaMD-<version>-portable.zip` 与 `SHA256SUMS.txt`：
 
-- 推送 `v*` 标签会发布 GitHub Release，并附上安装包与校验和；标签版本必须等于
+- 推送 `v*` 标签会发布 GitHub Release，并附上安装包、便携包与校验和；标签版本必须等于
   workspace 版本，且对应提交位于 `origin/main` 历史中。
-- 手动触发 workflow 只上传名为 `SodaMD-windows-installer` 的构建产物，不创建 Release。
+- 手动触发 workflow 只上传名为 `SodaMD-windows-installer` 的构建产物（含安装包、便携包与校验和），不创建 Release。
+- 便携包内的 `SodaMD.cmd` 会把 `SODAMD_CONFIG_DIR` 指向同目录的 `config`，把偏好、版本历史与恢复快照留在程序旁边；直接运行 `SodaMD.exe` 则使用常规的用户配置目录。
+- 若仓库配置了 `WINDOWS_CERTIFICATE_BASE64` 与 `WINDOWS_CERTIFICATE_PASSWORD` secrets，工作流会用 `signtool` 对可执行文件与安装包签名并校验；未配置时跳过并记录未签名提示。
 
 安装脚本默认安装到 `{autopf}\SodaMD`（Inno Setup 的标准管理员安装），
 桌面快捷方式与 Markdown 文件关联均为可选项；文件关联写入当前用户注册表（`HKCU`）。

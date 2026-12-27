@@ -10,6 +10,12 @@
 
 ## 近期变更（2026-12-20 → 2026-12-27）
 
+- **2026-12-27：分发信任（Phase 6 可执行部分）。**
+  - `release.yml` 将 `checkout`/`rust-toolchain`/`rust-cache`/`upload-artifact`/`action-gh-release` 固定到 commit SHA，Inno Setup 固定到 6.4.0；新增 `SodaMD-<version>-portable.zip`（`SodaMD.exe`、`LICENSE`、`README.txt`、设置 `SODAMD_CONFIG_DIR` 到同目录 `config` 的 `SodaMD.cmd`），`SHA256SUMS.txt` 同时覆盖安装包与便携包，artifact 与 Release 附件同步包含 zip。
+  - 新增可选签名步骤：配置 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` secrets 时用 `signtool` 对 `sodamd.exe`（打包前）和安装包签名并 `verify`；未配置时跳过并在日志提示。
+  - **未验证**：本地未执行 release workflow dry-run、未在干净 Windows VM 安装/校验签名（无证书），也未运行 actionlint（本机未安装）；需在 GitHub 上手动触发 workflow 复核。
+  - **状态**：Phase 6 中依赖证书/外部环境的部分保持待验证。
+
 - **2026-12-27：导出一致性（Phase 5）。**
   - **HTML**：`crates/markdown/src/export.rs` 新增 `HtmlTheme`/`HtmlExportOptions` 与 `to_html_document_with_local_images_and_options`；app 的 HTML 导出从当前 `Tokens` 与字号/行高/页面宽度构造选项（`auto_dark: false`），使导出跟随当前主题与排版；原入口保留为默认封装，GFM 一致性管线不变。
   - **PDF**：`pdf_export.rs` 新增 `PdfStyle`（`from_tokens` 映射当前主题配色，替换硬编码灰度/链接色并给每页铺主题背景）与 `PdfReport`（缺图、未渲染的 raw HTML、未按脚注渲染的脚注、PDF 写入器警告）；app 导出/打印改用 `write_pdf_with_style`，导出成功后把报告转成中英文提示而不删除文件；`write_pdf` 仅保留给测试作为默认封装。
