@@ -355,6 +355,50 @@ impl Strings {
         }
     }
 
+    /// Explains PDF export warnings while keeping the exported file.
+    pub fn pdf_export_warnings(
+        &self,
+        missing: &[String],
+        raw_html: bool,
+        footnotes: bool,
+        save_warnings: &[String],
+    ) -> Option<String> {
+        let mut parts = Vec::new();
+        if !missing.is_empty() {
+            parts.push(match self.lang {
+                Lang::En => format!(
+                    "{} image(s) could not be embedded: {}",
+                    missing.len(),
+                    missing.join(", ")
+                ),
+                Lang::Zh => format!(
+                    "有 {} 张图片无法内嵌：{}",
+                    missing.len(),
+                    missing.join("、")
+                ),
+            });
+        }
+        if raw_html {
+            parts.push(match self.lang {
+                Lang::En => "Raw HTML was omitted from the PDF.".to_string(),
+                Lang::Zh => "PDF 已忽略原始 HTML。".to_string(),
+            });
+        }
+        if footnotes {
+            parts.push(match self.lang {
+                Lang::En => "Footnotes are not rendered as footnotes in the PDF.".to_string(),
+                Lang::Zh => "PDF 未按脚注格式渲染脚注。".to_string(),
+            });
+        }
+        if !save_warnings.is_empty() {
+            parts.push(match self.lang {
+                Lang::En => format!("PDF writer warnings: {}", save_warnings.join("; ")),
+                Lang::Zh => format!("PDF 写入器警告：{}", save_warnings.join("；")),
+            });
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
     /// Preview body for the unused-image cleanup dialog.
     pub fn asset_cleanup_body(&self, count: usize) -> String {
         match (self.lang, count) {

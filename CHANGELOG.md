@@ -10,6 +10,13 @@ and this project adheres to
 
 ### Added
 
+- HTML export accepts `HtmlExportOptions` (theme palette, body font size, line
+  height, content width, auto-dark switch); app HTML export now follows the
+  active theme and editor typography instead of the hard-coded default palette.
+- PDF export accepts `PdfStyle` derived from the active theme tokens and returns
+  a `PdfReport` listing missing images, omitted raw HTML, unrendered footnotes
+  and PDF writer warnings; the app surfaces these warnings without deleting the
+  exported PDF.
 - Scripted editor trace tests covering page and segmented surfaces on the same
   document (typing, external format command + undo/redo, CJK selection) with a
   `Page` edit-mode seam.

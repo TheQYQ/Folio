@@ -661,11 +661,11 @@ enum BackgroundResult {
     },
     PdfExport {
         path: PathBuf,
-        result: Result<(), String>,
+        result: Result<pdf_export::PdfReport, String>,
     },
     PrintPdf {
         path: PathBuf,
-        result: Result<(), String>,
+        result: Result<pdf_export::PdfReport, String>,
     },
 }
 
@@ -997,8 +997,18 @@ impl Shell {
                     }
                 }
                 BackgroundResult::PdfExport { path, result } => match result {
-                    Ok(()) => {
+                    Ok(report) => {
                         self.export_status = Some(format!("PDF: {}", path.display()));
+                        if report.has_warnings()
+                            && let Some(message) = strings(self.lang).pdf_export_warnings(
+                                &report.missing_images,
+                                report.has_raw_html,
+                                report.has_footnotes,
+                                &report.save_warnings,
+                            )
+                        {
+                            self.error = Some((path, message));
+                        }
                     }
                     Err(error) => {
                         self.export_status = None;
@@ -1006,7 +1016,7 @@ impl Shell {
                     }
                 },
                 BackgroundResult::PrintPdf { path, result } => match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.export_status = None;
                         if chrome::print_pdf(&path).is_err() {
                             let message = strings(self.lang).print_failed.to_string();
@@ -1966,8 +1976,23 @@ impl Shell {
             return;
         };
         let base = document.as_deref().and_then(Path::parent);
+        let colors = self.tokens.colors;
+        let options = sodamd_markdown::export::HtmlExportOptions {
+            theme: sodamd_markdown::export::HtmlTheme {
+                background: css_color(colors.bg),
+                text: css_color(colors.text),
+                accent: css_color(colors.accent_text),
+                code_background: css_color(colors.code_bg),
+            },
+            font_size: self.font_size,
+            line_height: self.line_height,
+            content_width: self.content_width,
+            auto_dark: false,
+        };
         let (html, images) =
-            sodamd_markdown::export::to_html_document_with_local_images(&markdown, &title, base);
+            sodamd_markdown::export::to_html_document_with_local_images_and_options(
+                &markdown, &title, base, &options,
+            );
         if let Err(error) = sodamd_fs::atomic_write(&path, html.as_bytes()) {
             self.image_error(path, error.to_string());
             return;
@@ -1999,14 +2024,20 @@ impl Shell {
             return;
         };
         self.export_status = Some(strings(self.lang).exporting_pdf.into());
+        let style = pdf_export::PdfStyle::from_tokens(&self.tokens);
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sodamd-pdf-export".into())
             .spawn(move || {
-                let result =
-                    pdf_export::write_pdf(&markdown, &title, &worker_path, source.as_deref());
+                let result = pdf_export::write_pdf_with_style(
+                    &markdown,
+                    &title,
+                    &worker_path,
+                    source.as_deref(),
+                    &style,
+                );
                 let _ = tx.send(BackgroundResult::PdfExport {
                     path: worker_path,
                     result,
@@ -2038,14 +2069,20 @@ impl Shell {
                 .unwrap_or(0)
         ));
         self.export_status = Some(strings(self.lang).exporting_pdf.into());
+        let style = pdf_export::PdfStyle::from_tokens(&self.tokens);
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sodamd-pdf-print".into())
             .spawn(move || {
-                let result =
-                    pdf_export::write_pdf(&markdown, &title, &worker_path, source.as_deref());
+                let result = pdf_export::write_pdf_with_style(
+                    &markdown,
+                    &title,
+                    &worker_path,
+                    source.as_deref(),
+                    &style,
+                );
                 let _ = tx.send(BackgroundResult::PrintPdf {
                     path: worker_path,
                     result,
@@ -4575,6 +4612,21 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// A design-token colour as a CSS colour value for the HTML exporter.
+fn css_color(color: sodamd_theme::Rgba8) -> String {
+    if color.a == 255 {
+        format!("rgb({}, {}, {})", color.r, color.g, color.b)
+    } else {
+        format!(
+            "rgba({}, {}, {}, {:.3})",
+            color.r,
+            color.g,
+            color.b,
+            f32::from(color.a) / 255.0
+        )
+    }
+}
+
 /// A millisecond timestamp as a relative age.
 fn time_ago(ms: u64, lang: Lang) -> String {
     let now = std::time::SystemTime::now()
@@ -5637,7 +5689,7 @@ mod tests {
         let out_ok = PathBuf::from("report.pdf");
         let _ = shell.bg_tx.send(BackgroundResult::PdfExport {
             path: out_ok.clone(),
-            result: Ok(()),
+            result: Ok(pdf_export::PdfReport::default()),
         });
         shell.poll_background();
         assert_eq!(shell.export_status.as_deref(), Some("PDF: report.pdf"));

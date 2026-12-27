@@ -48,6 +48,58 @@ impl Default for HtmlPalette {
     }
 }
 
+/// Owned colours for options-driven standalone HTML export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HtmlTheme {
+    /// Page background (`--bg`).
+    pub background: String,
+    /// Body text (`--fg`).
+    pub text: String,
+    /// Links and blockquote rules (`--accent`).
+    pub accent: String,
+    /// Inline code and code blocks (`--code-bg`).
+    pub code_background: String,
+}
+
+impl HtmlTheme {
+    /// Copies a static [`HtmlPalette`] into an owned theme.
+    pub fn from_palette(palette: &HtmlPalette) -> Self {
+        Self {
+            background: palette.background.to_string(),
+            text: palette.text.to_string(),
+            accent: palette.accent.to_string(),
+            code_background: palette.code_background.to_string(),
+        }
+    }
+}
+
+/// Options for a standalone HTML document.
+#[derive(Debug, Clone)]
+pub struct HtmlExportOptions {
+    /// Colours written into the stylesheet variables.
+    pub theme: HtmlTheme,
+    /// Body font size in CSS pixels.
+    pub font_size: f32,
+    /// Body line height as a multiplier.
+    pub line_height: f32,
+    /// Maximum content width in CSS pixels.
+    pub content_width: f32,
+    /// Add the `prefers-color-scheme: dark` override on top of the theme.
+    pub auto_dark: bool,
+}
+
+impl Default for HtmlExportOptions {
+    fn default() -> Self {
+        Self {
+            theme: HtmlTheme::from_palette(&HtmlPalette::default()),
+            font_size: 16.0,
+            line_height: 1.65,
+            content_width: 736.0,
+            auto_dark: true,
+        }
+    }
+}
+
 /// Renders markdown as an HTML fragment with GFM tables, strikethrough, task
 /// lists, and GitHub-style blockquote alerts.
 pub fn to_html_gfm(markdown: &str) -> String {
@@ -69,7 +121,7 @@ pub fn to_html(markdown: &str) -> String {
 /// The embedded stylesheet uses the default light palette and switches colours
 /// with `@media (prefers-color-scheme: dark)`.
 pub fn to_html_document(markdown: &str, title: &str) -> String {
-    document(markdown, title, &HtmlPalette::default(), true)
+    document_with_options(markdown, title, &HtmlExportOptions::default())
 }
 
 /// Renders markdown as a standalone HTML5 document using `palette`.
@@ -77,7 +129,12 @@ pub fn to_html_document(markdown: &str, title: &str) -> String {
 /// Unlike [`to_html_document`] there is no automatic dark-mode override: the
 /// caller already picked the colours, so the palette always wins.
 pub fn to_html_themed(markdown: &str, title: &str, palette: &HtmlPalette) -> String {
-    document(markdown, title, palette, false)
+    let options = HtmlExportOptions {
+        theme: HtmlTheme::from_palette(palette),
+        auto_dark: false,
+        ..Default::default()
+    };
+    document_with_options(markdown, title, &options)
 }
 
 /// Renders markdown as a standalone HTML5 document, inlining local images.
@@ -93,8 +150,25 @@ pub fn to_html_document_with_local_images(
     title: &str,
     base_dir: Option<&Path>,
 ) -> (String, HtmlImageReport) {
+    to_html_document_with_local_images_and_options(
+        markdown,
+        title,
+        base_dir,
+        &HtmlExportOptions::default(),
+    )
+}
+
+/// Renders a standalone HTML5 document with explicit theme/typography options,
+/// inlining local images as `data:` URIs like
+/// [`to_html_document_with_local_images`].
+pub fn to_html_document_with_local_images_and_options(
+    markdown: &str,
+    title: &str,
+    base_dir: Option<&Path>,
+    options: &HtmlExportOptions,
+) -> (String, HtmlImageReport) {
     let mut out = String::with_capacity(markdown.len() + 4096);
-    push_document_head(&mut out, title, &HtmlPalette::default(), true);
+    push_document_head(&mut out, title, options);
     let mut embedder = ImageEmbedder {
         base_dir,
         report: HtmlImageReport::default(),
@@ -728,48 +802,67 @@ fn escape_gfm_text(text: &str) -> String {
 }
 
 /// Wraps the rendered body in a document.
-///
-/// `auto_dark` adds the `prefers-color-scheme` override on top of `palette`.
-fn document(markdown: &str, title: &str, palette: &HtmlPalette, auto_dark: bool) -> String {
+fn document_with_options(markdown: &str, title: &str, options: &HtmlExportOptions) -> String {
     let mut out = String::with_capacity(markdown.len() + 4096);
-    push_document_head(&mut out, title, palette, auto_dark);
+    push_document_head(&mut out, title, options);
     push_body_inner(&mut out, markdown, export_options(), None, true);
     out.push_str("</body>\n</html>\n");
     out
 }
 
 /// Writes everything up to and including the opening `<body>` tag.
-fn push_document_head(out: &mut String, title: &str, palette: &HtmlPalette, auto_dark: bool) {
+fn push_document_head(out: &mut String, title: &str, options: &HtmlExportOptions) {
     let title = escape_html(title);
     out.push_str("<!DOCTYPE html>\n<html>\n<head>\n");
     out.push_str("  <meta charset=\"utf-8\">\n");
     out.push_str("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     out.push_str("  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data:;\">\n");
     out.push_str(&format!("  <title>{title}</title>\n"));
-    push_style(out, palette, auto_dark);
+    push_style(out, options);
     out.push_str("</head>\n<body>\n");
 }
 
-fn push_style(out: &mut String, palette: &HtmlPalette, auto_dark: bool) {
+fn push_style(out: &mut String, options: &HtmlExportOptions) {
     out.push_str("  <style>\n    :root {\n");
-    if auto_dark {
+    if options.auto_dark {
         out.push_str("      color-scheme: light dark;\n");
     }
     for (name, value) in [
-        ("--bg", palette.background),
-        ("--fg", palette.text),
-        ("--accent", palette.accent),
-        ("--code-bg", palette.code_background),
+        ("--bg", options.theme.background.as_str()),
+        ("--fg", options.theme.text.as_str()),
+        ("--accent", options.theme.accent.as_str()),
+        ("--code-bg", options.theme.code_background.as_str()),
     ] {
         let value = css_value(value);
         out.push_str(&format!("      {name}: {value};\n"));
     }
     out.push_str("    }\n");
-    if auto_dark {
+    if options.auto_dark {
         out.push_str(DARK_SCHEME);
     }
-    out.push_str(BASE_CSS);
+    let font_size = clamp_option(options.font_size, 8.0, 32.0, 16.0);
+    let line_height = clamp_option(options.line_height, 1.0, 3.0, 1.65);
+    let content_width = clamp_option(options.content_width, 320.0, 1600.0, 736.0);
+    let css = BASE_CSS
+        .replace(
+            "max-width: 46rem;",
+            &format!("max-width: {content_width:.0}px;"),
+        )
+        .replace("font-size: 16px;", &format!("font-size: {font_size:.1}px;"))
+        .replace(
+            "line-height: 1.65;",
+            &format!("line-height: {line_height:.2};"),
+        );
+    out.push_str(&css);
     out.push_str("  </style>\n");
+}
+
+fn clamp_option(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
 }
 
 /// Escapes text for HTML element content and quoted attributes.
@@ -1664,6 +1757,33 @@ mod tests {
             to_html_gfm("**foo *bar **baz**\nbim* bop**"),
             "<p><strong>foo <em>bar <strong>baz</strong>\nbim</em> bop</strong></p>\n"
         );
+    }
+
+    #[test]
+    fn options_drive_theme_typography_and_width_without_dark_override() {
+        let options = HtmlExportOptions {
+            theme: HtmlTheme {
+                background: "rgb(1, 2, 3)".to_owned(),
+                text: "rgb(4, 5, 6)".to_owned(),
+                accent: "rgb(7, 8, 9)".to_owned(),
+                code_background: "rgb(10, 11, 12)".to_owned(),
+            },
+            font_size: 18.0,
+            line_height: 1.8,
+            content_width: 640.0,
+            auto_dark: false,
+        };
+        let (doc, report) =
+            to_html_document_with_local_images_and_options("hello", "Options", None, &options);
+        assert!(report.missing.is_empty());
+        assert!(doc.contains("--bg: rgb(1, 2, 3);"));
+        assert!(doc.contains("--fg: rgb(4, 5, 6);"));
+        assert!(doc.contains("--accent: rgb(7, 8, 9);"));
+        assert!(doc.contains("--code-bg: rgb(10, 11, 12);"));
+        assert!(doc.contains("font-size: 18.0px;"));
+        assert!(doc.contains("line-height: 1.80;"));
+        assert!(doc.contains("max-width: 640px;"));
+        assert!(!doc.contains("prefers-color-scheme"));
     }
 
     #[test]

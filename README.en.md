@@ -29,9 +29,11 @@ no GPL dependencies.
   tree, a document outline that follows scrolling, command palette (70
   commands), folder search, version history, recent files, and drag-and-drop
   opening.
-- **Export and printing**: GFM HTML export with local images inlined as data
-  URIs; A4 PDF export with embedded Inter, Noto Sans SC, JetBrains Mono, and
-  Noto Emoji (selectable, searchable text); on Windows, it can also print
+- **Export and printing**: GFM HTML export follows the active theme and
+  typography settings, with local images inlined as data URIs; A4 PDF export
+  follows the active theme palette and embeds Inter, Noto Sans SC, JetBrains
+  Mono, and Noto Emoji (selectable, searchable text), with warnings when images,
+  raw HTML or footnotes cannot be fully rendered; on Windows, it can also print
   through the system PDF handler.
 - **Dependable local editing**: BOM / chardetng / UTF-8 encoding detection with
   encoding-preserving writes, LF/CRLF switching, atomic saves, file watching

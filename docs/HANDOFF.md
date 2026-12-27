@@ -3,12 +3,17 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（676 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（679 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：导出一致性（Phase 5）。**
+  - **HTML**：`crates/markdown/src/export.rs` 新增 `HtmlTheme`/`HtmlExportOptions` 与 `to_html_document_with_local_images_and_options`；app 的 HTML 导出从当前 `Tokens` 与字号/行高/页面宽度构造选项（`auto_dark: false`），使导出跟随当前主题与排版；原入口保留为默认封装，GFM 一致性管线不变。
+  - **PDF**：`pdf_export.rs` 新增 `PdfStyle`（`from_tokens` 映射当前主题配色，替换硬编码灰度/链接色并给每页铺主题背景）与 `PdfReport`（缺图、未渲染的 raw HTML、未按脚注渲染的脚注、PDF 写入器警告）；app 导出/打印改用 `write_pdf_with_style`，导出成功后把报告转成中英文提示而不删除文件；`write_pdf` 仅保留给测试作为默认封装。
+  - **验证**：新增 HTML options 测试、PDF 报告测试与主题映射测试；workspace 测试 679 passed / 6 ignored（app 476、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）。PDF 排版字号仍沿用固定比例，未做字体缩放；实机导出对比未执行。
 
 - **2026-12-27：编辑器差分测试缝与纯正文基准语料（Phase 2）。**
   - `Page` 新增 `EditMode { Auto, Page, Segmented }`（`Auto` 保持原表格触发；显式值供测试与迁移对比）；新增 `editor_golden_tests.rs` 脚本化编辑 trace，覆盖页面/分段两种表面的打字、外部格式命令与撤销/重做、CJK 选区，以及模式缝强制切换。
@@ -309,7 +314,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（676 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（679 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security

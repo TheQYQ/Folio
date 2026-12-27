@@ -45,16 +45,108 @@ const EMOJI: &[u8] = include_bytes!(concat!(
     "/../../assets/fonts/NotoEmoji-Regular.ttf"
 ));
 
+/// Colours and chrome for PDF rendering, derived from the active design tokens.
+#[derive(Debug, Clone)]
+pub struct PdfStyle {
+    pub background: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub border: Color,
+    pub quote_bar: Color,
+    pub code_bg: Color,
+    pub code_text: Color,
+    pub table_header_bg: Color,
+    pub link: Color,
+}
+
+impl Default for PdfStyle {
+    fn default() -> Self {
+        Self {
+            background: rgb(1.0, 1.0, 1.0),
+            text: gray(0.12),
+            muted: gray(0.42),
+            border: gray(0.78),
+            quote_bar: gray(0.72),
+            code_bg: gray(0.955),
+            code_text: gray(0.16),
+            table_header_bg: gray(0.955),
+            link: rgb(0.05, 0.32, 0.62),
+        }
+    }
+}
+
+impl PdfStyle {
+    /// Builds a PDF palette from the active editor tokens.
+    pub fn from_tokens(tokens: &sodamd_theme::Tokens) -> Self {
+        let colors = tokens.colors;
+        Self {
+            background: token_color(colors.bg),
+            text: token_color(colors.text),
+            muted: token_color(colors.text_secondary),
+            border: token_color(colors.border),
+            quote_bar: token_color(colors.border_strong),
+            code_bg: token_color(colors.code_bg),
+            code_text: token_color(colors.text),
+            table_header_bg: token_color(colors.surface_alt),
+            link: token_color(colors.accent_text),
+        }
+    }
+}
+
+/// Non-fatal findings from a PDF export.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PdfReport {
+    /// Image destinations that could not be loaded and fell back to alt text.
+    pub missing_images: Vec<String>,
+    /// Raw HTML was present and omitted from the PDF.
+    pub has_raw_html: bool,
+    /// Footnotes were present; the PDF does not render footnote definitions.
+    pub has_footnotes: bool,
+    /// Warnings reported by the PDF writer itself.
+    pub save_warnings: Vec<String>,
+}
+
+impl PdfReport {
+    /// Whether the export produced any warning worth surfacing.
+    pub fn has_warnings(&self) -> bool {
+        !self.missing_images.is_empty()
+            || self.has_raw_html
+            || self.has_footnotes
+            || !self.save_warnings.is_empty()
+    }
+}
+
+fn token_color(color: sodamd_theme::Rgba8) -> Color {
+    rgb(
+        f32::from(color.r) / 255.0,
+        f32::from(color.g) / 255.0,
+        f32::from(color.b) / 255.0,
+    )
+}
+
 /// Renders Markdown to an A4 PDF with selectable, searchable text.
 ///
 /// `source` is the Markdown file when known. Relative image paths are resolved
 /// from its parent; unsaved documents use the PDF destination's directory.
+#[cfg(test)]
 pub fn write_pdf(
     markdown: &str,
     title: &str,
     destination: &Path,
     source: Option<&Path>,
 ) -> Result<(), String> {
+    write_pdf_with_style(markdown, title, destination, source, &PdfStyle::default()).map(|_| ())
+}
+
+/// Renders Markdown to an A4 PDF with the caller's style and returns warnings.
+pub fn write_pdf_with_style(
+    markdown: &str,
+    title: &str,
+    destination: &Path,
+    source: Option<&Path>,
+    style: &PdfStyle,
+) -> Result<PdfReport, String> {
+    let report = scan_report(markdown);
     let mut document = PdfDocument::new(title);
     let fonts = Fonts::new(&mut document)?;
     let options = Options::ENABLE_TABLES
@@ -72,11 +164,14 @@ pub fn write_pdf(
         document: &mut document,
         fonts: &fonts,
         base_dir,
+        style,
+        report,
         pages: vec![Vec::new()],
         y: MARGIN,
     };
     layout.draw_blocks(&blocks, MARGIN, CONTENT_WIDTH);
     layout.finish(title);
+    let mut report = std::mem::take(&mut layout.report);
     let pages = std::mem::take(&mut layout.pages)
         .into_iter()
         .map(|ops| PdfPage::new(Mm(210.0), Mm(297.0), ops))
@@ -85,7 +180,32 @@ pub fn write_pdf(
 
     let mut warnings = Vec::new();
     let bytes = document.save(&PdfSaveOptions::default(), &mut warnings);
-    sodamd_fs::atomic_write(destination, &bytes).map_err(|error| error.to_string())
+    report.save_warnings = warnings
+        .into_iter()
+        .map(|warning| format!("{warning:?}"))
+        .collect();
+    sodamd_fs::atomic_write(destination, &bytes).map_err(|error| error.to_string())?;
+    Ok(report)
+}
+
+/// Scans for constructs the PDF renderer cannot faithfully represent.
+fn scan_report(markdown: &str) -> PdfReport {
+    let mut report = PdfReport::default();
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM
+        | Options::ENABLE_FOOTNOTES;
+    for event in Parser::new_ext(markdown, options) {
+        match event {
+            Event::Html(_) | Event::InlineHtml(_) => report.has_raw_html = true,
+            Event::FootnoteReference(_) | Event::Start(Tag::FootnoteDefinition(_)) => {
+                report.has_footnotes = true;
+            }
+            _ => {}
+        }
+    }
+    report
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,6 +628,8 @@ struct Layout<'a> {
     document: &'a mut PdfDocument,
     fonts: &'a Fonts,
     base_dir: &'a Path,
+    style: &'a PdfStyle,
+    report: PdfReport,
     pages: Vec<Vec<Op>>,
     y: f32,
 }
@@ -516,6 +638,18 @@ impl Layout<'_> {
     fn finish(&mut self, title: &str) {
         let title_size = 8.5;
         let running_title = title;
+        for ops in &mut self.pages {
+            let mut background = Vec::new();
+            push_fill_rect(
+                &mut background,
+                0.0,
+                0.0,
+                PAGE_WIDTH,
+                PAGE_HEIGHT,
+                self.style.background.clone(),
+            );
+            ops.splice(0..0, background);
+        }
         for (index, ops) in self.pages.iter_mut().enumerate() {
             if index > 0 {
                 append_text(
@@ -529,7 +663,8 @@ impl Layout<'_> {
                         role: Role::Regular,
                         link: None,
                     }],
-                    gray(0.42),
+                    self.style.muted.clone(),
+                    &self.style.link,
                 );
             }
             let page_number = (index + 1).to_string();
@@ -548,7 +683,8 @@ impl Layout<'_> {
                     role: Role::Regular,
                     link: None,
                 }],
-                gray(0.42),
+                self.style.muted.clone(),
+                &self.style.link,
             );
         }
     }
@@ -588,7 +724,7 @@ impl Layout<'_> {
                     let line_height = size * 1.35;
                     self.ensure(line_height * lines.len() as f32 + 8.0);
                     for line in &lines {
-                        self.draw_line(line, left, size, line_height, gray(0.1));
+                        self.draw_line(line, left, size, line_height, self.style.text.clone());
                     }
                     self.y += 7.0;
                 }
@@ -601,7 +737,8 @@ impl Layout<'_> {
                     self.draw_blocks(children, left + 16.0, width - 16.0);
                     let end = self.y - 4.0;
                     if end > start {
-                        push_fill_rect(self.ops(), left + 3.0, start, 2.0, end - start, gray(0.72));
+                        let bar = self.style.quote_bar.clone();
+                        push_fill_rect(self.ops(), left + 3.0, start, 2.0, end - start, bar);
                     }
                     self.y += 4.0;
                 }
@@ -631,7 +768,7 @@ impl Layout<'_> {
                             left + 14.0 - marker_width.min(14.0),
                             marker_top,
                             marker_size,
-                            gray(0.25),
+                            self.style.muted.clone(),
                         );
                         self.draw_blocks(item, left + 18.0, width - 18.0);
                         self.y += 2.0;
@@ -645,7 +782,8 @@ impl Layout<'_> {
                     self.ensure(18.0);
                     self.y += 7.0;
                     let top = self.y;
-                    push_fill_rect(self.ops(), left, top, width, 0.7, gray(0.78));
+                    let rule = self.style.border.clone();
+                    push_fill_rect(self.ops(), left, top, width, 0.7, rule);
                     self.y += 11.0;
                 }
             }
@@ -701,12 +839,22 @@ impl Layout<'_> {
         let lines = self.wrap_inlines(content, width, size);
         for line in &lines {
             self.ensure(line_height);
-            self.draw_line(line, left, size, line_height, gray(0.12));
+            self.draw_line(line, left, size, line_height, self.style.text.clone());
         }
         self.y += after;
     }
 
-    fn load_image(&self, source: &str) -> Option<RawImage> {
+    fn load_image(&mut self, source: &str) -> Option<RawImage> {
+        if let Some(image) = self.load_image_inner(source) {
+            return Some(image);
+        }
+        if !self.report.missing_images.iter().any(|seen| seen == source) {
+            self.report.missing_images.push(source.to_string());
+        }
+        None
+    }
+
+    fn load_image_inner(&self, source: &str) -> Option<RawImage> {
         const MAX_PDF_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
         const MAX_PDF_IMAGE_DIM: u32 = 16_384;
         const MAX_PDF_IMAGE_PIXELS: u64 = 33_554_432;
@@ -791,8 +939,15 @@ impl Layout<'_> {
             for visual_line in wrapped {
                 self.ensure(LEADING + 2.0);
                 let top = self.y;
-                push_fill_rect(self.ops(), left, top, width, LEADING + 2.0, gray(0.955));
-                self.draw_text_at(&visual_line, left + 10.0, top, SIZE, gray(0.16));
+                let background = self.style.code_bg.clone();
+                push_fill_rect(self.ops(), left, top, width, LEADING + 2.0, background);
+                self.draw_text_at(
+                    &visual_line,
+                    left + 10.0,
+                    top,
+                    SIZE,
+                    self.style.code_text.clone(),
+                );
                 self.y += LEADING + 2.0;
             }
         }
@@ -921,19 +1076,21 @@ impl Layout<'_> {
         header: bool,
     ) {
         if header {
+            let header_background = self.style.table_header_bg.clone();
             push_fill_rect(
                 self.ops(),
                 left,
                 top,
                 widths.iter().sum(),
                 height,
-                gray(0.955),
+                header_background,
             );
         }
         let mut x = left;
         for (column, lines) in cells.iter().enumerate() {
             let cell_width = widths[column];
-            push_stroke_rect(self.ops(), x, top, cell_width, height, gray(0.78));
+            let border = self.style.border.clone();
+            push_stroke_rect(self.ops(), x, top, cell_width, height, border);
             for (index, line) in lines.iter().enumerate() {
                 let line_width = line_width(line, self.fonts, 9.3);
                 let alignment = alignments.get(column).unwrap_or(&Alignment::None);
@@ -943,7 +1100,7 @@ impl Layout<'_> {
                     _ => x + 6.0,
                 };
                 let line_top = top + 5.0 + index as f32 * 13.4;
-                self.draw_text_at(line, text_x, line_top, 9.3, gray(0.13));
+                self.draw_text_at(line, text_x, line_top, 9.3, self.style.text.clone());
             }
             x += cell_width;
         }
@@ -985,6 +1142,7 @@ impl Layout<'_> {
 
     fn draw_text_at(&mut self, line: &Line, left: f32, top: f32, size: f32, color: Color) {
         let fonts = self.fonts;
+        let link = self.style.link.clone();
         let ops = self.ops();
         append_text(
             ops,
@@ -994,6 +1152,7 @@ impl Layout<'_> {
             size,
             line,
             color,
+            &link,
         );
     }
 }
@@ -1217,6 +1376,9 @@ fn line_tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
+// The renderer passes position, size, line and both colours explicitly; a
+// wrapper struct would only add indirection at every call site.
+#[allow(clippy::too_many_arguments)]
 fn append_text(
     ops: &mut Vec<Op>,
     fonts: &Fonts,
@@ -1225,6 +1387,7 @@ fn append_text(
     size: f32,
     line: &[Run],
     color: Color,
+    link_color: &Color,
 ) {
     let mut cursor_x = x;
     for run in line {
@@ -1255,12 +1418,7 @@ fn append_text(
             });
             ops.push(Op::SetFillColor {
                 col: if run.link.is_some() {
-                    Color::Rgb(Rgb {
-                        r: 0.05,
-                        g: 0.32,
-                        b: 0.62,
-                        icc_profile: None,
-                    })
+                    link_color.clone()
                 } else {
                     color.clone()
                 },
@@ -1291,7 +1449,7 @@ fn append_text(
                         ),
                         Actions::uri(url.clone()),
                         None,
-                        Some(ColorArray::Rgb([0.05, 0.32, 0.62])),
+                        Some(link_array(link_color)),
                         None,
                     ),
                 });
@@ -1307,13 +1465,24 @@ fn is_safe_pdf_uri(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
-fn gray(value: f32) -> Color {
+fn link_array(color: &Color) -> ColorArray {
+    match color {
+        Color::Rgb(rgb) => ColorArray::Rgb([rgb.r, rgb.g, rgb.b]),
+        _ => ColorArray::Rgb([0.05, 0.32, 0.62]),
+    }
+}
+
+fn rgb(r: f32, g: f32, b: f32) -> Color {
     Color::Rgb(Rgb {
-        r: value,
-        g: value,
-        b: value,
+        r,
+        g,
+        b,
         icc_profile: None,
     })
+}
+
+fn gray(value: f32) -> Color {
+    rgb(value, value, value)
 }
 
 fn push_fill_rect(ops: &mut Vec<Op>, left: f32, top: f32, width: f32, height: f32, color: Color) {
@@ -1347,7 +1516,7 @@ fn push_stroke_rect(ops: &mut Vec<Op>, left: f32, top: f32, width: f32, height: 
 
 #[cfg(test)]
 mod tests {
-    use super::{PdfDocument, Role, write_pdf};
+    use super::{PdfDocument, PdfStyle, Role, write_pdf, write_pdf_with_style};
     use std::path::{Path, PathBuf};
 
     fn destination(name: &str) -> PathBuf {
@@ -1464,10 +1633,13 @@ mod tests {
     fn rejects_unc_image_paths_and_unsafe_link_schemes() {
         let mut document = PdfDocument::new("test");
         let fonts = super::Fonts::new(&mut document).expect("fonts");
-        let layout = super::Layout {
+        let style = super::PdfStyle::default();
+        let mut layout = super::Layout {
             document: &mut document,
             fonts: &fonts,
             base_dir: Path::new("."),
+            style: &style,
+            report: super::PdfReport::default(),
             pages: vec![Vec::new()],
             y: super::MARGIN,
         };
@@ -1530,6 +1702,46 @@ mod tests {
                 .collect();
             assert!(missing.is_empty(), "{name} missing glyphs: {missing}");
         }
+    }
+
+    #[test]
+    fn report_lists_missing_images_raw_html_and_footnotes() {
+        let path = destination("report");
+        let report = write_pdf_with_style(
+            "# Title\n\n![alt](missing.png)\n\n<u>raw</u>\n\n[^1]\n\n[^1]: note\n",
+            "Report",
+            &path,
+            None,
+            &PdfStyle::default(),
+        )
+        .expect("PDF written");
+        assert_eq!(report.missing_images, vec!["missing.png".to_string()]);
+        assert!(report.has_raw_html);
+        assert!(report.has_footnotes);
+        assert!(report.has_warnings());
+        let _ = std::fs::remove_file(&path);
+
+        let clean = write_pdf_with_style(
+            "# Title\n\nplain text\n",
+            "Clean",
+            &path,
+            None,
+            &PdfStyle::default(),
+        )
+        .expect("clean PDF written");
+        assert!(!clean.has_warnings());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn style_from_tokens_uses_the_active_palette() {
+        let light = PdfStyle::from_tokens(&sodamd_theme::Tokens::light());
+        let dark = PdfStyle::from_tokens(&sodamd_theme::Tokens::dark());
+        assert_ne!(
+            format!("{:?}", light.background),
+            format!("{:?}", dark.background)
+        );
+        assert_ne!(format!("{:?}", light.text), format!("{:?}", dark.text));
     }
 
     struct FontsForTest(super::Fonts);
