@@ -2685,10 +2685,10 @@ mod tests {
 
     #[test]
     fn in_table_stops_at_the_line_after_the_last_row() {
-        let text = "| a | b |\n| --- | --- |\n| c | d |\nafter\n";
-        let last_row_end = text.rfind("\nafter").expect("line after the table");
-        assert!(in_table(text, last_row_end..last_row_end));
-        assert!(!in_table(text, last_row_end + 1..last_row_end + 1));
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n# after\n";
+        let after_start = text.find("# after").expect("line after the table");
+        assert!(in_table(text, after_start - 1..after_start - 1));
+        assert!(!in_table(text, after_start..after_start));
     }
 
     #[test]
