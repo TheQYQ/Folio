@@ -13,9 +13,9 @@
 - **2026-12-27：表格跨行展示公式、LaTeX 子集扩展与 0.5.1。**
   - **表格单元格跨行公式**：修复 `math_source` 对被 span sweep 裁掉尾部换行的围栏 `$$...$$` 的闭合识别；`cell_text` 允许整行围栏的连续多行展示公式（来自 `<br>` 解码的 `\n`），按源行拆分 `layout::Reserve`（首行承担公式高度，后续行折叠为零高度）；`cell_job` 不再对零宽多行 reserve 做跨行合并/探测，`cell_row_baseline` 忽略零高度行。行内 `$...$` 跨行、非围栏、空白行/Markdown 块级行介入及解析失败仍保留源码回退。
   - **LaTeX 子集扩展**：新增 `\overset`/`\underset`/`\stackrel`、`\phantom`/`\hphantom`/`\vphantom`、`\smash`（含 `[t]`/`[b]`）、`\substack`；新增 `\dots`/`\lnot`/`\gets`/`\mid`/`\colon`/`\dfrac` 别名与 `\textrm`/`\textnormal`/`\textbf`/`\textit`/`\texttt` 文本包装；`split`/`flalign`/`flalign*` 按 `Aligned` 对齐。复用现有 `Measured`/`Text` 布局与字体，不新增依赖或字形。
-  - **验证与测试**：新增 7 项测试（表格 5 项、数学 2 项），覆盖跨行公式渲染/高度折叠/回退/reveal/`<br>` 往返与历史映射、新命令/环境解析与布局；workspace `705 passed / 7 ignored`（app 501/5、config 12、document 55/1、fs 60、markdown 56/1、conformance 3、theme 18）。
+  - **验证与测试**：新增 7 项测试（表格 5 项、数学 2 项），覆盖跨行公式渲染/高度折叠/回退/reveal/`<br>` 往返与历史映射、新命令/环境解析与布局；workspace `705 passed / 7 ignored`（app 501/5、config 12、document 55/1、fs 60、markdown 56/1、conformance 3、theme 18）；四道门禁 `fmt=0 clippy=0 test=0 build=0`，覆盖率 81.76%（≥76%），GFM HTML 672/672、块树往返 672/672。
   - **重启持久化**：按已接受风险写入本节与已知限制，不做新 VM/ISO 验证；标准 Inno Setup 文件安装 + HKCU 关联，无服务/驱动/开机启动；可选真机冒烟流程见下。
-  - **发布**：workspace 与 `CHANGELOG.md` 提升为 `0.5.1`，经 develop → main PR、CI gate 后推送 `v0.5.1` 标签发布。
+  - **发布**：PR #270 通过全部 CI 检查后合并入 `main`；`v0.5.1` 标签触发 `release.yml` 成功，GitHub Release 包含 `SodaMD-0.5.1-setup.exe`、`SodaMD-0.5.1-portable.zip` 与 `SHA256SUMS.txt`。
 
 - **2026-12-27：记录任务收尾与 0.5.0 发布。**
   - **Windows 安装验证**：在全新 Windows 11 Enterprise build 26100 Windows Sandbox 中验证 0.4.1 干净安装→卸载（程序目录、桌面/开始菜单快捷方式、`SodaMD.Markdown` 关联、`.md/.markdown` 默认处理与卸载注册表项全部清理），并预置旧 ColaMD 可执行文件/快捷方式/注册表项验证升级清理；另验证 0.4.0→0.4.1 覆盖安装（DisplayVersion 更新、快捷方式不重复、文件关联保持）后卸载清理。测试脚本与日志在仓库外临时目录。
@@ -412,7 +412,7 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（2026-12-27）**：workspace 版本已提升为 `0.5.1`，`CHANGELOG.md` 已整理为 `[0.5.1]`；发布时把提交经 PR 合入 `main` 后推送 `v0.5.1` 标签。下一次发布前仍需提升 workspace 版本并把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题。
+**发布注意（2026-12-27）**：`v0.5.1` 已发布（PR #270 合并入 `main` 后由标签触发 Release）。下次发布前仍需提升 workspace 版本、把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，并把提交经 PR 合入 `main` 后推送对应标签。
 
 ---
 
