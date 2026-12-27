@@ -10,6 +10,10 @@ and this project adheres to
 
 ### Changed
 
+- File → Version History is now History & Recovery. The window shows saved
+  versions plus autosave, latest recovery-backup status and any history
+  snapshot error, while the startup recovery prompt keeps its explicit
+  Restore all / Discard all contract.
 - Theme presets now come only from the 32 editor stylesheets containing
   `--editorBgColor:`. The 31 Prism syntax themes and 2 export stylesheets stay
   as source files but are no longer offered as editor themes; old stored
@@ -20,6 +24,17 @@ and this project adheres to
   Underline, Superscript, Subscript and Comment (raw HTML source only).
   The command count is 70. Raw HTML remains supported in source mode and in
   HTML export.
+
+### Fixed
+
+- Restoring a saved version now writes the current buffer as a snapshot first
+  and aborts without changing the text when that snapshot cannot be recorded.
+- Reloading a tab that conflicts with disk changes now preserves the local
+  edits in version history before replacing them, and refuses the reload if
+  the snapshot fails.
+- History snapshot failures after saving and recovery-backup failures are
+  recorded and shown in the History & Recovery window instead of being
+  silently discarded.
 
 ## [0.4.1] - 2026-12-26
 

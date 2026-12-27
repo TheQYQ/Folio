@@ -3,12 +3,17 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（669 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（672 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：历史与恢复安全修复和入口统一。**
+  - **安全修复**：`restore_version` 现在先要求当前缓冲区快照记录成功，失败则显示错误并保持文本不变；冲突对话框的 Reload 经 `reload_from_conflict` 先保存当前编辑到版本历史，快照失败时保持冲突、不覆盖文本；保存后的历史记录失败与恢复备份写入失败分别记录到 `Shell.history_error`/`Shell.backup_state`，不再静默丢弃。
+  - **入口统一**：文件菜单与窗口标题改为“历史与恢复 / History & Recovery”，窗口分为“已保存版本”和“自动保存与恢复”两段（自动保存开关状态、最近备份成功/失败、历史错误）；启动恢复模态与四套存储机制/不变量保持不变。
+  - **验证**：新增 3 项 app 回归测试（快照失败时 restore 中止、冲突 Reload 保留版本/失败中止、备份状态跟踪）；workspace 测试 672 passed / 6 ignored（app 470、config 12、document 54、fs 60、markdown 55、conformance 3、theme 18）。
 
 - **2026-12-27：产品表面清理（主题过滤与失效命令移除）。**
   - **主题**：`crates/theme/build.rs` 只把含 `--editorBgColor:` 的 32 个编辑器主题生成预设；31 个 Prism 语法主题和 2 个导出样式保留为源文件，不再出现在主题菜单（生成 32 + 手写 Light/Dark = 34）。`canonical_theme_name` 迁移旧偏好：`"Dracula (Prism)"` → `"Dracula"`、`"Dark (Prism)"` → `"Dark"`，`"Academic"`/`"Liber"`/未知值 → `"Light"`；`Shell::blank` 写回迁移后的名字。
@@ -299,7 +304,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（669 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（672 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security

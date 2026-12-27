@@ -445,7 +445,7 @@ impl Shell {
             self.print_pdf();
         }
         if ui
-            .add_enabled(active, menu_item(s.version_history, ""))
+            .add_enabled(active, menu_item(s.history_recovery, ""))
             .clicked()
         {
             self.open_versions();

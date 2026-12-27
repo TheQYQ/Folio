@@ -775,6 +775,10 @@ struct Shell {
     recovery_unreadable: bool,
     /// When the unsaved buffers were last written to the recovery folder.
     backup_at: std::time::Instant,
+    /// Outcome of the latest recovery snapshot attempt.
+    backup_state: BackupState,
+    /// Latest failure while recording a saved-version snapshot, if any.
+    history_error: Option<String>,
     /// When autosave last looked at the tabs.
     autosave_at: std::time::Instant,
     /// Tab id and revision of a failed autosave; the tab is not retried until
@@ -803,6 +807,15 @@ struct Shell {
     asset_scan_gen: u64,
     /// True while an unused-image scan is running in the background.
     asset_scanning: bool,
+}
+
+/// Outcome of the latest recovery snapshot attempt.
+#[derive(Clone, Debug, Default)]
+enum BackupState {
+    #[default]
+    Idle,
+    Ok,
+    Failed(String),
 }
 
 impl Shell {
@@ -911,6 +924,8 @@ impl Shell {
             ),
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
+            backup_state: BackupState::default(),
+            history_error: None,
             autosave_at: std::time::Instant::now(),
             autosave_failed: std::collections::HashMap::new(),
             window_size,
@@ -1901,7 +1916,11 @@ impl Shell {
         }
         self.autosave_failed.remove(&id);
         // Every save leaves a version behind, so the history can go back.
-        let _ = self.history.record(&path, &tab.text, None);
+        if let Err(error) = self.history.record(&path, &tab.text, None) {
+            self.history_error = Some(error.to_string());
+        } else {
+            self.history_error = None;
+        }
         self.remember(path);
         // A new file may have appeared in the listed folder.
         self.refresh_tree();
@@ -4131,6 +4150,24 @@ impl Shell {
         self.versions_open = true;
     }
 
+    /// Saves the current buffer as a version before replacing it. A failed
+    /// snapshot is reported and blocks the destructive step, so the edits in
+    /// memory are never lost without a copy.
+    fn preserve_current_version(&mut self, path: &Path, text: &str) -> bool {
+        match self.history.record(path, text, None) {
+            Ok(_) => {
+                self.history_error = None;
+                true
+            }
+            Err(error) => {
+                self.history_error = Some(error.to_string());
+                let message = format!("{} ({error})", strings(self.lang).history_record_failed);
+                self.error = Some((path.to_path_buf(), message));
+                false
+            }
+        }
+    }
+
     /// Puts a saved version back into the active tab, keeping the text it
     /// replaces as a version of its own.
     fn restore_version(&mut self, id: &str, ctx: &egui::Context) {
@@ -4140,10 +4177,17 @@ impl Shell {
         let Some(path) = self.tabs[index].path.clone() else {
             return;
         };
-        let Ok(text) = self.history.read(&path, id) else {
-            return;
+        let text = match self.history.read(&path, id) {
+            Ok(text) => text,
+            Err(error) => {
+                self.error = Some((path, error.to_string()));
+                return;
+            }
         };
-        let _ = self.history.record(&path, &self.tabs[index].text, None);
+        let current = self.tabs[index].text.clone();
+        if !self.preserve_current_version(&path, &current) {
+            return;
+        }
         let tab = &mut self.tabs[index];
         tab.text = text;
         tab.edited();
@@ -4151,6 +4195,29 @@ impl Shell {
         editor::reset_state(ctx, editor::edit_id(tab.id));
         self.versions = self.history.list(&path);
         self.focus = true;
+    }
+
+    /// Replaces a conflicted tab with the disk copy after keeping the local
+    /// edits in version history. Refuses the reload when that copy fails.
+    pub(crate) fn reload_from_conflict(&mut self, index: usize, ctx: &egui::Context) -> bool {
+        let Some(path) = self.tabs.get(index).and_then(|tab| tab.path.clone()) else {
+            return false;
+        };
+        let Some(current) = self.tabs.get(index).map(|tab| tab.text.clone()) else {
+            return false;
+        };
+        if !self.preserve_current_version(&path, &current) {
+            return false;
+        }
+        self.reload(index, ctx)
+    }
+
+    /// Remembers whether the latest recovery snapshot could be written.
+    fn record_backup_result(&mut self, result: std::io::Result<()>) {
+        self.backup_state = match result {
+            Ok(()) => BackupState::Ok,
+            Err(error) => BackupState::Failed(error.to_string()),
+        };
     }
 
     /// Whether a modal dialog is covering the editor, so shortcuts that edit
@@ -4803,7 +4870,8 @@ impl eframe::App for Shell {
                 && !self.recovery_unreadable
                 && (self.tabs.iter().any(Tab::is_dirty) || dir.join(&self.recovery_name).exists())
             {
-                let _ = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
+                let result = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
+                self.record_backup_result(result);
             }
         }
         self.sync_theme(ctx);
@@ -7837,6 +7905,112 @@ mod tests {
             assert_eq!(shell.prefs.theme, expected);
             assert_eq!(shell.tokens.name, expected);
         }
+    }
+
+    #[test]
+    fn restore_version_aborts_when_the_current_buffer_cannot_be_preserved() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-history-restore-fail-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let doc = dir.join("draft.md");
+        std::fs::write(&doc, "current").expect("seed doc");
+        let history_root = dir.join("history");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.history = VersionHistory::new(&history_root);
+        let entry = shell
+            .history
+            .record(&doc, "older", None)
+            .expect("seed history");
+        let mut tab = Tab::new(1);
+        tab.path = Some(doc.clone());
+        tab.text = "current".to_owned();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        // Push the recorded timestamp into the future so the next snapshot id
+        // is deterministic, then block that body path with a directory. Reads
+        // still work; recording the current buffer fails.
+        let doc_dir = std::fs::read_dir(&history_root)
+            .expect("history root")
+            .next()
+            .expect("one history document")
+            .expect("history document dir")
+            .path();
+        let index_path = doc_dir.join("index.json");
+        let mut index = std::fs::read_to_string(&index_path).expect("index");
+        let marker = "\"timestamp\": ";
+        let start = index.find(marker).expect("timestamp field") + marker.len();
+        let end = index[start..]
+            .find(',')
+            .map(|offset| start + offset)
+            .expect("timestamp end");
+        index.replace_range(start..end, "4000000000000");
+        std::fs::write(&index_path, index).expect("rewrite index");
+        std::fs::create_dir(doc_dir.join("4000000000001-0000.md")).expect("block body path");
+
+        shell.restore_version(&entry.id, &ctx);
+        assert_eq!(shell.tabs[0].text, "current");
+        assert!(shell.error.is_some(), "the failed preservation is shown");
+        assert!(shell.history_error.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conflict_reload_keeps_a_version_and_aborts_when_it_cannot() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-history-conflict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let doc = dir.join("note.md");
+        std::fs::write(&doc, "disk version").expect("seed doc");
+        let history_root = dir.join("history");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.history = VersionHistory::new(&history_root);
+        let mut tab = Tab::new(1);
+        tab.path = Some(doc.clone());
+        tab.text = "local edits".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        // A broken history root refuses the destructive reload.
+        shell.history = VersionHistory::new(&dir.join("history-is-a-file"));
+        std::fs::write(dir.join("history-is-a-file"), "not a directory").expect("seed blocker");
+        assert!(!shell.reload_from_conflict(0, &ctx));
+        assert_eq!(shell.tabs[0].text, "local edits");
+        assert!(shell.error.is_some());
+
+        // A working history keeps the local edits as a version before reload.
+        shell.error = None;
+        shell.history = VersionHistory::new(&history_root);
+        assert!(shell.reload_from_conflict(0, &ctx));
+        assert_eq!(shell.tabs[0].text, "disk version");
+        let versions = shell.history.list(&doc);
+        assert_eq!(versions.len(), 1);
+        assert_eq!(
+            shell.history.read(&doc, &versions[0].id).expect("kept"),
+            "local edits"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_state_tracks_success_and_failure() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.record_backup_result(Err(std::io::Error::other("disk full")));
+        assert!(matches!(
+            &shell.backup_state,
+            BackupState::Failed(message) if message.contains("disk full")
+        ));
+        shell.record_backup_result(Ok(()));
+        assert!(matches!(shell.backup_state, BackupState::Ok));
     }
 
     #[test]
