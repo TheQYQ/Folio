@@ -17,12 +17,12 @@
   - **微软拼音 IME**：逐键输入 `nihao`，截到组合串 `ni'hao` 与候选窗 `1 你好`；空格提交后文档/剪贴板插入 `你好`（长度 90→92），未残留拼音；另一次验证中 IME 候选栏也证明拼音输入处于真实激活状态。
   - **HTML 导出**：Ctrl+Shift+E 经原生保存对话框导出成功（2734 bytes），含 `<strong>beta</strong>`、标题、内联样式与 CSP；默认 Light `--bg: rgb(255,255,255)`；以 Dracula + 18px/1.6/700px 配置启动后导出 `--bg: rgb(40,42,54)`/`--fg: rgb(248,248,242)`/`--accent: rgb(189,147,249)`、`max-width: 700px`、`font-size: 18.0px`、`line-height: 1.60`。
   - **PDF 导出**：Ctrl+Shift+P 命令面板粘贴 `pdf` 触发导出，原生保存对话框生成 Dracula `%PDF-1.3`（8839 bytes）；解压内容流可见背景填充 `0.15686275 0.16470589 0.21176471 rg`（rgb(40,42,54)）。
-  - 自动化脚本与截图位于系统临时目录，未进入仓库；仍未验证干净 Windows VM 安装与证书签名/SmartScreen。四道门禁不受影响（`fmt=0 clippy=0 test=0 build=0`，696 passed / 6 ignored）。
+  - 自动化脚本与截图位于系统临时目录，未进入仓库；用户已在另一台 Windows 电脑确认安装成功（2026-12-27）；仍未验证干净 VM 卸载/重启升级与证书签名/SmartScreen。四道门禁不受影响（`fmt=0 clippy=0 test=0 build=0`，696 passed / 6 ignored）。
 
 - **2026-12-27：GitHub release dry-run 通过（含产物核验）。**
   - 手动触发 `release.yml`（`version=0.4.1`）最终 run `52084144481`（`develop@6da28f2`）全部 job 成功（Verify 全部、`CI gate`、`Windows installer`）；期间修复两处工作流问题：Inno Setup 固定 choco 6.4.0 与 runner 预装 6.7.1 冲突（改为优先使用预装 `ISCC.exe`，文件版本资源不可靠不再读 `ProductVersion`，缺失时回退 choco 6.4.0）；`SHA256SUMS.txt` 原为 CRLF 导致 Git Bash/Unix `sha256sum -c` 找不到带 `\r` 的文件名（改为 .NET `WriteAllText` 写 ASCII + LF）。
   - **产物核验**：下载 artifact `SodaMD-windows-installer`（zip SHA-256 `68291028…`）解压后 `sha256sum -c SHA256SUMS.txt` 两个文件均 `OK`：`SodaMD-0.4.1-setup.exe`（SHA-256 `7436d34cba9955a0c9e338c281918c02d33d16bec594f792613b12d1695db3a0`，13,151,766 bytes）与 `SodaMD-0.4.1-portable.zip`（`6608f289dadcd8a89878f04f0e6464151db7ec994b4463f69ebeeea3d873c32c`，15,287,101 bytes）；便携包含 `SodaMD.exe`、`SodaMD.cmd`（`SODAMD_CONFIG_DIR=%~dp0config`）、`README.txt`、`LICENSE`。签名步骤因未配置 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` 跳过并输出提示；`workflow_dispatch` 未创建或修改 GitHub Release（v0.4.1 仍为 2026-12-26 的两项旧附件）。
-  - **未验证**：干净 Windows VM 安装/卸载/启动与配置证书后的签名/SmartScreen 验证（需外部条件）。四道门禁 `fmt=0 clippy=0 test=0 build=0`；actionlint 退出码 0；workspace 696 passed / 6 ignored。
+  - **用户验证**：2026-12-27 用户在另一台 Windows 电脑确认安装成功。**未验证**：卸载流程、干净 VM 重启/升级与配置证书后的签名/SmartScreen 验证（需外部条件）。四道门禁 `fmt=0 clippy=0 test=0 build=0`；actionlint 退出码 0；workspace 696 passed / 6 ignored。
 
 - **2026-12-27：跨块选区剪贴板平台事件修复（实机验证）。**
   - `egui-winit` 把 Ctrl+C/X/V 映射为 `Event::Copy`/`Event::Cut`/`Event::Paste` 而不发送 `Key::C/X/V`；此前 `Shell::handle_block_selection_keys` 只匹配合成 Key 事件，真机对跨块选区按 Ctrl+C/X/V 无效。现改为消费平台事件，粘贴与 `paste_clipboard` 共用 `Shell::paste_text_at`（保留 URL 自动链接与 source 模式差异）；新增 golden 测试 `cross_block_selection_copy_and_paste_use_platform_events`，Cut 测试改用 `Event::Cut`。
@@ -80,7 +80,7 @@
 - **2026-12-27：分发信任（Phase 6 可执行部分）。**
   - `release.yml` 将 `checkout`/`rust-toolchain`/`rust-cache`/`upload-artifact`/`action-gh-release` 固定到 commit SHA，Inno Setup 优先使用 runner 预装的 6.x（当前 6.7.1），缺失时回退到 choco 6.4.0；新增 `SodaMD-<version>-portable.zip`（`SodaMD.exe`、`LICENSE`、`README.txt`、设置 `SODAMD_CONFIG_DIR` 到同目录 `config` 的 `SodaMD.cmd`），`SHA256SUMS.txt` 同时覆盖安装包与便携包，artifact 与 Release 附件同步包含 zip。
   - 新增可选签名步骤：配置 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` secrets 时用 `signtool` 对 `sodamd.exe`（打包前）和安装包签名并 `verify`；未配置时跳过并在日志提示。
-  - **未验证**：干净 Windows VM 安装与证书签名（无证书）；release workflow dry-run 已在 GitHub 手动触发并通过（见顶部条目）。
+  - **用户验证**：2026-12-27 用户在另一台 Windows 电脑确认安装成功；**未验证**：卸载流程与证书签名（无证书）；release workflow dry-run 已在 GitHub 手动触发并通过（见顶部条目）。
   - **状态**：Phase 6 中依赖证书/外部环境的部分保持待验证。
 
 - **2026-12-27：导出一致性（Phase 5）。**
