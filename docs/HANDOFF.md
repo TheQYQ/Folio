@@ -1,14 +1,22 @@
 # SodaMD Rust 重写 — 交接文档
 
-> **日期**：2026-12-27
+> **日期**：2026-12-28
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（705 项测试通过、7 项忽略）。
+> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（746 项测试通过、12 项忽略）。
 > **一致性基线**：GFM HTML 导出 672/672 = 100%（断言下限 672，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
-## 近期变更（2026-12-20 → 2026-12-27）
+## 近期变更（2026-12-20 → 2026-12-28）
+
+- **2026-12-28：完整 LaTeX/TeX Live 集成（公式与 `.tex` 文档）。**
+  - **TeX Live 工具层**：新增 `crates/app/src/bin/sodamd/tex/`——`tools` 检测 PATH / 设置目录 / 常见目录中的 `latex`、`dvipng`、`latexmk`、`pdflatex`、`xelatex`、`lualatex`；`process` 不经过 shell，超时终止并避免 Windows 控制台窗口；`cache` 管理 `<config>/latex-cache` 与 256 MiB 上限；`formula` 用 12bp `standalone` 包装 + `latex` + `dvipng` 600 DPI 透明 PNG 与 TeX log 指标换算 em；`document` 把当前缓冲区快照到 `<config>/latex-cache/build` 并以文档目录为 cwd 编译（相对 `\input` 可用），`latexmk` 优先，引擎按魔法注释/设置/导言区启发式选择，`-file-line-error` 解析诊断；`service` 以单工作线程队列、pending 去重、纹理 LRU 与 epoch 失效管理异步公式。
+  - **编辑器与表格**：`MathItem` 增加已着色纹理图片项；`view.rs`/`table_grid.rs` 透传 `TexService`，TeX Live 结果到达前/无工具/失败时回退内置 TeX 子集，保留 reveal、reserve、表格跨行公式与选区映射；`FormulaCache` 以 tex epoch 失效。
+  - **导出**：HTML 独立文档导出接入可选数学回调，生成 `data:image/png` 公式图片、`alt` 与基线样式，GFM/CommonMark 路径保持不启用数学，HTML 导出改到后台线程；PDF 导出增加 `Inline::Math`、公式图片 XObject、行内基线/行高与 display 居中，失败时保留源文本并在 `PdfReport` 记录计数。
+  - **`.tex` 文档**：打开/另存为/工作区树/文件夹搜索支持 `.tex`；以纯文本源码模式编辑（不套 Markdown 渲染）；新增 `Command::CompileLatex`（File 菜单/命令面板/`Ctrl+Shift+L`），后台编译后显示诊断/日志模态对话框，支持重新编译/打开日志/打开 PDF，成功后调用系统默认 PDF 查看器；不新增 `.tex` 系统文件关联。
+  - **设置与安全**：`Preferences` 新增 `latex_enabled`、`texlive_bin_dir`、`latex_preamble`、`latex_document_engine`（旧 JSON 兼容），设置面板增加 TeX Live 区块与状态；公式编译使用 `-no-shell-escape` 与 `openin_any=p`/`openout_any=p`/`shell_escape=f`，文档编译默认 `-no-shell-escape`；不捆绑 TeX Live、不新增 Rust crate 或依赖。
+  - **验证与测试**：workspace `746 passed / 12 ignored`（app 540/10、config 12、document 55/1、fs 60、markdown 58/1、conformance 3、theme 18）；四道门禁 `fmt=0 clippy=0 test=0 build=0`，覆盖率 81.59%（≥76%），GFM HTML/块树仍 672/672；新增真实 TeX Live 2025 忽略型冒烟（公式 PNG/指标、`.tex` 文档含 `\input`、PDF/HTML 公式导出、异步 worker 纹理），并用隔离 `SODAMD_CONFIG_DIR` 实机窗口截图验证公式渲染、表格跨行公式与失败文档编译诊断对话框（`Ctrl+Shift+L` 快捷键已核对）。成功编译后的系统 PDF 查看器弹出未做自动化断言。
 
 - **2026-12-27：表格跨行展示公式、LaTeX 子集扩展与 0.5.1。**
   - **表格单元格跨行公式**：修复 `math_source` 对被 span sweep 裁掉尾部换行的围栏 `$$...$$` 的闭合识别；`cell_text` 允许整行围栏的连续多行展示公式（来自 `<br>` 解码的 `\n`），按源行拆分 `layout::Reserve`（首行承担公式高度，后续行折叠为零高度）；`cell_job` 不再对零宽多行 reserve 做跨行合并/探测，`cell_row_baseline` 忽略零高度行。行内 `$...$` 跨行、非围栏、空白行/Markdown 块级行介入及解析失败仍保留源码回退。
@@ -458,8 +466,9 @@ SodaMD/
 
 ### WYSIWYG 渲染与导出（`crates/app/src/bin/sodamd/editor/`）
 - ✅ Markdown 语义着色与定界符隐藏（标题/列表/引用/代码块/表格/图片/脚注/front matter 排版；光标行恢复原文）
-- ✅ 行内格式（粗体/斜体/代码/链接等）；数学公式 `$…$` / `$$…$$`（含多行与矩阵/`cases`/`aligned` 等环境）；
+- ✅ 行内格式（粗体/斜体/代码/链接等）；数学公式 `$…$` / `$$…$$`（内置 TeX 子集含多行与矩阵/`cases`/`aligned` 等环境；检测到本机 TeX Live 时优先用 `latex` + `dvipng` 渲染完整公式并缓存，失败/无工具回退内置子集）；
   分式横线与根号用画笔绘制，公式源码留在缓冲区，光标所在行/光标触及的公式恢复原文，解析失败保持源码可见
+- ✅ 完整 LaTeX/TeX Live 可选集成（`.tex` 文档、公式导言区、异步缓存、HTML/PDF 公式导出、设置与诊断对话框；不捆绑 TeX Live）
 - ✅ 任务列表复选框可点击；列表、任务与引用的续行按标记宽度悬挂缩进（`layout::hang`，窄窗口用 `layout::hang_fitted` 重排）
 - ✅ 表格 widget（`editor/table_grid.rs` + `commands/table_model.rs`）：列对齐、列线、Tab/Shift+Tab 跳格、末行 Tab 续行、
   增删行列、失焦提交；单元格内链接 Ctrl+Click；表格工具栏可增删行列、设置列对齐
@@ -470,7 +479,7 @@ SodaMD/
   “清理未引用图片”，把未被工作区文本引用的图片移入 `<文档名>.assets/.sodamd-trash/`，不直接删除
 - ✅ 分段视图按文档修订号缓存语义分段（`Tab::revision` 失效），文本改写后用新 spans 重排；图片/公式块仅在真实编辑焦点下显示源码，失焦恢复预览
 - ✅ PDF 导出/打印（`pdf_export.rs`，printpdf 0.14）：A4，内嵌 Inter / Noto Sans SC / JetBrains Mono / Noto Emoji，
-  文本可选中可搜索，表格/代码/图片/页码齐备，原子写盘；“打印”把临时 PDF 交给系统处理器
+  文本可选中可搜索，表格/代码/图片/页码齐备，原子写盘；HTML/PDF 导出把 TeX Live 渲染的公式嵌入为图片（无 TeX 时保留源码）；“打印”把临时 PDF 交给系统处理器
 
 ### 文件操作（sodamd-fs）
 - ✅ 编码探测（BOM + chardetng + UTF-8 回退）+ 编码保真写回
@@ -485,9 +494,9 @@ SodaMD/
   行首 `/` 斜杠快捷插入块（标题/列表/任务/引用/代码块/公式块/表格/分隔线/图片）
 - ✅ 标签页（多文件 + 切换 + 关闭 + 脏标记；关到空显示空状态）；可拖动排序，右键菜单提供关闭其他 / 关闭已保存 / 复制路径
 - ✅ 侧栏文件树与大纲（整行可点；打开文件夹、点击打开文件、Open File 按钮）
-- ✅ 命令面板（Ctrl+Shift+P，70 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
+- ✅ 命令面板（Ctrl+Shift+P，71 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
 - ✅ 可点击状态栏（换行符徽章切换 LF/CRLF、缩放徽章恢复 100%）、链接悬停地址提示、光标离开视口时大纲高亮跟随滚动、可滚过文末
-- ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\sodamd\preferences.json`）
+- ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存，以及 TeX Live 启用/目录/公式导言区/文档引擎；持久化到 `%APPDATA%\sodamd\preferences.json`）
 - ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
 - ✅ 主题系统（build.rs 只解析含 `--editorBgColor:` 的 `assets/themes/**/*.theme.css`，生成 32 个编辑器预设 + 手写 Light/Dark；Prism 语法与导出样式源文件保留但不进入主题菜单；主题菜单可切换并记忆）
 - ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；Windows 上经 Win32 非客户区子类获得原生缩放边框、标题栏（Aero Snap）与 DWM 阴影（`chrome.rs`）；窗口大小与已保存文件路径的会话恢复（未命名标签、光标/滚动位置不恢复）
@@ -501,7 +510,8 @@ SodaMD/
 ## 五、已知限制
 
 - **GFM HTML 导出**：672/672 = 100%（断言下限 672）。按 GFM 规范，`(extension)` 章节使用 GFM 管线，其余章节使用 CommonMark 选项（`to_html_commonmark`）；块树往返 672/672 = 100%，两项断言下限均不可降低。
-- **数学公式**：内嵌 TeX 子集，完整 LaTeX 宏包/环境不在范围内；支持 `\overset`/`\underset`/`\stackrel`、`\phantom`/`\hphantom`/`\vphantom`、`\smash`、`\substack`、常见别名与 `split`/`flalign` 对齐；嵌套环境、非法定界符与未知环境保留源码显示。表格单元格支持整行围栏的连续多行 `$$...$$` 展示公式（来自 `<br>` 换行）；行内 `$...$` 跨行、空白行或 Markdown 块级结构行介入、图片/复杂多行 TeX 或解析失败保留源码。
+- **数学公式与 LaTeX/TeX Live**：内置 TeX 子集保留为无 TeX 回退（支持 `\overset`/`\underset`/`\stackrel`、`\phantom`/`\hphantom`/`\vphantom`、`\smash`、`\substack`、常见别名与 `split`/`flalign` 对齐；嵌套环境、非法定界符与未知环境保留源码）。检测到本机 TeX Live 时 Markdown 公式优先用 `latex` + `dvipng` 以 600 DPI 透明 PNG 渲染并缓存在 `<config>/latex-cache`，支持设置中的公式导言区（默认 `amsmath`/`amssymb`/`mathtools`/`bm`/`xcolor`，可加载本机宏包/宏）；未安装、缺少工具、超时或编译失败回退内置子集/源码。公式是位图而非可搜索矢量，DVI 管线不支持仅 XeLaTeX/LuaLaTeX 的公式导言区；不捆绑 TeX Live、不新增 Rust 依赖；公式编译默认无 shell-escape 且在隔离目录运行（openin/openout paranoid）。表格单元格支持整行围栏的连续多行 `$$...$$` 展示公式（来自 `<br>` 换行）；行内 `$...$` 跨行、空白行或 Markdown 块级结构行介入、图片/复杂多行 TeX 或解析失败保留源码。
+- **`.tex` 文档**：打开/另存为/工作区树/文件夹搜索支持 `.tex`，以纯文本源码编辑（不套 Markdown WYSIWYG）；`Ctrl+Shift+L`/File 菜单/命令面板编译当前缓冲区快照（`<config>/latex-cache/build/…`，cwd 为文档目录，支持相对 `\input`），优先 `latexmk`，否则按魔法注释/设置/自动启发式选择 `pdflatex`/`xelatex`/`lualatex`，诊断与日志显示在模态对话框，成功后用系统默认 PDF 查看器打开；不新增 `.tex` 系统文件关联，不提供应用内 PDF 预览；默认无 shell-escape，需要 shell-escape 的文档会编译失败并显示诊断。
 - **图片**：`Shift+Insert` 与 Ctrl+V 都支持纯图片剪贴板粘贴；撤销图片插入会把已写入 `.assets/` 的副本移入 `.sodamd-trash` 隔离区（不直接删除），重做时恢复；隔离区仍由用户手动管理。
 - **素材清理**：只扫描已打开标签、工作区与当前文档所在目录中的 `.md` / `.markdown` / `.txt` 引用，按归一化文件名保守匹配，
   不解析远程资源或复杂嵌入语法；当前文档未保存时不开放入口。未引用图片只移动到 `.sodamd-trash/quarantine-…/`，不会自动删除或清空隔离区。
@@ -553,9 +563,7 @@ SodaMD/
 
 1. **GFM HTML 一致性**：672/672 已锁定，断言下限 672；`to_html_commonmark` 覆盖非扩展章节，
    `(extension)` 章节使用 GFM 管线。修改导出路径时保持两项断言不下降。
-2. **数学子集**：完整 LaTeX 宏包/环境仍不在内嵌 TeX 子集范围内；表格单元格已支持整行围栏的连续多行 `$$...$$`
-   展示公式（来自 `<br>` 换行），空白行/Markdown 块级行介入与行内跨行仍保留源码可见。可在 `editor/math.rs`
-   的布局与预算测试约束下继续扩展常用命令/环境，但不要破坏「解析不了就保留源码」的约定。
+2. **数学与 LaTeX/TeX Live**：Markdown 公式已支持本机 TeX Live 优先 + 内置子集回退，`.tex` 文档可完整编译并在系统 PDF 查看器预览；DVI 公式管线不支持 XeLaTeX/LuaLaTeX 专属导言区，公式为位图缓存。后续可在不破坏「解析不了就保留源码」与异步回退约定的前提下评估矢量/应用内 PDF 预览；TeX Live 相关限制与缓存位置见第五节。
 3. **编辑体验**：真实微软拼音 IME 已做实机回归；表格单元格内部的悬挂缩进仍受独立 widget 限制；
    极端宽度下单个超宽字形只能依赖控件裁剪。输入/滚动性能可按 `scripts/bench/README.md` 的基准方法复测。
 

@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    Color32, FontFamily, FontId, Galley, Painter, Pos2, Rect, Ui, Vec2, pos2, vec2,
+    Color32, FontFamily, FontId, Galley, Painter, Pos2, Rect, TextureHandle, Ui, Vec2, pos2, vec2,
 };
+
+use crate::tex::service::{FormulaLookup, TexService};
 
 /// A parsed formula.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,14 +125,24 @@ enum ColumnAlign {
 
 /// One thing a formula paints, in formula-local coordinates: `y = 0` is the
 /// formula's baseline.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum MathItem {
-    Text { pos: Pos2, galley: Arc<Galley> },
-    Rule { rect: Rect },
+    Text {
+        pos: Pos2,
+        galley: Arc<Galley>,
+    },
+    Rule {
+        rect: Rect,
+    },
+    /// A pre-rendered TeX Live formula texture, already colored for the theme.
+    Image {
+        texture: TextureHandle,
+        rect: Rect,
+    },
 }
 
 /// A formula's measured size and what to paint for it.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct MathLayout {
     pub size: Vec2,
     /// The distance from the top of the box to the formula's baseline.
@@ -167,8 +179,49 @@ pub fn paint(painter: &Painter, origin: Pos2, layout: &MathLayout, color: Color3
             MathItem::Rule { rect } => {
                 painter.rect_filled(rect.translate(origin.to_vec2()), 0.0, color);
             }
+            MathItem::Image { texture, rect } => {
+                painter.image(
+                    texture.id(),
+                    rect.translate(origin.to_vec2()),
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
         }
     }
+}
+
+/// Builds a layout for a ready TeX Live formula asset at `size` points.
+pub fn formula_layout(
+    texture: TextureHandle,
+    metrics: crate::tex::formula::FormulaMetrics,
+    size: f32,
+) -> MathLayout {
+    let (width, height) = metrics.size_at(size);
+    MathLayout {
+        size: vec2(width, height),
+        baseline: (metrics.height_em - metrics.depth_em) * size,
+        items: vec![MathItem::Image {
+            texture,
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(width, height)),
+        }],
+    }
+}
+
+/// Prefers a ready TeX Live asset, falling back to the built-in subset while
+/// loading, when TeX Live is missing, or after a TeX error.
+pub fn layout_preferring_tex(
+    ui: &Ui,
+    tex_service: &mut TexService,
+    tex: &str,
+    display: bool,
+    size: f32,
+    color: Color32,
+) -> Option<MathLayout> {
+    if let FormulaLookup::Ready(asset) = tex_service.resolve(ui.ctx(), tex, display, color) {
+        return Some(formula_layout(asset.texture, asset.metrics, size));
+    }
+    layout(ui, tex, size, color)
 }
 
 /// Parses a formula's TeX source.
@@ -1407,7 +1460,9 @@ impl Measured {
         for item in &mut self.items {
             match item {
                 MathItem::Text { pos, .. } => *pos += vec2(dx, dy),
-                MathItem::Rule { rect } => *rect = rect.translate(vec2(dx, dy)),
+                MathItem::Rule { rect } | MathItem::Image { rect, .. } => {
+                    *rect = rect.translate(vec2(dx, dy));
+                }
             }
         }
     }

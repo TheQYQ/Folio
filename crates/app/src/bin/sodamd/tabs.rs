@@ -151,6 +151,15 @@ impl Tab {
         self.edited();
     }
 
+    /// Whether this tab is a TeX document (`.tex`), edited as plain source.
+    pub fn is_tex(&self) -> bool {
+        self.path
+            .as_deref()
+            .and_then(Path::extension)
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tex"))
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -353,7 +362,12 @@ pub fn list_tree(root: &Path, expanded: &BTreeSet<PathBuf>) -> Vec<TreeEntry> {
 fn is_document(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt"))
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "md" | "markdown" | "txt" | "tex"
+            )
+        })
 }
 
 /// The index of the legacy recovery layout, one line per unsaved buffer:
@@ -652,6 +666,19 @@ mod tests {
             index.push_str(&format!("{id}\t{path}\t{name}\n"));
         }
         fs::write(dir.join(RECOVERY_INDEX), index).unwrap();
+    }
+
+    #[test]
+    fn tex_files_are_workspace_documents_and_detect_as_tex_tabs() {
+        assert!(is_document(Path::new("paper.tex")));
+        assert!(is_document(Path::new("PAPER.TEX")));
+        assert!(!is_document(Path::new("paper.pdf")));
+        let mut tab = Tab::new(1);
+        assert!(!tab.is_tex());
+        tab.path = Some(PathBuf::from("notes.md"));
+        assert!(!tab.is_tex());
+        tab.path = Some(PathBuf::from("paper.TeX"));
+        assert!(tab.is_tex());
     }
 
     #[test]

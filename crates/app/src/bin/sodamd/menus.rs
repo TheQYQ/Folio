@@ -370,6 +370,9 @@ impl Shell {
         let muted = style::color(self.tokens().colors.text_tertiary);
         let (active, tabs) = (self.active.is_some(), !self.tabs.is_empty());
         let can_cleanup = self.active_tab().is_some_and(|tab| tab.path.is_some());
+        let can_compile = self
+            .active_tab()
+            .is_some_and(|tab| tab.is_tex() && tab.path.is_some());
         if ui.add(menu_item(s.item_new_file, "Ctrl+N")).clicked() {
             self.new_file();
         }
@@ -443,6 +446,12 @@ impl Shell {
             .clicked()
         {
             self.print_pdf();
+        }
+        if ui
+            .add_enabled(can_compile, menu_item(s.item_compile_latex, "Ctrl+Shift+L"))
+            .clicked()
+        {
+            self.compile_latex();
         }
         if ui
             .add_enabled(active, menu_item(s.history_recovery, ""))

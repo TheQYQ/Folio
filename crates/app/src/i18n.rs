@@ -52,6 +52,8 @@ pub struct Strings {
     pub item_export_html: &'static str,
     pub item_export_pdf: &'static str,
     pub item_print: &'static str,
+    pub item_compile_latex: &'static str,
+    pub latex_filter: &'static str,
     pub print_failed: &'static str,
     pub item_close_tab: &'static str,
     /// Close action label for the tab context menu.
@@ -89,6 +91,8 @@ pub struct Strings {
     pub searching: &'static str,
     /// Status-bar text while a PDF is being rendered on a background thread.
     pub exporting_pdf: &'static str,
+    /// Status-bar text while HTML export runs on a background thread.
+    pub exporting_html: &'static str,
     /// Status-bar text while unused image attachments are being scanned.
     pub scanning_assets: &'static str,
 
@@ -231,6 +235,40 @@ pub struct Strings {
     pub dark: &'static str,
     pub language: &'static str,
 
+    // ── LaTeX / TeX Live ──────────────────────────────────────────────
+    pub latex_section: &'static str,
+    pub latex_enable: &'static str,
+    pub latex_bin_dir: &'static str,
+    pub latex_bin_hint: &'static str,
+    pub latex_browse: &'static str,
+    pub latex_preamble: &'static str,
+    pub latex_preamble_hint: &'static str,
+    pub latex_document_engine: &'static str,
+    pub latex_engine_auto: &'static str,
+    pub latex_engine_pdflatex: &'static str,
+    pub latex_engine_xelatex: &'static str,
+    pub latex_engine_lualatex: &'static str,
+    pub latex_status: &'static str,
+    pub latex_status_ready: &'static str,
+    pub latex_status_formula_only: &'static str,
+    pub latex_status_document_only: &'static str,
+    pub latex_not_detected: &'static str,
+    pub latex_status_missing: &'static str,
+    pub latex_compile_title: &'static str,
+    pub latex_compiling: &'static str,
+    pub latex_compile_succeeded: &'static str,
+    pub latex_compile_failed: &'static str,
+    pub latex_compiled_and_opened: &'static str,
+    pub latex_open_failed: &'static str,
+    pub latex_recompile: &'static str,
+    pub latex_open_pdf: &'static str,
+    pub latex_open_log: &'static str,
+    pub latex_diagnostics: &'static str,
+    pub latex_no_diagnostics: &'static str,
+    pub latex_requires_file: &'static str,
+    pub latex_missing_engine: &'static str,
+    pub latex_log_tail: &'static str,
+
     // ── About dialog / general ────────────────────────────────────────
     pub about_title: &'static str,
     pub about_subtitle: &'static str,
@@ -355,6 +393,38 @@ impl Strings {
         }
     }
 
+    /// One-line TeX Live availability summary for the settings panel.
+    pub fn latex_status_line(
+        &self,
+        formula_ready: bool,
+        document_ready: bool,
+        missing: &[&str],
+    ) -> String {
+        if formula_ready && document_ready {
+            self.latex_status_ready.to_owned()
+        } else if formula_ready {
+            self.latex_status_formula_only.to_owned()
+        } else if document_ready {
+            self.latex_status_document_only.to_owned()
+        } else if missing.is_empty() {
+            self.latex_not_detected.to_owned()
+        } else {
+            let separator = match self.lang {
+                Lang::En => ", ",
+                Lang::Zh => "、",
+            };
+            format!("{}: {}", self.latex_status_missing, missing.join(separator))
+        }
+    }
+
+    /// Count of formulas that fell back to source during export.
+    pub fn math_fallbacks(&self, count: usize) -> String {
+        match self.lang {
+            Lang::En => format!("{count} formula(s) could not be rendered with TeX Live."),
+            Lang::Zh => format!("有 {count} 个公式未能用 TeX Live 渲染。"),
+        }
+    }
+
     /// Explains PDF export warnings while keeping the exported file.
     pub fn pdf_export_warnings(
         &self,
@@ -362,8 +432,12 @@ impl Strings {
         raw_html: bool,
         footnotes: bool,
         save_warnings: &[String],
+        math_fallbacks: usize,
     ) -> Option<String> {
         let mut parts = Vec::new();
+        if math_fallbacks > 0 {
+            parts.push(self.math_fallbacks(math_fallbacks));
+        }
         if !missing.is_empty() {
             parts.push(match self.lang {
                 Lang::En => format!(
@@ -444,6 +518,8 @@ pub static EN: Strings = Strings {
     item_export_html: "Export HTML...",
     item_export_pdf: "Export PDF...",
     item_print: "Print...",
+    item_compile_latex: "Compile LaTeX Document",
+    latex_filter: "LaTeX",
     print_failed: "The system could not send this PDF to a printer. Export the PDF and print it from a PDF reader.",
     item_close_tab: "Close Tab",
     item_close_others: "Close Others",
@@ -470,6 +546,7 @@ pub static EN: Strings = Strings {
     no_results: "No results",
     searching: "Searching...",
     exporting_pdf: "Exporting PDF...",
+    exporting_html: "Exporting HTML...",
     scanning_assets: "Scanning unused images...",
 
     menu_paragraph: "Paragraph",
@@ -582,6 +659,39 @@ pub static EN: Strings = Strings {
     dark: "Dark",
     language: "Language",
 
+    latex_section: "LaTeX / TeX Live",
+    latex_enable: "Use TeX Live for formulas",
+    latex_bin_dir: "TeX Live bin directory",
+    latex_bin_hint: "Auto-detect (PATH or leave empty)",
+    latex_browse: "Browse...",
+    latex_preamble: "Formula preamble",
+    latex_preamble_hint: r"\usepackage{amsmath,amssymb,mathtools,bm,xcolor}",
+    latex_document_engine: "Document engine",
+    latex_engine_auto: "Auto",
+    latex_engine_pdflatex: "pdfLaTeX",
+    latex_engine_xelatex: "XeLaTeX",
+    latex_engine_lualatex: "LuaLaTeX",
+    latex_status: "Status",
+    latex_status_ready: "TeX Live: formulas and documents ready",
+    latex_status_formula_only: "TeX Live: formulas ready; document engines missing",
+    latex_status_document_only: "TeX Live: document engines ready; formula tools missing",
+    latex_not_detected: "TeX Live not detected; using the built-in formula subset",
+    latex_status_missing: "TeX Live tools missing",
+    latex_compile_title: "LaTeX Compilation",
+    latex_compiling: "Compiling LaTeX...",
+    latex_compile_succeeded: "Compilation succeeded",
+    latex_compile_failed: "Compilation failed",
+    latex_compiled_and_opened: "LaTeX PDF compiled and opened",
+    latex_open_failed: "Could not open the generated PDF in the system viewer.",
+    latex_recompile: "Recompile",
+    latex_open_pdf: "Open PDF",
+    latex_open_log: "Open Log",
+    latex_diagnostics: "Diagnostics",
+    latex_no_diagnostics: "No diagnostics reported.",
+    latex_requires_file: "Open a saved .tex file to compile.",
+    latex_missing_engine: "No TeX Live PDF engine was found. Set the TeX Live bin directory in Settings.",
+    latex_log_tail: "Log",
+
     about_title: "SodaMD",
     about_subtitle: "Pure Rust, no Electron",
     about_tagline: "A calm, focused Markdown editor.",
@@ -638,6 +748,8 @@ pub static ZH: Strings = Strings {
     item_export_html: "导出 HTML…",
     item_export_pdf: "导出 PDF…",
     item_print: "打印…",
+    item_compile_latex: "编译 LaTeX 文档",
+    latex_filter: "LaTeX",
     print_failed: "系统无法将 PDF 发送到打印机。请导出 PDF 后用 PDF 阅读器打印。",
     item_close_tab: "关闭标签页",
     item_close_others: "关闭其他标签页",
@@ -664,6 +776,7 @@ pub static ZH: Strings = Strings {
     no_results: "没有匹配项",
     searching: "正在搜索…",
     exporting_pdf: "正在导出 PDF…",
+    exporting_html: "正在导出 HTML…",
     scanning_assets: "正在扫描未引用图片…",
 
     menu_paragraph: "段落",
@@ -775,6 +888,39 @@ pub static ZH: Strings = Strings {
     light: "浅色",
     dark: "深色",
     language: "语言",
+
+    latex_section: "LaTeX / TeX Live",
+    latex_enable: "公式优先使用 TeX Live",
+    latex_bin_dir: "TeX Live 可执行文件目录",
+    latex_bin_hint: "自动检测（PATH 或留空）",
+    latex_browse: "浏览…",
+    latex_preamble: "公式导言区",
+    latex_preamble_hint: r"\usepackage{amsmath,amssymb,mathtools,bm,xcolor}",
+    latex_document_engine: "文档引擎",
+    latex_engine_auto: "自动",
+    latex_engine_pdflatex: "pdfLaTeX",
+    latex_engine_xelatex: "XeLaTeX",
+    latex_engine_lualatex: "LuaLaTeX",
+    latex_status: "状态",
+    latex_status_ready: "TeX Live：公式与文档编译均可用",
+    latex_status_formula_only: "TeX Live：公式可用；缺少文档引擎",
+    latex_status_document_only: "TeX Live：文档引擎可用；缺少公式工具",
+    latex_not_detected: "未检测到 TeX Live，将使用内置公式子集",
+    latex_status_missing: "缺少 TeX Live 工具",
+    latex_compile_title: "LaTeX 编译",
+    latex_compiling: "正在编译 LaTeX…",
+    latex_compile_succeeded: "编译成功",
+    latex_compile_failed: "编译失败",
+    latex_compiled_and_opened: "LaTeX PDF 已编译并打开",
+    latex_open_failed: "无法用系统默认查看器打开生成的 PDF。",
+    latex_recompile: "重新编译",
+    latex_open_pdf: "打开 PDF",
+    latex_open_log: "打开日志",
+    latex_diagnostics: "诊断信息",
+    latex_no_diagnostics: "没有诊断信息。",
+    latex_requires_file: "请先打开已保存的 .tex 文件。",
+    latex_missing_engine: "未找到 TeX Live PDF 引擎，请在设置中配置 TeX Live 可执行文件目录。",
+    latex_log_tail: "日志",
 
     about_title: "SodaMD",
     about_subtitle: "纯 Rust，不含 Electron",

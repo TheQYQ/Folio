@@ -19,6 +19,21 @@ pub struct HtmlImageReport {
     /// Distinct image destinations that could not be embedded, in order of
     /// first appearance. Their original links are kept in the HTML.
     pub missing: Vec<String>,
+    /// Number of math formulas rendered through the supplied math callback.
+    pub math_rendered: usize,
+    /// TeX sources that could not be rendered and stayed as source fallbacks.
+    pub math_fallbacks: Vec<String>,
+}
+
+type HtmlMathRenderer<'a> = dyn FnMut(&str, bool) -> Option<HtmlMathImage> + 'a;
+
+/// A rendered math formula for standalone HTML export.
+#[derive(Clone, Debug)]
+pub struct HtmlMathImage {
+    pub png: Vec<u8>,
+    pub width_em: f32,
+    pub height_em: f32,
+    pub depth_em: f32,
 }
 
 /// Colour palette for themed HTML export.
@@ -111,7 +126,15 @@ pub fn to_html_gfm(markdown: &str) -> String {
 /// Renders markdown as a CommonMark HTML fragment without GFM extensions.
 pub fn to_html_commonmark(markdown: &str) -> String {
     let mut out = String::new();
-    push_body_inner(&mut out, markdown, Options::empty(), None, false, false);
+    push_body_inner(
+        &mut out,
+        markdown,
+        Options::empty(),
+        None,
+        false,
+        false,
+        None,
+    );
     out
 }
 
@@ -174,21 +197,53 @@ pub fn to_html_document_with_local_images_and_options(
     base_dir: Option<&Path>,
     options: &HtmlExportOptions,
 ) -> (String, HtmlImageReport) {
+    document_with_local_images_options_and_math(markdown, title, base_dir, options, None)
+}
+
+/// Renders a standalone HTML document while routing math events through
+/// `math`; returning `None` keeps the formula as escaped source.
+pub fn to_html_document_with_local_images_options_and_math(
+    markdown: &str,
+    title: &str,
+    base_dir: Option<&Path>,
+    options: &HtmlExportOptions,
+    math: &mut HtmlMathRenderer<'_>,
+) -> (String, HtmlImageReport) {
+    document_with_local_images_options_and_math(markdown, title, base_dir, options, Some(math))
+}
+
+fn document_with_local_images_options_and_math(
+    markdown: &str,
+    title: &str,
+    base_dir: Option<&Path>,
+    options: &HtmlExportOptions,
+    math: Option<&mut HtmlMathRenderer<'_>>,
+) -> (String, HtmlImageReport) {
     let mut out = String::with_capacity(markdown.len() + 4096);
     push_document_head(&mut out, title, options);
     let mut embedder = ImageEmbedder {
         base_dir,
         report: HtmlImageReport::default(),
     };
+    let export_options = if math.is_some() {
+        export_options() | Options::ENABLE_MATH
+    } else {
+        export_options()
+    };
     push_body_inner(
         &mut out,
         markdown,
-        export_options(),
+        export_options,
         Some(&mut embedder),
         true,
         true,
+        math,
     );
-    out.push_str("</body>\n</html>\n");
+    out.push_str(
+        "</body>
+</html>
+",
+    );
     (out, embedder.report)
 }
 
@@ -205,9 +260,10 @@ fn push_body(out: &mut String, markdown: &str) {
 }
 
 fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
-    push_body_inner(out, markdown, options, None, false, true);
+    push_body_inner(out, markdown, options, None, false, true, None);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_body_inner(
     out: &mut String,
     markdown: &str,
@@ -215,6 +271,7 @@ fn push_body_inner(
     mut images: Option<&mut ImageEmbedder<'_>>,
     sanitize_standalone: bool,
     gfm_extensions: bool,
+    mut math: Option<&mut HtmlMathRenderer<'_>>,
 ) {
     let parser = Parser::new_ext(markdown, options);
     let mut events = Vec::new();
@@ -323,6 +380,12 @@ fn push_body_inner(
                 in_image_alt = false;
                 events.push(event);
             }
+            Event::InlineMath(tex) => {
+                push_math_event(&mut events, &tex, false, &mut math, &mut images);
+            }
+            Event::DisplayMath(tex) => {
+                push_math_event(&mut events, &tex, true, &mut math, &mut images);
+            }
             event => events.push(event),
         }
     }
@@ -335,6 +398,55 @@ fn push_body_inner(
 
 fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
     Event::InlineHtml(html.into().into())
+}
+
+fn push_math_event<'a>(
+    events: &mut Vec<Event<'a>>,
+    tex: &str,
+    display: bool,
+    math: &mut Option<&mut HtmlMathRenderer<'_>>,
+    images: &mut Option<&mut ImageEmbedder<'_>>,
+) {
+    let rendered = math.as_mut().and_then(|render| render(tex, display));
+    match rendered {
+        Some(image) => {
+            if let Some(embedder) = images.as_deref_mut() {
+                embedder.report.math_rendered += 1;
+            }
+            events.push(raw_event(math_img_html(tex, &image, display)));
+        }
+        None => {
+            if let Some(embedder) = images.as_deref_mut() {
+                embedder.report.math_fallbacks.push(tex.to_string());
+            }
+            let source = if display {
+                format!("$${tex}$$")
+            } else {
+                format!("${tex}$")
+            };
+            events.push(raw_event(format!(
+                "<span class=\"math-fallback\">{}</span>",
+                escape_html(&source)
+            )));
+        }
+    }
+}
+
+fn math_img_html(tex: &str, image: &HtmlMathImage, display: bool) -> String {
+    let src = format!("data:image/png;base64,{}", base64_encode(&image.png));
+    let alt = escape_html(tex);
+    let width = image.width_em.max(0.01);
+    let height = image.height_em.max(0.01);
+    let depth = image.depth_em.max(0.0);
+    if display {
+        format!(
+            "<span class=\"math-display\"><img class=\"math-formula\" src=\"{src}\" alt=\"{alt}\" style=\"width: {width:.3}em; max-width: 100%; height: auto;\"></span>"
+        )
+    } else {
+        format!(
+            "<img class=\"math-formula math-inline\" src=\"{src}\" alt=\"{alt}\" style=\"height: {height:.3}em; vertical-align: -{depth:.3}em;\">"
+        )
+    }
 }
 
 /// Normalizes the event stream to what the GFM reference output expects:
@@ -835,7 +947,7 @@ fn escape_gfm_text(text: &str) -> String {
 fn document_with_options(markdown: &str, title: &str, options: &HtmlExportOptions) -> String {
     let mut out = String::with_capacity(markdown.len() + 4096);
     push_document_head(&mut out, title, options);
-    push_body_inner(&mut out, markdown, export_options(), None, true, true);
+    push_body_inner(&mut out, markdown, export_options(), None, true, true, None);
     out.push_str("</body>\n</html>\n");
     out
 }
@@ -1201,6 +1313,22 @@ const BASE_CSS: &str = r#"    * {
       font-size: 0.9em;
       opacity: 0.85;
     }
+
+    .math-display {
+      display: block;
+      margin: 1rem 0;
+      text-align: center;
+    }
+
+    .math-display img {
+      max-width: 100%;
+      height: auto;
+    }
+
+    .math-fallback {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+    }
 "#;
 
 #[cfg(test)]
@@ -1468,6 +1596,66 @@ mod tests {
     }
 
     #[test]
+    fn math_callback_renders_images_and_reports_fallbacks() {
+        let options = HtmlExportOptions::default();
+        let mut render = |tex: &str, _display: bool| {
+            (tex != "bad").then(|| HtmlMathImage {
+                png: vec![1, 2, 3],
+                width_em: 1.5,
+                height_em: 1.25,
+                depth_em: 0.25,
+            })
+        };
+        let markdown = "Inline $a<b$ and
+
+$$x^2$$
+
+$$bad$$";
+        let (doc, report) = to_html_document_with_local_images_options_and_math(
+            markdown,
+            "Math",
+            None,
+            &options,
+            &mut render,
+        );
+        assert_eq!(report.math_rendered, 2, "{doc}");
+        assert_eq!(report.math_fallbacks, vec!["bad".to_owned()]);
+        assert!(doc.contains("class=\"math-formula math-inline\""), "{doc}");
+        assert!(doc.contains("alt=\"a&lt;b\""), "{doc}");
+        assert!(
+            doc.contains("height: 1.250em; vertical-align: -0.250em;"),
+            "{doc}"
+        );
+        assert!(doc.contains("class=\"math-display\""), "{doc}");
+        assert!(
+            doc.contains("width: 1.500em; max-width: 100%; height: auto;"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<span class=\"math-fallback\">$$bad$$</span>"),
+            "{doc}"
+        );
+        assert!(doc.contains(".math-display"), "{doc}");
+        assert!(doc.contains("data:image/png;base64,AQID"), "{doc}");
+    }
+
+    #[test]
+    fn without_math_callback_delimiters_stay_text() {
+        let options = HtmlExportOptions::default();
+        let (doc, report) = to_html_document_with_local_images_and_options(
+            "Inline $x$ and $$y$$",
+            "Math",
+            None,
+            &options,
+        );
+        assert_eq!(report.math_rendered, 0);
+        assert!(report.math_fallbacks.is_empty());
+        assert!(doc.contains("$x$"), "{doc}");
+        assert!(doc.contains("$$y$$"), "{doc}");
+        assert!(!doc.contains("math-formula"), "{doc}");
+    }
+
+    #[test]
     fn base64_encodes_rfc4648_vectors() {
         for (bytes, encoded) in [
             (&b""[..], ""),
@@ -1498,6 +1686,7 @@ mod tests {
             HtmlImageReport {
                 embedded: 2,
                 missing: Vec::new(),
+                ..Default::default()
             },
             "{doc}"
         );
@@ -1635,6 +1824,7 @@ mod tests {
             HtmlImageReport {
                 embedded: cases.len(),
                 missing: Vec::new(),
+                ..Default::default()
             },
             "{doc}"
         );

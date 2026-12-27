@@ -17,8 +17,20 @@ no GPL dependencies.
   image previews (local images from the menu, Ctrl+V / Shift+Insert, or drag-and-drop
   are stored in a sibling `<document>.assets/` folder), cleanup that moves
   unreferenced images into `<document>.assets/.sodamd-trash/` without deleting
-  them, and typeset math for inline and display formulas with a TeX subset
-  (including matrices, `cases`, `aligned`/`split` environments, common commands such as `\overset`, `\phantom` and `\substack`, plus multi-line fenced `$$...$$` display formulas inside table cells).
+  them, and typeset math for inline and display formulas with a built-in TeX
+  subset (matrices, `cases`, `aligned`/`split`, common commands such as
+  `\overset`, `\phantom` and `\substack`, and multi-line fenced `$$...$$`
+  display formulas inside table cells) or, when available, a local TeX Live.
+- **Optional LaTeX / TeX Live**: TeX Live is never bundled; SodaMD detects it on
+  PATH, in common locations, or in a bin directory set in Settings. Markdown
+  formulas prefer TeX Live (`latex` + `dvipng`, cached on disk) and fall back to
+  the built-in subset when TeX Live is missing or a formula fails. Settings
+  configure the TeX Live directory, formula preamble (packages/macros), and
+  document engine. `.tex` files work in the open dialog, workspace tree and
+  folder search, open in plain source mode, and compile through the File menu,
+  command palette or `Ctrl+Shift+L`; diagnostics and logs appear in the app and
+  the compiled PDF opens in the system default viewer. HTML and PDF exports
+  embed TeX Live formulas and keep the source when TeX Live is unavailable.
 - **Focused writing**: source, focus, typewriter, and read-only modes; undo and
   redo, find and replace, and Enter continuation with hanging indents for
   lists, tasks, and blockquotes; an editor context menu, a floating format
@@ -26,7 +38,7 @@ no GPL dependencies.
   a `/` quick-insert popup at the start of a line, and delimiters that wrap
   the selection as you type them.
 - **Workspaces and navigation**: drag-to-reorder tabs, multiple windows, a file
-  tree, a document outline that follows scrolling, command palette (70
+  tree, a document outline that follows scrolling, command palette (71
   commands), folder search, version history, recent files, and drag-and-drop
   opening.
 - **Export and printing**: GFM HTML export follows the active theme and
@@ -55,6 +67,8 @@ no GPL dependencies.
 - Rust stable (2024 edition, requires Rust 1.98 or newer)
 - A desktop session for running the GUI; Windows is the primary development
   platform, and CI builds and tests on both Ubuntu and Windows
+- Optional: a local TeX Live installation for full LaTeX packages in Markdown
+  formulas and `.tex` document compilation (never bundled with SodaMD)
 
 ## Build and run
 
@@ -127,7 +141,7 @@ The repository root is a single Cargo workspace with six crates under
 
 | Crate | Role |
 |---|---|
-| `sodamd-app` | Application shell and egui editor: windows, menus, tabs, sidebar, shortcuts, theme wiring, Chinese/English UI, PDF export |
+| `sodamd-app` | Application shell and egui editor: windows, menus, tabs, sidebar, shortcuts, theme wiring, Chinese/English UI, PDF export, and TeX Live integration |
 | `sodamd-document` | Block-tree model (used only by the GFM conformance corpus), outline, version history; block view undo/redo uses the app's `DocumentHistory`, while source mode uses egui's `TextEdit` undoer |
 | `sodamd-markdown` | pulldown-cmark parsing/serialization, HTML export, GFM conformance |
 | `sodamd-fs` | Encoding detection, atomic writes, file watching, directory operations |

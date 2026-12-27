@@ -23,6 +23,7 @@ mod menus;
 mod pdf_export;
 mod style;
 mod tabs;
+mod tex;
 mod widgets;
 
 use std::{
@@ -64,6 +65,10 @@ const INDENT: usize = 2;
 
 /// Font-size bounds for the settings stepper.
 const FONT_SIZE_RANGE: RangeInclusive<f32> = 8.0..=32.0;
+
+fn tab_source_mode(preferred: bool, tab: &Tab) -> bool {
+    preferred || tab.is_tex()
+}
 
 fn clamp_font_size(size: f32) -> f32 {
     if !size.is_finite() {
@@ -321,6 +326,7 @@ enum Command {
     ExportHtml,
     ExportPdf,
     Print,
+    CompileLatex,
     Find,
     Replace,
     SearchFolder,
@@ -383,7 +389,7 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 70] = [
+    const ALL: [Command; 71] = [
         Command::Undo,
         Command::Redo,
         Command::New,
@@ -394,6 +400,7 @@ impl Command {
         Command::ExportHtml,
         Command::ExportPdf,
         Command::Print,
+        Command::CompileLatex,
         Command::Find,
         Command::Replace,
         Command::SearchFolder,
@@ -512,6 +519,7 @@ impl Command {
             Command::ExportHtml => s.item_export_html.into(),
             Command::ExportPdf => s.item_export_pdf.into(),
             Command::Print => s.item_print.into(),
+            Command::CompileLatex => s.item_compile_latex.into(),
             Command::Find => s.item_find.into(),
             Command::Replace => s.item_replace.into(),
             Command::SearchFolder => s.item_search_folder.into(),
@@ -659,6 +667,10 @@ enum BackgroundResult {
         path: PathBuf,
         result: io::Result<editor::assets::AssetCleanup>,
     },
+    HtmlExport {
+        path: PathBuf,
+        result: Result<sodamd_markdown::export::HtmlImageReport, String>,
+    },
     PdfExport {
         path: PathBuf,
         result: Result<pdf_export::PdfReport, String>,
@@ -667,6 +679,26 @@ enum BackgroundResult {
         path: PathBuf,
         result: Result<pdf_export::PdfReport, String>,
     },
+    LatexCompile {
+        generation: u64,
+        path: PathBuf,
+        outcome: tex::document::CompileOutcome,
+    },
+}
+
+/// State of the `.tex` compilation dialog.
+#[derive(Clone)]
+pub(crate) enum LatexCompileStatus {
+    Compiling,
+    Done(tex::document::CompileOutcome),
+}
+
+#[derive(Clone)]
+pub(crate) struct LatexCompileState {
+    pub(crate) generation: u64,
+    pub(crate) tab_id: u64,
+    pub(crate) path: PathBuf,
+    pub(crate) status: LatexCompileStatus,
 }
 
 #[derive(Clone, Copy)]
@@ -745,6 +777,12 @@ struct Shell {
     titled: Option<u64>,
     /// Decoded images, kept for the life of the app.
     images: editor::images::Images,
+    /// Optional TeX Live formula renderer and document compiler.
+    tex: tex::service::TexService,
+    /// Status/diagnostics dialog for the current `.tex` compilation.
+    pub(crate) latex_compile: Option<LatexCompileState>,
+    /// Monotonic id used to discard stale `.tex` compilation results.
+    latex_compile_gen: u64,
     /// Images inserted by this session, so undoing the insert can remove the
     /// copied asset (and redo can restore it).
     inserted_assets: Vec<InsertedAsset>,
@@ -875,6 +913,12 @@ impl Shell {
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
         let (bg_tx, bg_rx) = mpsc::channel();
+        let tex_config = tex::service::TexConfig {
+            enabled: prefs.latex_enabled,
+            bin_dir: prefs.texlive_bin_dir.clone(),
+            preamble: prefs.latex_preamble.clone(),
+            document_engine: prefs.latex_document_engine.clone(),
+        };
         Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
@@ -918,6 +962,9 @@ impl Shell {
             settings: false,
             titled: None,
             images: editor::images::Images::default(),
+            tex: tex::service::TexService::new(tex_config),
+            latex_compile: None,
+            latex_compile_gen: 0,
             inserted_assets: Vec::new(),
             find: Find::default(),
             search: FolderSearch::default(),
@@ -962,6 +1009,7 @@ impl Shell {
     fn set_repaint_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.repaint_wake = Some(Arc::clone(&wake));
         self.images.enable_async();
+        self.tex.enable_async();
         for tab in &mut self.tabs {
             tab.set_wake(Arc::clone(&wake));
         }
@@ -1010,6 +1058,57 @@ impl Shell {
                         }
                     }
                 }
+                BackgroundResult::HtmlExport { path, result } => match result {
+                    Ok(report) => {
+                        self.export_status =
+                            Some(strings(self.lang).html_exported(report.embedded));
+                        let mut warnings = Vec::new();
+                        if !report.missing.is_empty() {
+                            warnings.push(strings(self.lang).html_missing_images(&report.missing));
+                        }
+                        if !report.math_fallbacks.is_empty() {
+                            warnings.push(
+                                strings(self.lang).math_fallbacks(report.math_fallbacks.len()),
+                            );
+                        }
+                        if !warnings.is_empty() {
+                            self.error = Some((path, warnings.join(" ")));
+                        }
+                    }
+                    Err(error) => {
+                        self.export_status = None;
+                        self.error = Some((path, error));
+                    }
+                },
+                BackgroundResult::LatexCompile {
+                    generation,
+                    path,
+                    outcome,
+                } => {
+                    let current = self
+                        .latex_compile
+                        .as_ref()
+                        .is_some_and(|state| state.generation == generation);
+                    if !current {
+                        continue;
+                    }
+                    if let Some(state) = self.latex_compile.as_mut() {
+                        state.status = LatexCompileStatus::Done(outcome.clone());
+                    }
+                    if outcome.success {
+                        self.export_status =
+                            Some(strings(self.lang).latex_compiled_and_opened.into());
+                        if let Some(pdf) = &outcome.pdf
+                            && let Err(error) = chrome::open_path(pdf)
+                        {
+                            let message =
+                                format!("{} {error}", strings(self.lang).latex_open_failed);
+                            self.error = Some((path, message));
+                        }
+                    } else {
+                        self.export_status = None;
+                    }
+                }
                 BackgroundResult::PdfExport { path, result } => match result {
                     Ok(report) => {
                         self.export_status = Some(format!("PDF: {}", path.display()));
@@ -1019,6 +1118,7 @@ impl Shell {
                                 report.has_raw_html,
                                 report.has_footnotes,
                                 &report.save_warnings,
+                                report.math_fallbacks,
                             )
                         {
                             self.error = Some((path, message));
@@ -1556,7 +1656,10 @@ impl Shell {
     }
 
     fn pick_file(&mut self) {
-        let dialog = rfd::FileDialog::new().add_filter("Markdown", &["md", "markdown", "txt"]);
+        let s = strings(self.lang);
+        let dialog = rfd::FileDialog::new()
+            .add_filter("Markdown", &["md", "markdown", "txt"])
+            .add_filter(s.latex_filter, &["tex"]);
         if let Some(path) = dialog.pick_file() {
             self.open_file(path);
         }
@@ -1939,7 +2042,9 @@ impl Shell {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        let mut dialog = rfd::FileDialog::new().add_filter("Markdown", &["md"]);
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Markdown", &["md"])
+            .add_filter(strings(self.lang).latex_filter, &["tex"]);
         dialog = match &tab.path {
             Some(path) => dialog
                 .set_directory(path.parent().unwrap_or(path))
@@ -1951,6 +2056,65 @@ impl Shell {
         };
         self.titled = None;
         self.save_as_to(index, path);
+    }
+
+    fn compile_latex(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if !tab.is_tex() || tab.path.is_none() {
+            self.export_status = Some(strings(self.lang).latex_requires_file.into());
+            return;
+        }
+        let tab_id = tab.id;
+        self.start_latex_compile(tab_id);
+    }
+
+    fn start_latex_compile(&mut self, tab_id: u64) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let Some(path) = tab.path.clone() else {
+            return;
+        };
+        if !self.tex.document_enabled() {
+            self.export_status = None;
+            self.error = Some((path, strings(self.lang).latex_missing_engine.to_owned()));
+            return;
+        }
+        let text = tab.text.clone();
+        let engine = self.tex.engine_setting().to_owned();
+        let config = self.tex.export_config();
+        self.latex_compile_gen = self.latex_compile_gen.wrapping_add(1);
+        let generation = self.latex_compile_gen;
+        self.latex_compile = Some(LatexCompileState {
+            generation,
+            tab_id,
+            path: path.clone(),
+            status: LatexCompileStatus::Compiling,
+        });
+        self.export_status = Some(strings(self.lang).latex_compiling.into());
+        let tx = self.bg_tx.clone();
+        let wake = self.repaint_wake.clone();
+        let worker_path = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-latex-compile".into())
+            .spawn(move || {
+                let outcome = config.compile_document(&worker_path, &text, &engine, None);
+                let _ = tx.send(BackgroundResult::LatexCompile {
+                    generation,
+                    path: worker_path,
+                    outcome,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if let Err(error) = spawned {
+            self.latex_compile = None;
+            self.export_status = None;
+            self.error = Some((path, error.to_string()));
+        }
     }
 
     fn export_html(&mut self) {
@@ -1966,7 +2130,10 @@ impl Shell {
         let Some(path) = dialog.save_file() else {
             return;
         };
-        let base = document.as_deref().and_then(Path::parent);
+        let base = document
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
         let colors = self.tokens.colors;
         let options = sodamd_markdown::export::HtmlExportOptions {
             theme: sodamd_markdown::export::HtmlTheme {
@@ -1980,19 +2147,58 @@ impl Shell {
             content_width: self.content_width,
             auto_dark: false,
         };
-        let (html, images) =
-            sodamd_markdown::export::to_html_document_with_local_images_and_options(
-                &markdown, &title, base, &options,
-            );
-        if let Err(error) = sodamd_fs::atomic_write(&path, html.as_bytes()) {
-            self.image_error(path, error.to_string());
-            return;
-        }
-        let strings = strings(self.lang);
-        self.export_status = Some(strings.html_exported(images.embedded));
-        if !images.missing.is_empty() {
-            let message = strings.html_missing_images(&images.missing);
-            self.image_error(path, message);
+        let rgb = [colors.text.r, colors.text.g, colors.text.b];
+        let tex_config = self.tex.export_config();
+        let use_tex = tex_config.enabled && tex_config.tools.formula_ready();
+        self.export_status = Some(strings(self.lang).exporting_html.into());
+        let tx = self.bg_tx.clone();
+        let wake = self.repaint_wake.clone();
+        let worker_path = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-html-export".into())
+            .spawn(move || {
+                let (html, report) = if use_tex {
+                    let mut render =
+                        |tex: &str,
+                         display: bool|
+                         -> Option<sodamd_markdown::export::HtmlMathImage> {
+                            let rendered = tex_config.formula(tex, display, rgb).ok()?;
+                            Some(sodamd_markdown::export::HtmlMathImage {
+                                png: rendered.png,
+                                width_em: rendered.metrics.width_em,
+                                height_em: rendered.metrics.height_em,
+                                depth_em: rendered.metrics.depth_em,
+                            })
+                        };
+                    sodamd_markdown::export::to_html_document_with_local_images_options_and_math(
+                        &markdown,
+                        &title,
+                        base.as_deref(),
+                        &options,
+                        &mut render,
+                    )
+                } else {
+                    sodamd_markdown::export::to_html_document_with_local_images_and_options(
+                        &markdown,
+                        &title,
+                        base.as_deref(),
+                        &options,
+                    )
+                };
+                let result = sodamd_fs::atomic_write(&worker_path, html.as_bytes())
+                    .map(|()| report)
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(BackgroundResult::HtmlExport {
+                    path: worker_path,
+                    result,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if let Err(error) = spawned {
+            self.export_status = None;
+            self.error = Some((path, error.to_string()));
         }
     }
 
@@ -2021,18 +2227,21 @@ impl Shell {
             self.line_height,
             self.content_width,
         );
+        let tex_config = self.tex.export_config();
+        let use_tex = tex_config.enabled && tex_config.tools.formula_ready();
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sodamd-pdf-export".into())
             .spawn(move || {
-                let result = pdf_export::write_pdf_with_style(
+                let result = pdf_export::write_pdf_with_style_and_math(
                     &markdown,
                     &title,
                     &worker_path,
                     source.as_deref(),
                     &style,
+                    use_tex.then_some(&tex_config),
                 );
                 let _ = tx.send(BackgroundResult::PdfExport {
                     path: worker_path,
@@ -2071,18 +2280,21 @@ impl Shell {
             self.line_height,
             self.content_width,
         );
+        let tex_config = self.tex.export_config();
+        let use_tex = tex_config.enabled && tex_config.tools.formula_ready();
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sodamd-pdf-print".into())
             .spawn(move || {
-                let result = pdf_export::write_pdf_with_style(
+                let result = pdf_export::write_pdf_with_style_and_math(
                     &markdown,
                     &title,
                     &worker_path,
                     source.as_deref(),
                     &style,
+                    use_tex.then_some(&tex_config),
                 );
                 let _ = tx.send(BackgroundResult::PrintPdf {
                     path: worker_path,
@@ -2485,6 +2697,39 @@ impl Shell {
         self.persist();
     }
 
+    fn sync_tex_config(&mut self) {
+        self.tex.apply_config(tex::service::TexConfig {
+            enabled: self.prefs.latex_enabled,
+            bin_dir: self.prefs.texlive_bin_dir.clone(),
+            preamble: self.prefs.latex_preamble.clone(),
+            document_engine: self.prefs.latex_document_engine.clone(),
+        });
+    }
+
+    fn set_latex_enabled(&mut self, enabled: bool) {
+        self.prefs.latex_enabled = enabled;
+        self.sync_tex_config();
+        self.persist();
+    }
+
+    fn set_texlive_bin_dir(&mut self, dir: String) {
+        self.prefs.texlive_bin_dir = dir;
+        self.sync_tex_config();
+        self.persist();
+    }
+
+    fn set_latex_preamble(&mut self, preamble: String) {
+        self.prefs.latex_preamble = preamble;
+        self.sync_tex_config();
+        self.persist();
+    }
+
+    fn set_latex_document_engine(&mut self, engine: String) {
+        self.prefs.latex_document_engine = engine;
+        self.sync_tex_config();
+        self.persist();
+    }
+
     /// Switches to the named theme preset and remembers it for the next run.
     fn set_theme(&mut self, name: &str) {
         let Some(tokens) = Tokens::preset(name) else {
@@ -2798,6 +3043,7 @@ impl Shell {
             replace,
             print,
             palette,
+            compile_latex,
             indent,
             outdent,
             bold,
@@ -2828,6 +3074,7 @@ impl Shell {
                 input.consume_key(cmd, Key::H),
                 input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
                 input.consume_key(cmd | Modifiers::SHIFT, Key::P),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::L),
                 input.consume_key(cmd, Key::CloseBracket),
                 input.consume_key(cmd, Key::OpenBracket),
                 input.consume_key(cmd, Key::B),
@@ -2846,6 +3093,9 @@ impl Shell {
         }
         if print {
             self.print_pdf();
+        }
+        if compile_latex {
+            self.compile_latex();
         }
         if open {
             self.pick_file();
@@ -3154,7 +3404,9 @@ impl Shell {
                     let text_file = path
                         .extension()
                         .and_then(|extension| extension.to_str())
-                        .is_some_and(|extension| matches!(extension, "md" | "markdown" | "txt"));
+                        .is_some_and(|extension| {
+                            matches!(extension, "md" | "markdown" | "txt" | "tex")
+                        });
                     if !text_file {
                         continue;
                     }
@@ -3742,7 +3994,7 @@ impl Shell {
             let page = editor::Page {
                 jump,
                 found,
-                source: self.source,
+                source: tab_source_mode(self.source, tab),
                 focus: self.focus_mode,
                 typewriter: self.typewriter,
                 readonly: self.readonly,
@@ -3750,6 +4002,7 @@ impl Shell {
                 lang: self.lang,
             };
             let images = &mut self.images;
+            let tex = &mut self.tex;
             // The whole sheet, margins and all, moves through one viewport so
             // its top can leave the window like a document page.
             egui::ScrollArea::vertical()
@@ -3766,7 +4019,7 @@ impl Shell {
                         })
                         .show(ui, |ui| {
                             ui.set_width(sheet_width);
-                            editor::show(ui, tab, tokens, font_size, &page, images);
+                            editor::show(ui, tab, tokens, font_size, &page, images, tex);
                             let sheet = ui.min_rect();
                             let scroll_past_end = (area.height() * 0.45).max(160.0);
                             let bottom = (sheet.top() + sheet_min_height)
@@ -4393,6 +4646,7 @@ impl Shell {
             || self.tree_edit.is_some()
             || self.tree_delete.is_some()
             || self.asset_cleanup.is_some()
+            || self.latex_compile.is_some()
             || !self.recovered.is_empty()
     }
 
@@ -4707,6 +4961,7 @@ impl Shell {
             Command::ExportHtml => self.export_html(),
             Command::ExportPdf => self.export_pdf(),
             Command::Print => self.print_pdf(),
+            Command::CompileLatex => self.compile_latex(),
             Command::Find => self.open_find(),
             Command::Replace => self.open_replace(),
             Command::SearchFolder => self.open_search(),
@@ -5084,6 +5339,7 @@ impl eframe::App for Shell {
         }
         self.flush_evicted_tabs(ctx);
         self.images.poll(ctx);
+        self.tex.poll(ctx);
         self.poll_background();
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
@@ -5455,7 +5711,7 @@ mod tests {
     /// through both.
     #[test]
     fn every_command_is_handled_exactly_once() {
-        const DIRECT: [Command; 34] = [
+        const DIRECT: [Command; 35] = [
             Command::Undo,
             Command::Redo,
             Command::New,
@@ -5466,6 +5722,7 @@ mod tests {
             Command::ExportHtml,
             Command::ExportPdf,
             Command::Print,
+            Command::CompileLatex,
             Command::Find,
             Command::Replace,
             Command::SearchFolder,
@@ -5613,7 +5870,15 @@ mod tests {
                     jump: Some(editor::Jump::Range(0..0)),
                     ..editor::Page::default()
                 };
-                editor::show(ui, &mut shell.tabs[0], &tokens, 16.0, &page, &mut images);
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &page,
+                    &mut images,
+                    &mut crate::tex::service::TexService::default(),
+                );
             });
         });
         let Some(update) = output.platform_output.accesskit_update else {
@@ -6764,6 +7029,38 @@ mod tests {
     }
 
     #[test]
+    fn tex_documents_force_source_mode_and_require_saved_tex_to_compile() {
+        let mut tab = Tab::new(1);
+        assert!(!tab_source_mode(false, &tab));
+        assert!(tab_source_mode(true, &tab));
+        tab.path = Some(PathBuf::from("paper.tex"));
+        assert!(tab_source_mode(false, &tab));
+
+        let ctx = egui::Context::default();
+        let (mut shell, _) = shell_with_tab(2, "documentclass");
+        shell.run_command(Command::CompileLatex, &ctx);
+        assert!(shell.latex_compile.is_none());
+        assert_eq!(
+            shell.export_status.as_deref(),
+            Some(strings(Lang::En).latex_requires_file)
+        );
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.tex = tex::service::TexService::default();
+        let mut tab = Tab::new(3);
+        tab.path = Some(PathBuf::from("paper.tex"));
+        tab.text = r"\documentclass{article}".to_owned();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.compile_latex();
+        assert!(shell.latex_compile.is_none());
+        assert_eq!(
+            shell.error.as_ref().map(|(_, message)| message.as_str()),
+            Some(strings(Lang::En).latex_missing_engine)
+        );
+    }
+
+    #[test]
     fn enter_is_left_to_the_text_edit_when_no_marker_continues() {
         let ctx = egui::Context::default();
         let (mut shell, id) = shell_with_tab(1, "hello");
@@ -6876,6 +7173,7 @@ mod tests {
                     16.0,
                     &editor::Page::default(),
                     images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
         });
@@ -7221,6 +7519,7 @@ mod tests {
                     16.0,
                     &editor::Page::default(),
                     &mut images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
         });
@@ -7291,6 +7590,7 @@ mod tests {
                     16.0,
                     &editor::Page::default(),
                     images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
             shell.slash_menu(ctx, &tokens);
@@ -7537,6 +7837,7 @@ mod tests {
                     16.0,
                     &editor::Page::default(),
                     images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
             shell.selection_toolbar(ctx, &tokens);
