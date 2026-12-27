@@ -5970,4 +5970,136 @@ mod tests {
             samples_us[6]
         );
     }
+
+    /// Plain-text typing and scrolling proxy for the manual release benchmark.
+    ///
+    /// Runs the real block editor headlessly with the embedded fonts at a
+    /// fixed 1000x800 logical viewport. It measures CPU-side frame construction
+    /// (parse/scan/cache invalidation/layout and widget rebuild), not GPU
+    /// swap or hardware input latency; use the same machine and release
+    /// binary for comparisons.
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_plain_editing_frames() {
+        fn plain_text(target: usize) -> String {
+            let block = "The quick brown fox jumps over the lazy dog while the editor keeps typing responsive.\n\n";
+            let mut text = String::with_capacity(target + block.len());
+            while text.len() < target {
+                text.push_str(block);
+            }
+            text
+        }
+
+        fn stats(samples: &[std::time::Duration]) -> (f64, f64) {
+            let mut ms: Vec<f64> = samples.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+            ms.sort_by(f64::total_cmp);
+            let median = ms[ms.len() / 2];
+            let p95 = ms[((ms.len() as f64 * 0.95).ceil() as usize)
+                .saturating_sub(1)
+                .min(ms.len() - 1)];
+            (median, p95)
+        }
+
+        for size in [1_000_000usize, 5_000_000] {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx);
+            let tokens = Tokens::light();
+            let mut images = Images::default();
+            let mut tab = crate::tabs::Tab::new(900 + size as u64);
+            tab.text = plain_text(size);
+            let page = Page {
+                virtualize: true,
+                ..Page::default()
+            };
+            let open_start = std::time::Instant::now();
+            let _ = std::hint::black_box(virtual_run(
+                &ctx,
+                &mut tab,
+                &tokens,
+                &mut images,
+                &page,
+                0.0,
+                vec![],
+            ));
+            let open_ms = open_start.elapsed().as_secs_f64() * 1000.0;
+            for frame in 1..=4 {
+                let _ = virtual_run(
+                    &ctx,
+                    &mut tab,
+                    &tokens,
+                    &mut images,
+                    &page,
+                    f64::from(frame) * 0.016,
+                    vec![],
+                );
+            }
+
+            let id = edit_id(tab.id);
+            table_grid::request_selection(&ctx, id, 0..0, true);
+            let _ = virtual_run(
+                &ctx,
+                &mut tab,
+                &tokens,
+                &mut images,
+                &page,
+                0.1,
+                vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))],
+            );
+            let before_typing = tab.text.len();
+            let mut type_samples = Vec::with_capacity(15);
+            for sample in 0..15 {
+                let start = std::time::Instant::now();
+                let _ = std::hint::black_box(virtual_run(
+                    &ctx,
+                    &mut tab,
+                    &tokens,
+                    &mut images,
+                    &page,
+                    0.2 + f64::from(sample) * 0.016,
+                    vec![egui::Event::Text("x".into())],
+                ));
+                type_samples.push(start.elapsed());
+            }
+            assert!(
+                tab.text.len() > before_typing + 10,
+                "typing events must reach the editor"
+            );
+
+            let mut scroll_samples = Vec::with_capacity(15);
+            for sample in 0..15 {
+                let start = std::time::Instant::now();
+                let _ = std::hint::black_box(virtual_run(
+                    &ctx,
+                    &mut tab,
+                    &tokens,
+                    &mut images,
+                    &page,
+                    0.5 + f64::from(sample) * 0.016,
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(500.0, 400.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: egui::vec2(0.0, -5.0),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                ));
+                scroll_samples.push(start.elapsed());
+            }
+            let (type_median, type_p95) = stats(&type_samples);
+            let (scroll_median, scroll_p95) = stats(&scroll_samples);
+            println!(
+                "plain_edit_frames (bytes={size}, state={}): open={open_ms:.1} ms; \
+                 typing median={type_median:.2} ms p95={type_p95:.2} ms (ifps={:.1}); \
+                 scroll median={scroll_median:.2} ms p95={scroll_p95:.2} ms (fps={:.1})",
+                if super::is_segmented(&ctx, id) {
+                    "block"
+                } else {
+                    "page"
+                },
+                1000.0 / type_median,
+                1000.0 / scroll_median,
+            );
+        }
+    }
 }
