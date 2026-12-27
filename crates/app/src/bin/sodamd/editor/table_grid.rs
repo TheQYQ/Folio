@@ -907,8 +907,9 @@ impl Default for CellText {
 ///
 /// Only the Markdown inline constructs that fit a table cell are applied.
 /// Block constructs would otherwise hide or resize parts of the raw source a
-/// GFM table does not treat as blocks. Images and multiline or unparsable
-/// formulas keep their source visible in full.
+/// GFM table does not treat as blocks. A fenced multi-line display formula
+/// keeps its source lines hidden by per-line reserves; unparsable formulas and
+/// multiline inline math keep their source visible in full.
 ///
 /// `selection` is in the decoded character indices egui's cursor uses;
 /// formula spans and the returned reveal range are in source bytes.
@@ -938,7 +939,10 @@ fn cell_text(
                 continue;
             };
             handled_to = source.end;
-            if text[source.clone()].contains(['\n', '\r']) {
+            let multiline = text[source.clone()].contains(['\n', '\r']);
+            if multiline
+                && (!span.style.math_display || !multiline_display_math_fenced(text, &source))
+            {
                 continue;
             }
             let tex = &text[span.range.clone()];
@@ -954,23 +958,71 @@ fn cell_text(
                 continue;
             }
             // Only rendered math keeps its spans here: markers must stay
-            // visible when parsing failed or when the formula is multiline and
-            // therefore left as source.
+            // visible when parsing failed or when the formula is left as
+            // source.
             for keep in spans {
                 if source.start <= keep.range.start && keep.range.end <= source.end {
                     cell.spans.push(cell_span(keep));
                 }
             }
-            cell.rows.push(layout::Reserve {
-                source: source.clone(),
-                size: Vec2::new(layout.size.x, layout.size.y),
-            });
+            if multiline {
+                let mut offset = source.start;
+                let mut first = true;
+                while offset <= source.end {
+                    let newline = text[offset..source.end].find('\n');
+                    let raw_end = newline.map_or(source.end, |at| offset + at);
+                    let line_end = if raw_end > offset && text.as_bytes()[raw_end - 1] == b'\r' {
+                        raw_end - 1
+                    } else {
+                        raw_end
+                    };
+                    cell.rows.push(layout::Reserve {
+                        source: offset..line_end,
+                        size: if first {
+                            Vec2::new(0.0, layout.size.y)
+                        } else {
+                            Vec2::ZERO
+                        },
+                    });
+                    first = false;
+                    let Some(_) = newline else {
+                        break;
+                    };
+                    offset = raw_end + 1;
+                }
+            } else {
+                cell.rows.push(layout::Reserve {
+                    source: source.clone(),
+                    size: Vec2::new(layout.size.x, layout.size.y),
+                });
+            }
             cell.formulas.push(CellFormula { source, layout });
         } else if renders_in_cell(&span.style) {
             cell.spans.push(cell_span(span));
         }
     }
     cell
+}
+
+/// Whether a multi-line source is a fenced display formula: its first and last
+/// lines contain only `$$`, matching the document formula layout rule.
+fn multiline_display_math_fenced(text: &str, source: &Range<usize>) -> bool {
+    let Some(slice) = text.get(source.clone()) else {
+        return false;
+    };
+    let first = slice
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('\r')
+        .trim();
+    let last = slice
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('\r')
+        .trim();
+    first == "$$" && last == "$$"
 }
 
 fn byte_at(text: &str, char_index: usize) -> usize {
@@ -1025,7 +1077,7 @@ fn math_source(text: &str, spans: &[markdown::Span], index: usize) -> Option<Ran
     }
     let delimiter = if content.style.math_display { 2 } else { 1 };
     let start = content.range.start.checked_sub(delimiter)?;
-    let end = content.range.end.checked_add(delimiter)?;
+    let direct_end = content.range.end.checked_add(delimiter)?;
     let covered_by_marker = |range: Range<usize>| {
         spans.iter().any(|span| {
             span.style.math
@@ -1035,10 +1087,32 @@ fn math_source(text: &str, spans: &[markdown::Span], index: usize) -> Option<Ran
                 && range.end <= span.range.end
         })
     };
-    if !covered_by_marker(start..content.range.start) || !covered_by_marker(content.range.end..end)
-    {
+    if !covered_by_marker(start..content.range.start) {
         return None;
     }
+    let end = if covered_by_marker(content.range.end..direct_end) {
+        direct_end
+    } else if content.style.math_display {
+        // `markdown::spans` trims trailing newlines from every span, so a
+        // fenced multi-line formula's content ends before the newline that
+        // precedes its closing `$$`. Find that closing marker as long as only
+        // line breaks separate it from the trimmed content.
+        let closing = spans.iter().find(|span| {
+            span.style.math
+                && span.style.marker
+                && span.style.math_display
+                && span.range.start >= content.range.end
+                && span.range.end >= span.range.start + delimiter
+                && text
+                    .get(content.range.end..span.range.start)
+                    .is_some_and(|gap| {
+                        !gap.is_empty() && gap.bytes().all(|byte| matches!(byte, b'\r' | b'\n'))
+                    })
+        })?;
+        closing.range.start + delimiter
+    } else {
+        return None;
+    };
     text.get(start..end).map(|_| start..end)
 }
 
@@ -1115,6 +1189,14 @@ fn cell_job(
             index += 1;
             continue;
         };
+        if rows[row_index].size.x <= 0.0 {
+            // Multi-line display formulas reserve each source line separately
+            // with no horizontal stretch; hiding them must not probe or
+            // merge across line breaks.
+            merged.push(section.clone());
+            index += 1;
+            continue;
+        }
         let start = section.byte_range.start;
         let source = rows[row_index].source.clone();
         let end = source.end;
@@ -1260,7 +1342,7 @@ fn cell_row_baseline(galley: &egui::Galley, at: Rect, font_size: f32) -> Option<
     let row = galley
         .rows
         .iter()
-        .find(|row| (row.rect.top() - at.top()).abs() < 0.5)?;
+        .find(|row| row.rect.height() > 0.5 && (row.rect.top() - at.top()).abs() < 0.5)?;
     row.glyphs
         .iter()
         .filter(|glyph| glyph.font_impl_ascent > font_size * 0.5)
@@ -1966,6 +2048,145 @@ mod tests {
                 assert_eq!(visible_glyphs(&galley), raw.chars().count());
             }
         });
+    }
+
+    #[test]
+    fn multiline_display_formula_renders_with_per_line_reserves() {
+        with_cell_ui(|ui| {
+            for raw in [
+                "$$\na=b\n$$",
+                "$$\n\\frac{1}{\\frac{1}{x}}\n$$",
+                "$$\n\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}\n$$",
+            ] {
+                let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+                assert_eq!(galley.text(), raw, "{raw:?}");
+                assert_eq!(cell.formulas.len(), 1, "{raw:?}");
+                assert_eq!(cell.formulas[0].source, 0..raw.len(), "{raw:?}");
+                let size = cell.formulas[0].layout.size;
+                assert_eq!(cell.rows.len(), 3, "{raw:?}");
+                assert_eq!(cell.rows[0].source, 0..2, "{raw:?}");
+                assert_eq!(cell.rows[0].size, egui::Vec2::new(0.0, size.y), "{raw:?}");
+                assert_eq!(cell.rows[1].size, egui::Vec2::ZERO, "{raw:?}");
+                assert_eq!(cell.rows[2].size, egui::Vec2::ZERO, "{raw:?}");
+                assert!(galley.rows[0].rect.height() + 0.5 >= size.y, "{raw:?}");
+                assert_eq!(visible_glyphs(&galley), 0, "{raw:?}");
+
+                let spans = super::super::markdown::spans(raw);
+                let content = spans
+                    .iter()
+                    .position(|span| span.style.math && !span.style.marker)
+                    .expect("math content span");
+                assert_eq!(
+                    super::math_source(raw, &spans, content),
+                    Some(0..raw.len()),
+                    "{raw:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn multiline_formula_between_text_lines_collapses_only_its_lines() {
+        with_cell_ui(|ui| {
+            let raw = "a\n$$\nb\n$$\nc";
+            let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.formulas[0].source, 2..9);
+            assert_eq!(visible_glyphs(&galley), 2);
+            let source = cell.formulas[0].source.clone();
+            let lines: Vec<_> = cell
+                .rows
+                .iter()
+                .filter(|row| source.start <= row.source.start && row.source.end <= source.end)
+                .map(|row| row.source.clone())
+                .collect();
+            assert_eq!(lines, [2..4, 5..6, 7..9]);
+        });
+    }
+
+    #[test]
+    fn multiline_formula_fallbacks_keep_source_visible() {
+        with_cell_ui(|ui| {
+            for raw in [
+                "$$a\nb$$",
+                "$a\nb$",
+                "$$\n\nb\n$$",
+                "$$\n\\frac{1}{\n$$",
+                "$$x\n$$ and $$y\n$$",
+            ] {
+                let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+                assert!(cell.formulas.is_empty(), "{raw:?}");
+                assert!(cell.rows.is_empty(), "{raw:?}");
+                assert_eq!(
+                    visible_glyphs(&galley),
+                    raw.chars().filter(|ch| *ch != '\n').count(),
+                    "{raw:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn multiline_formula_reveal_and_cjk_selection_mapping() {
+        with_cell_ui(|ui| {
+            let raw = "$$\na=b\n$$";
+            let (_, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(cell.formulas.len(), 1);
+            let (_, cell) = present_cell(ui, raw, 4..4, true, false);
+            assert!(cell.formulas.is_empty());
+            assert_eq!(cell.reveal, 0..raw.len());
+            let (_, cell) = present_cell(ui, raw, 2..2, true, false);
+            assert!(cell.formulas.is_empty());
+            assert_eq!(cell.reveal, 0..raw.len());
+            let (_, cell) = present_cell(ui, raw, 0..0, true, false);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.reveal, 0..0);
+            let (_, cell) = present_cell(ui, raw, 9..9, true, false);
+            assert_eq!(cell.formulas.len(), 1);
+            let (_, cell) = present_cell(ui, raw, 4..4, false, false);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.reveal, 0..0);
+
+            let raw = "中\n$$\na=b\n$$";
+            let source = raw.find('$').expect("formula start")..raw.len();
+            let caret = char_index(raw, raw.find('=').expect("content byte"));
+            let (_, cell) = present_cell(ui, raw, caret..caret, true, false);
+            assert!(cell.formulas.is_empty());
+            assert_eq!(cell.reveal, source);
+        });
+    }
+
+    #[test]
+    fn multiline_formula_round_trips_through_decode_and_history() {
+        use super::{cell_history, restore_cell};
+        use crate::commands::table_model::{CellLocation, escape_cell_input};
+
+        let (raw, map) = decode("$$<br>a=b<br>$$");
+        assert_eq!(raw, "$$\na=b\n$$");
+        assert_eq!(escape_cell_input(&raw), "$$<br>a=b<br>$$");
+        assert_eq!(map.source_for_local(3), 6);
+        let (raw, map) = decode("$$<br>x \\| y<br>$$");
+        assert_eq!(raw, "$$\nx | y\n$$");
+        assert_eq!(escape_cell_input(&raw), "$$<br>x \\| y<br>$$");
+        assert_eq!(map.source_for_local(4), 7);
+
+        let id = egui::Id::new("multiline-formula-history");
+        let location = CellLocation {
+            table: 0,
+            row: 2,
+            col: 0,
+        };
+        let mut text = "| H |\n| - |\n| $$<br>a=b<br>$$ | z |\n".to_owned();
+        let (widget, raw, range) = cell_history(id, 3, &text, location).unwrap();
+        assert_eq!(raw, "$$\na=b\n$$");
+        let (restored_widget, selection, anchor) =
+            restore_cell(id, 3, &mut text, location, "$$\nx=y\n$$", 2..2).unwrap();
+        assert_eq!(restored_widget, widget);
+        assert_eq!(text, "| H |\n| - |\n| $$<br>x=y<br>$$ | z |\n");
+        assert_eq!(selection, range.start + 2..range.start + 2);
+        assert_eq!(anchor.text, "$$\nx=y\n$$");
+        assert!(text.ends_with("| z |\n"));
     }
 
     #[test]

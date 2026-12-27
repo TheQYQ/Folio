@@ -3,12 +3,19 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.5.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（698 项测试通过、7 项忽略）。
+> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（705 项测试通过、7 项忽略）。
 > **一致性基线**：GFM HTML 导出 672/672 = 100%（断言下限 672，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：表格跨行展示公式、LaTeX 子集扩展与 0.5.1。**
+  - **表格单元格跨行公式**：修复 `math_source` 对被 span sweep 裁掉尾部换行的围栏 `$$...$$` 的闭合识别；`cell_text` 允许整行围栏的连续多行展示公式（来自 `<br>` 解码的 `\n`），按源行拆分 `layout::Reserve`（首行承担公式高度，后续行折叠为零高度）；`cell_job` 不再对零宽多行 reserve 做跨行合并/探测，`cell_row_baseline` 忽略零高度行。行内 `$...$` 跨行、非围栏、空白行/Markdown 块级行介入及解析失败仍保留源码回退。
+  - **LaTeX 子集扩展**：新增 `\overset`/`\underset`/`\stackrel`、`\phantom`/`\hphantom`/`\vphantom`、`\smash`（含 `[t]`/`[b]`）、`\substack`；新增 `\dots`/`\lnot`/`\gets`/`\mid`/`\colon`/`\dfrac` 别名与 `\textrm`/`\textnormal`/`\textbf`/`\textit`/`\texttt` 文本包装；`split`/`flalign`/`flalign*` 按 `Aligned` 对齐。复用现有 `Measured`/`Text` 布局与字体，不新增依赖或字形。
+  - **验证与测试**：新增 7 项测试（表格 5 项、数学 2 项），覆盖跨行公式渲染/高度折叠/回退/reveal/`<br>` 往返与历史映射、新命令/环境解析与布局；workspace `705 passed / 7 ignored`（app 501/5、config 12、document 55/1、fs 60、markdown 56/1、conformance 3、theme 18）。
+  - **重启持久化**：按已接受风险写入本节与已知限制，不做新 VM/ISO 验证；标准 Inno Setup 文件安装 + HKCU 关联，无服务/驱动/开机启动；可选真机冒烟流程见下。
+  - **发布**：workspace 与 `CHANGELOG.md` 提升为 `0.5.1`，经 develop → main PR、CI gate 后推送 `v0.5.1` 标签发布。
 
 - **2026-12-27：记录任务收尾与 0.5.0 发布。**
   - **Windows 安装验证**：在全新 Windows 11 Enterprise build 26100 Windows Sandbox 中验证 0.4.1 干净安装→卸载（程序目录、桌面/开始菜单快捷方式、`SodaMD.Markdown` 关联、`.md/.markdown` 默认处理与卸载注册表项全部清理），并预置旧 ColaMD 可执行文件/快捷方式/注册表项验证升级清理；另验证 0.4.0→0.4.1 覆盖安装（DisplayVersion 更新、快捷方式不重复、文件关联保持）后卸载清理。测试脚本与日志在仓库外临时目录。
@@ -405,7 +412,7 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（2026-12-27）**：`v0.5.0` 已发布（PR #268 合并入 `main` 后由标签触发 Release）。下次发布前仍需提升 workspace 版本、把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，并把提交经 PR 合入 `main` 后推送对应标签。
+**发布注意（2026-12-27）**：workspace 版本已提升为 `0.5.1`，`CHANGELOG.md` 已整理为 `[0.5.1]`；发布时把提交经 PR 合入 `main` 后推送 `v0.5.1` 标签。下一次发布前仍需提升 workspace 版本并把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题。
 
 ---
 
@@ -483,7 +490,7 @@ SodaMD/
 - ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\sodamd\preferences.json`）
 - ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
 - ✅ 主题系统（build.rs 只解析含 `--editorBgColor:` 的 `assets/themes/**/*.theme.css`，生成 32 个编辑器预设 + 手写 Light/Dark；Prism 语法与导出样式源文件保留但不进入主题菜单；主题菜单可切换并记忆）
-- ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；Windows 上经 Win32 非客户区子类获得原生缩放边框、标题栏（Aero Snap）与 DWM 阴影（`chrome.rs`）；窗口大小与会话恢复
+- ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；Windows 上经 Win32 非客户区子类获得原生缩放边框、标题栏（Aero Snap）与 DWM 阴影（`chrome.rs`）；窗口大小与已保存文件路径的会话恢复（未命名标签、光标/滚动位置不恢复）
 - ✅ 窗口图标 + Windows 可执行文件图标嵌入（winresource）；独立 Markdown 文档图标与安装包可选文件关联
 - ✅ 版本历史（每文档保留最近 50 份快照）、外部修改保护、崩溃恢复（未保存缓冲区每 5 秒原子写入 `recovery/` 的单一快照，兼容旧格式；空备份清理目录；快照损坏或不可读时提示并保留原文件）、拖放打开、最近文件、编码与换行符保真、LF/CRLF 切换
 - ✅ 中英双语界面（`i18n` 模块；设置面板切换并持久化）、关于对话框
@@ -494,8 +501,7 @@ SodaMD/
 ## 五、已知限制
 
 - **GFM HTML 导出**：672/672 = 100%（断言下限 672）。按 GFM 规范，`(extension)` 章节使用 GFM 管线，其余章节使用 CommonMark 选项（`to_html_commonmark`）；块树往返 672/672 = 100%，两项断言下限均不可降低。
-- **数学公式**：内嵌 TeX 子集，完整 LaTeX 宏包/环境不在范围内；嵌套环境、非法定界符与未知环境保留源码显示。
-  表格单元格里的展示公式仅支持单行，跨行、图片/多行 TeX 或解析失败保留源码。
+- **数学公式**：内嵌 TeX 子集，完整 LaTeX 宏包/环境不在范围内；支持 `\overset`/`\underset`/`\stackrel`、`\phantom`/`\hphantom`/`\vphantom`、`\smash`、`\substack`、常见别名与 `split`/`flalign` 对齐；嵌套环境、非法定界符与未知环境保留源码显示。表格单元格支持整行围栏的连续多行 `$$...$$` 展示公式（来自 `<br>` 换行）；行内 `$...$` 跨行、空白行或 Markdown 块级结构行介入、图片/复杂多行 TeX 或解析失败保留源码。
 - **图片**：`Shift+Insert` 与 Ctrl+V 都支持纯图片剪贴板粘贴；撤销图片插入会把已写入 `.assets/` 的副本移入 `.sodamd-trash` 隔离区（不直接删除），重做时恢复；隔离区仍由用户手动管理。
 - **素材清理**：只扫描已打开标签、工作区与当前文档所在目录中的 `.md` / `.markdown` / `.txt` 引用，按归一化文件名保守匹配，
   不解析远程资源或复杂嵌入语法；当前文档未保存时不开放入口。未引用图片只移动到 `.sodamd-trash/quarantine-…/`，不会自动删除或清空隔离区。
@@ -511,6 +517,7 @@ SodaMD/
 - **分段视图其它已知项**：查找高亮、图片/公式与虚拟 item 已按 revision 缓存；可见单元格的 `cell_text` 解析结果现在按单元格 widget id 缓存并在 `clear`/`reset` 时释放。
 - **窗口**：Windows 上的原生缩放边框、标题栏（Aero Snap）与 DWM 阴影由 `chrome.rs` 的 Win32 子类提供；`WM_NCHITTEST` 命中结果与拖到屏幕左缘吸附（computer-use，2026-12-27）均已实机验证；DWM 阴影未做截图量化门禁。非 Windows 平台仍走 egui 自绘的拖动与缩放兜底。
 - **性能与虚拟化范围**：所有非 source 文档都走块视图与视口虚拟化；2026-12-27 的 5MB release 复测（49/49 样本有效）启动 942–962 ms、settle 工作集约 119–120 MiB、关闭 104–112 ms，性能 gate 全部达标（报告见 [块视图关闭延迟修复与 5MB gate 复测](benchmarks/2026-12-27-block-view-close-fix.md)）。输入延迟/连续滚动帧时间可运行忽略型基准 `bench_plain_editing_frames`（CPU 侧代理，方法与限制见 [scripts/bench/README.md](../scripts/bench/README.md)）；未设 CI 墙钟门槛，也未做 GPU 合成/真实输入延迟测量。旧的 debug/release 基线仅作历史对照。
+- **重启/会话持久化**：未单独在干净 VM 重启后做持久化验证，按已接受风险处理：安装包是标准 Inno Setup 文件复制 + HKCU 文件关联，无服务/驱动/开机启动项，重启持久性由文件系统保证。正常退出只保存窗口尺寸与已保存文件路径（`open_session`），不保存未命名标签、标签顺序、光标/滚动位置；崩溃或强杀跳过正常退出，仅周期性恢复快照覆盖未保存缓冲区。可选真机冒烟：在已安装的 Windows PC 上安装 → 重启 → 从开始菜单/双击 `.md` 启动 → 卸载。
 - **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。
 
 ---
@@ -546,9 +553,9 @@ SodaMD/
 
 1. **GFM HTML 一致性**：672/672 已锁定，断言下限 672；`to_html_commonmark` 覆盖非扩展章节，
    `(extension)` 章节使用 GFM 管线。修改导出路径时保持两项断言不下降。
-2. **数学子集**：完整 LaTeX 宏包/环境仍不在内嵌 TeX 子集范围内；表格单元格的展示公式仅支持单行，
-   跨行、图片/复杂多行 TeX 或解析失败保留源码可见。可在 `editor/math.rs` 的布局与预算测试约束下继续扩展
-   常用命令/环境，但不要破坏「解析不了就保留源码」的约定。
+2. **数学子集**：完整 LaTeX 宏包/环境仍不在内嵌 TeX 子集范围内；表格单元格已支持整行围栏的连续多行 `$$...$$`
+   展示公式（来自 `<br>` 换行），空白行/Markdown 块级行介入与行内跨行仍保留源码可见。可在 `editor/math.rs`
+   的布局与预算测试约束下继续扩展常用命令/环境，但不要破坏「解析不了就保留源码」的约定。
 3. **编辑体验**：真实微软拼音 IME 已做实机回归；表格单元格内部的悬挂缩进仍受独立 widget 限制；
    极端宽度下单个超宽字形只能依赖控件裁剪。输入/滚动性能可按 `scripts/bench/README.md` 的基准方法复测。
 
