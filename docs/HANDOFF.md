@@ -10,12 +10,13 @@
 
 ## 近期变更（2026-12-20 → 2026-12-27）
 
-- **2026-12-27：记录任务收尾与 0.5.0 发布准备。**
+- **2026-12-27：记录任务收尾与 0.5.0 发布。**
   - **Windows 安装验证**：在全新 Windows 11 Enterprise build 26100 Windows Sandbox 中验证 0.4.1 干净安装→卸载（程序目录、桌面/开始菜单快捷方式、`SodaMD.Markdown` 关联、`.md/.markdown` 默认处理与卸载注册表项全部清理），并预置旧 ColaMD 可执行文件/快捷方式/注册表项验证升级清理；另验证 0.4.0→0.4.1 覆盖安装（DisplayVersion 更新、快捷方式不重复、文件关联保持）后卸载清理。测试脚本与日志在仓库外临时目录。
   - **窗口**：用 computer-use 在真实窗口把 SodaMD 标题栏空白区拖到屏幕左缘，窗口吸附到左半屏（窗口矩形 `0,0,960,1032`）；DWM 系统阴影仍由系统绘制，不做截图硬门禁。
   - **功能与修复**：PDF 导出 `PdfStyle` 跟随编辑器字号/行高/内容宽度（默认设置保持原布局）；大纲识别引用块/列表容器内 Setext 标题；表格单元格按 widget 缓存解析后的 Markdown spans；支持 `Shift+Insert` 纯图片粘贴，撤销插入把 `.assets` 副本移入隔离区、重做恢复；极窄页面限制边距并在悬挂缩进放不下时回退到不悬挂布局；表格解析支持无管道表体行与列表项更深缩进，并在标题/分隔线/主题分隔线处结束。
   - **一致性与重构**：新增 `to_html_commonmark`；GFM 语料按章节启用扩展（仅 `(extension)` 章节用 GFM），HTML 导出一致性提升到 672/672 并锁定 672；`GridState` 重命名为 `EditorState`；删除页面 WYSIWYG 遗留的表格几何夹具和 `blocks.rs` 过期注释/`allow(dead_code)`。
   - **性能测试方法**：新增忽略型基准 `bench_plain_editing_frames`（1MB/5MB 纯文本在块视图下的 open / 连续输入 / 滚动 CPU 侧帧耗时，输出中位与 p95）并在 `scripts/bench/README.md` 记录公平比较方法；GPU 合成与真实输入延迟仍不设 CI 墙钟门槛。
+  - **发布**：PR #268 通过全部 CI 检查后合并入 `main`；`v0.5.0` 标签触发 `release.yml` 成功，GitHub Release 包含 `SodaMD-0.5.0-setup.exe`、`SodaMD-0.5.0-portable.zip` 与 `SHA256SUMS.txt`。
   - **验证**：四道门禁 `fmt=0 clippy=0 test=0 build=0`；workspace 698 passed / 7 ignored（app 494/5、config 12、document 55/1、fs 60、markdown 56/1、conformance 3、theme 18）。代码签名与 SmartScreen 仍需外部证书条件。
 
 - **2026-12-27：真实窗口自动化交互回归（Windows PowerShell + Win32）。**
@@ -404,8 +405,7 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（2026-12-27）**：workspace 版本已提升为 `0.5.0`，`CHANGELOG.md` 已整理为 `[0.5.0]`；
-发布时仍需把对应提交合入 `main` 并推送 `v0.5.0` 标签（`release.yml` 会校验 tag/workspace 版本与 `origin/main` 历史）。
+**发布注意（2026-12-27）**：`v0.5.0` 已发布（PR #268 合并入 `main` 后由标签触发 Release）。下次发布前仍需提升 workspace 版本、把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，并把提交经 PR 合入 `main` 后推送对应标签。
 
 ---
 
