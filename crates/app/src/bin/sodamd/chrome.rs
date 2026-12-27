@@ -106,6 +106,21 @@ pub fn print_pdf(_path: &std::path::Path) -> Result<(), std::io::Error> {
     ))
 }
 
+/// Opens a file with the system default application.
+#[cfg(not(windows))]
+pub fn open_path(path: &std::path::Path) -> Result<(), String> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(target_os = "linux")]
 pub fn pid_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
@@ -117,7 +132,7 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-pub use win::{apply, pid_alive, print_pdf, update_metrics};
+pub use win::{apply, open_path, pid_alive, print_pdf, update_metrics};
 
 #[cfg(windows)]
 mod win {
@@ -507,6 +522,15 @@ mod win {
                 std::ptr::null(),
                 0,
             )
+        }
+    }
+
+    /// Opens a file with its system default application.
+    pub fn open_path(path: &Path) -> Result<(), String> {
+        if shell_execute("open", path) > 32 {
+            Ok(())
+        } else {
+            Err("the system could not open the file".to_owned())
         }
     }
 

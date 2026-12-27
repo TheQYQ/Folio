@@ -21,6 +21,7 @@ use crate::commands::table_model::{
     CellLocation, TableBlock, TableCell, TableRow, escape_cell_input, tables,
 };
 use crate::style;
+use crate::tex::service::TexService;
 
 use super::history::DocumentHistory;
 use super::view::{Found, char_index, edit_cursor_rects, paint_matches};
@@ -436,6 +437,7 @@ pub fn show_table(
     found: Option<&Found>,
     focus_mode: bool,
     links: &[markdown::Link],
+    tex: &mut TexService,
 ) -> TableOutput {
     let mut output = TableOutput::default();
     let columns = block.column_count().max(1);
@@ -547,6 +549,7 @@ pub fn show_table(
                     found,
                     focus_mode,
                     links,
+                    tex,
                     &mut output,
                 );
                 output.handled |= handled;
@@ -604,6 +607,7 @@ fn show_cell(
     found: Option<&Found>,
     focus_mode: bool,
     links: &[markdown::Link],
+    tex: &mut TexService,
     output: &mut TableOutput,
 ) -> (Rect, bool, Option<Rect>) {
     let widget_id = cell_id(id, state.epoch, location);
@@ -667,7 +671,7 @@ fn show_cell(
         } else {
             0..0
         };
-        let presentation = cell_text(ui, &raw, &spans, tokens, font_size, selection, focused);
+        let presentation = cell_text(ui, &raw, &spans, tokens, font_size, selection, focused, tex);
         let original = raw.clone();
         let mut layouter = |ui: &Ui, text: &str, width: f32| {
             let fallback;
@@ -913,6 +917,7 @@ impl Default for CellText {
 ///
 /// `selection` is in the decoded character indices egui's cursor uses;
 /// formula spans and the returned reveal range are in source bytes.
+#[allow(clippy::too_many_arguments)]
 fn cell_text(
     ui: &Ui,
     text: &str,
@@ -921,6 +926,7 @@ fn cell_text(
     font_size: f32,
     selection: Range<usize>,
     focused: bool,
+    tex_service: &mut TexService,
 ) -> CellText {
     let selection = byte_at(text, selection.start)..byte_at(text, selection.end);
     let reveal = cell_reveal(text, spans, selection, focused);
@@ -945,13 +951,20 @@ fn cell_text(
             {
                 continue;
             }
-            let tex = &text[span.range.clone()];
+            let source_tex = &text[span.range.clone()];
             // Pulldown treats `$ $` as inline math; an all-whitespace body
             // has nothing to draw, so leave the dollars visible.
-            if tex.trim().is_empty() {
+            if source_tex.trim().is_empty() {
                 continue;
             }
-            let Some(layout) = math::layout(ui, tex, font_size, color) else {
+            let Some(layout) = math::layout_preferring_tex(
+                ui,
+                tex_service,
+                source_tex,
+                span.style.math_display,
+                font_size,
+                color,
+            ) else {
                 continue;
             };
             if source.start < cell.reveal.end && cell.reveal.start < source.end {
@@ -1544,6 +1557,7 @@ mod tests {
     };
     use crate::commands::table_model::tables;
     use crate::editor::view::char_index;
+    use crate::tex::service::TexService;
     use eframe::egui::{self, FontFamily};
     use sodamd_theme::Tokens;
     use std::ops::Range;
@@ -1575,7 +1589,17 @@ mod tests {
     ) -> (Arc<egui::Galley>, CellText) {
         let tokens = Tokens::light();
         let spans = super::super::markdown::spans(raw);
-        let cell = cell_text(ui, raw, &spans, &tokens, CELL_FONT_SIZE, selection, focused);
+        let mut tex = TexService::default();
+        let cell = cell_text(
+            ui,
+            raw,
+            &spans,
+            &tokens,
+            CELL_FONT_SIZE,
+            selection,
+            focused,
+            &mut tex,
+        );
         let job = cell_job(
             ui,
             raw,
@@ -2047,6 +2071,40 @@ mod tests {
                 assert!(cell.spans.iter().all(|span| !span.style.math));
                 assert_eq!(visible_glyphs(&galley), raw.chars().count());
             }
+        });
+    }
+
+    #[test]
+    fn tex_live_asset_replaces_table_cell_formula_layout() {
+        with_cell_ui(|ui| {
+            let tokens = Tokens::light();
+            let metrics = crate::tex::formula::FormulaMetrics {
+                width_em: 2.0,
+                height_em: 1.5,
+                depth_em: 0.5,
+            };
+            let mut service = TexService::test_ready("");
+            service.install_ready_for_test(ui.ctx(), "x^2", false, egui::Color32::WHITE, metrics);
+            let raw = "$x^2$";
+            let spans = super::super::markdown::spans(raw);
+            let cell = cell_text(
+                ui,
+                raw,
+                &spans,
+                &tokens,
+                CELL_FONT_SIZE,
+                0..0,
+                false,
+                &mut service,
+            );
+            assert_eq!(cell.formulas.len(), 1);
+            let layout = &cell.formulas[0].layout;
+            assert_eq!(layout.size, egui::Vec2::new(32.0, 24.0));
+            assert!((layout.baseline - 16.0).abs() < 0.01);
+            assert!(matches!(
+                layout.items.first(),
+                Some(crate::editor::math::MathItem::Image { .. })
+            ));
         });
     }
 

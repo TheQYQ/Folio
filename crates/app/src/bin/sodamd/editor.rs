@@ -12,7 +12,7 @@ mod history;
 pub mod images;
 mod layout;
 mod markdown;
-mod math;
+pub(crate) mod math;
 mod syntax;
 mod table_grid;
 mod view;

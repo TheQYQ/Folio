@@ -24,6 +24,9 @@ pub const CONFIG_DIR_ENV: &str = "SODAMD_CONFIG_DIR";
 /// Name of the preferences file inside the config directory.
 const CONFIG_FILE_NAME: &str = "preferences.json";
 
+/// Default LaTeX preamble for Markdown formulas rendered through TeX Live.
+pub const DEFAULT_LATEX_PREAMBLE: &str = r"\usepackage{amsmath,amssymb,mathtools,bm,xcolor}";
+
 /// User-configurable editor settings.
 ///
 /// Fields missing from the stored JSON fall back to [`Preferences::default`]
@@ -57,6 +60,30 @@ pub struct Preferences {
     /// Files that were open when the app last exited, reopened on startup.
     #[serde(default)]
     pub session: Vec<String>,
+    /// Prefer a detected TeX Live installation for formula rendering.
+    #[serde(default = "default_true")]
+    pub latex_enabled: bool,
+    /// Optional TeX Live `bin` directory containing the TeX executables.
+    #[serde(default)]
+    pub texlive_bin_dir: String,
+    /// Preamble inserted before TeX Live formula bodies.
+    #[serde(default = "default_latex_preamble")]
+    pub latex_preamble: String,
+    /// Engine preference for `.tex` documents: auto/pdflatex/xelatex/lualatex.
+    #[serde(default = "default_latex_engine")]
+    pub latex_document_engine: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_latex_preamble() -> String {
+    DEFAULT_LATEX_PREAMBLE.to_owned()
+}
+
+fn default_latex_engine() -> String {
+    "auto".to_owned()
 }
 
 impl Default for Preferences {
@@ -75,6 +102,10 @@ impl Default for Preferences {
             recent_files: Vec::new(),
             window_size: None,
             session: Vec::new(),
+            latex_enabled: true,
+            texlive_bin_dir: String::new(),
+            latex_preamble: DEFAULT_LATEX_PREAMBLE.to_owned(),
+            latex_document_engine: "auto".to_owned(),
         }
     }
 }
@@ -238,9 +269,13 @@ mod tests {
             autosave: true,
             lang: "zh-CN".to_owned(),
             sidebar_visible: false,
-            recent_files: vec!["D:\\notes\\a.md".to_owned()],
+            recent_files: vec![r"D:\notes\a.md".to_owned()],
             window_size: Some((800.0, 600.0)),
-            session: vec!["D:\\notes\\b.md".to_owned()],
+            session: vec![r"D:\notes\b.md".to_owned()],
+            latex_enabled: false,
+            texlive_bin_dir: r"C:\texlive\2025\bin\windows".to_owned(),
+            latex_preamble: r"\usepackage{tikz}".to_owned(),
+            latex_document_engine: "xelatex".to_owned(),
         }
     }
 
@@ -255,6 +290,10 @@ mod tests {
         assert!(!prefs.autosave);
         assert_eq!(prefs.lang, "en");
         assert!(prefs.sidebar_visible);
+        assert!(prefs.latex_enabled);
+        assert!(prefs.texlive_bin_dir.is_empty());
+        assert_eq!(prefs.latex_preamble, DEFAULT_LATEX_PREAMBLE);
+        assert_eq!(prefs.latex_document_engine, "auto");
     }
 
     #[test]
@@ -337,6 +376,8 @@ mod tests {
         assert_eq!(prefs.line_height, 1.4);
         assert_eq!(prefs.lang, "fr");
         assert!(!prefs.sidebar_visible);
+        assert!(prefs.latex_enabled);
+        assert_eq!(prefs.latex_document_engine, "auto");
     }
 
     #[test]

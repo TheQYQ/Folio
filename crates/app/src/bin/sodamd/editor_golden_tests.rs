@@ -107,7 +107,15 @@ impl Harness {
             }
             shell.shortcuts(ctx);
             egui::CentralPanel::default().show(ctx, |ui| {
-                editor::show(ui, &mut shell.tabs[0], &tokens, 16.0, &page, images);
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &page,
+                    images,
+                    &mut crate::tex::service::TexService::default(),
+                );
             });
         })
     }

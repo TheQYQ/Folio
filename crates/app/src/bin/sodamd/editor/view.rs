@@ -24,6 +24,7 @@ use super::{decorations, layout, markdown, math, syntax};
 use crate::commands::table_model;
 use crate::style;
 use crate::tabs::Tab;
+use crate::tex::service::TexService;
 
 /// The widget id of a tab's text, stable while the tab lives.
 pub fn edit_id(tab_id: u64) -> egui::Id {
@@ -77,6 +78,7 @@ pub fn show(
     font_size: f32,
     page: &Page,
     images: &mut Images,
+    tex: &mut TexService,
 ) {
     let layout = &tokens.layout;
     let available = ui.available_size();
@@ -93,7 +95,7 @@ pub fn show(
             .layout(Layout::top_down(Align::Min)),
         |ui| {
             Frame::none().inner_margin(padding).show(ui, |ui| {
-                text_view(ui, tab, tokens, font_size, page, images);
+                text_view(ui, tab, tokens, font_size, page, images, tex);
             });
         },
     );
@@ -348,6 +350,7 @@ fn text_view(
     font_size: f32,
     page: &Page,
     images: &mut Images,
+    tex: &mut TexService,
 ) {
     let id = edit_id(tab.id);
     let target = page.jump.as_ref().map(|jump| match jump {
@@ -434,7 +437,9 @@ fn text_view(
         }
         grid.segmented = true;
         table_grid::store_state(ui.ctx(), id, grid.clone());
-        segmented_view(ui, tab, tokens, font_size, page, images, width, scan, grid);
+        segmented_view(
+            ui, tab, tokens, font_size, page, images, tex, width, scan, grid,
+        );
         return;
     }
     if grid.segmented {
@@ -1317,6 +1322,7 @@ fn segmented_view(
     font_size: f32,
     page: &Page,
     images: &mut Images,
+    tex: &mut TexService,
     width: f32,
     scan: Arc<DocumentScan>,
     mut grid: EditorState,
@@ -1461,6 +1467,7 @@ fn segmented_view(
                     &document_spans.spans,
                     &document_spans.links,
                     images,
+                    tex,
                     tokens,
                     font_size,
                     width,
@@ -1495,6 +1502,7 @@ fn segmented_view(
                     page.found.as_ref(),
                     page.focus,
                     &document_spans.links,
+                    tex,
                 );
                 if let Some(action) = output.action {
                     table_action = Some((table.range.start, action));
@@ -1658,6 +1666,7 @@ fn segment_editor(
     all_spans: &[markdown::Span],
     all_links: &[markdown::Link],
     images: &mut Images,
+    tex: &mut TexService,
     tokens: &Tokens,
     font_size: f32,
     width: f32,
@@ -1742,9 +1751,12 @@ fn segment_editor(
         .or_insert_with(|| Arc::new(build_image_cache(original, &local_spans)))
         .clone();
     let tokens_hash = render_token_hash(tokens);
+    let tex_epoch = tex.epoch();
     let formula_cache_entry = match render_caches.formulas.get(&segment_key) {
         Some(cached)
-            if cached.font_size == font_size.to_bits() && cached.tokens_hash == tokens_hash =>
+            if cached.font_size == font_size.to_bits()
+                && cached.tokens_hash == tokens_hash
+                && cached.tex_epoch == tex_epoch =>
         {
             cached.clone()
         }
@@ -1755,6 +1767,7 @@ fn segment_editor(
                 &local_spans,
                 tokens,
                 font_size,
+                tex,
             ));
             render_caches.formulas.insert(segment_key, built.clone());
             built
@@ -3120,6 +3133,7 @@ struct PreparedFormula {
 struct FormulaCache {
     font_size: u32,
     tokens_hash: u64,
+    tex_epoch: u64,
     formulas: Vec<PreparedFormula>,
 }
 
@@ -3142,6 +3156,7 @@ fn build_formula_cache(
     spans: &[markdown::Span],
     tokens: &Tokens,
     font_size: f32,
+    tex: &mut TexService,
 ) -> FormulaCache {
     let margin = tokens.control.space_md;
     let color = style::color(tokens.colors.text);
@@ -3150,13 +3165,13 @@ fn build_formula_cache(
         .iter()
         .filter(|span| span.style.math && !span.style.marker)
     {
-        let Some(tex) = text.get(span.range.clone()) else {
+        let Some(tex_source) = text.get(span.range.clone()) else {
             continue;
         };
         let first = line_at(text, char_index(text, span.range.start));
         // The end is the first byte of the closing `$$`, which may be on a
         // later line than the last TeX byte.
-        let multiline = tex.contains('\n');
+        let multiline = tex_source.contains('\n');
         // Multi-line math ends before the line break ahead of its closing `$$`.
         let closing = if text[span.range.end..].starts_with("\r\n") {
             span.range.end + 2
@@ -3200,7 +3215,9 @@ fn build_formula_cache(
             Some(level) => layout::heading_size(tokens, font_size, level),
             None => font_size,
         };
-        let Some(layout) = math::layout(ui, tex, size, color) else {
+        let Some(layout) =
+            math::layout_preferring_tex(ui, tex, tex_source, span.style.math_display, size, color)
+        else {
             continue;
         };
         let mut rows = Vec::new();
@@ -3237,14 +3254,14 @@ fn build_formula_cache(
             let natural = ui.fonts(|fonts| {
                 fonts
                     .layout_no_wrap(
-                        tex.to_owned(),
+                        tex_source.to_owned(),
                         FontId::new(1.0, FontFamily::Proportional),
                         Color32::WHITE,
                     )
                     .size()
                     .x
             });
-            let chars = tex.chars().count() as f32;
+            let chars = tex_source.chars().count() as f32;
             rows.push(layout::Reserve {
                 source: span.range.clone(),
                 size: Vec2::new(layout.size.x + chars - natural, layout.size.y),
@@ -3264,6 +3281,7 @@ fn build_formula_cache(
     FormulaCache {
         font_size: font_size.to_bits(),
         tokens_hash: render_token_hash(tokens),
+        tex_epoch: tex.epoch(),
         formulas,
     }
 }
@@ -3291,7 +3309,8 @@ fn formulas(
     font_size: f32,
     reveal: &Range<usize>,
 ) -> Formulas {
-    let cache = build_formula_cache(ui, text, spans, tokens, font_size);
+    let mut tex = TexService::default();
+    let cache = build_formula_cache(ui, text, spans, tokens, font_size, &mut tex);
     formulas_cached(&cache, reveal)
 }
 
@@ -3379,6 +3398,91 @@ mod tests {
             });
         });
         result.expect("formulas should run")
+    }
+
+    fn formulas_with_service(
+        text: &str,
+        reveal: &std::ops::Range<usize>,
+        service: &mut crate::tex::service::TexService,
+    ) -> super::Formulas {
+        let spans = super::markdown::spans(text);
+        let tokens = Tokens::light();
+        let mut result = None;
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let cache = super::build_formula_cache(ui, text, &spans, &tokens, 16.0, service);
+                result = Some(super::formulas_cached(&cache, reveal));
+            });
+        });
+        result.expect("formulas should run")
+    }
+
+    #[test]
+    fn tex_live_asset_replaces_formula_layout_and_respects_display_flag() {
+        let metrics = crate::tex::formula::FormulaMetrics {
+            width_em: 2.0,
+            height_em: 1.5,
+            depth_em: 0.5,
+        };
+        let mut service = crate::tex::service::TexService::test_ready("");
+        let ctx = egui::Context::default();
+        service.install_ready_for_test(&ctx, "x^2", false, egui::Color32::WHITE, metrics);
+        let text = "before $x^2$ after";
+        let formulas = formulas_with_service(text, &(text.len()..text.len()), &mut service);
+        assert_eq!(formulas.drawn.len(), 1);
+        let layout = &formulas.drawn[0].layout;
+        assert_eq!(layout.size, Vec2::new(32.0, 24.0));
+        assert!((layout.baseline - 16.0).abs() < 0.01);
+        assert!(matches!(
+            layout.items.first(),
+            Some(crate::editor::math::MathItem::Image { .. })
+        ));
+
+        // The inline asset must not satisfy a display-style request for the same TeX.
+        let display = "before
+$$x^2$$
+after";
+        let formulas =
+            formulas_with_service(display, &(display.len()..display.len()), &mut service);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(!matches!(
+            formulas.drawn[0].layout.items.first(),
+            Some(crate::editor::math::MathItem::Image { .. })
+        ));
+    }
+
+    #[test]
+    fn tex_epoch_participates_in_formula_cache_identity() {
+        let tokens = Tokens::light();
+        let text = "$x^2$";
+        let spans = super::markdown::spans(text);
+        let mut service = crate::tex::service::TexService::test_ready("");
+        let mut epoch_before = 0;
+        let mut cache_epoch = 0;
+        let mut cache_tokens = 0;
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let cache =
+                    super::build_formula_cache(ui, text, &spans, &tokens, 16.0, &mut service);
+                epoch_before = service.epoch();
+                cache_epoch = cache.tex_epoch;
+                cache_tokens = cache.tokens_hash;
+            });
+        });
+        assert_eq!(cache_epoch, epoch_before);
+        let changed = crate::tex::service::TexConfig {
+            preamble: "changed".to_owned(),
+            ..service.config().clone()
+        };
+        service.apply_config(changed);
+        assert_ne!(service.epoch(), cache_epoch);
+        assert_eq!(cache_tokens, super::render_token_hash(&tokens));
     }
 
     #[test]
@@ -4076,7 +4180,15 @@ mod tests {
         let frame = |tab: &mut crate::tabs::Tab, images: &mut Images, events: Vec<egui::Event>| {
             let _ = ctx.run(input(events), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    super::show(ui, tab, &tokens, 16.0, &page, images);
+                    super::show(
+                        ui,
+                        tab,
+                        &tokens,
+                        16.0,
+                        &page,
+                        images,
+                        &mut crate::tex::service::TexService::default(),
+                    );
                 });
             });
         };
@@ -4135,7 +4247,15 @@ mod tests {
                         .id_salt(scroll_id)
                         .auto_shrink([false; 2])
                         .show(ui, |ui| {
-                            super::show(ui, tab, &tokens, 16.0, &page, images);
+                            super::show(
+                                ui,
+                                tab,
+                                &tokens,
+                                16.0,
+                                &page,
+                                images,
+                                &mut crate::tex::service::TexService::default(),
+                            );
                         });
                 });
             });
@@ -4220,7 +4340,15 @@ mod tests {
         for _ in 0..3 {
             let output = ctx.run(input(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    super::show(ui, &mut tab, &tokens, 16.0, &page, &mut images);
+                    super::show(
+                        ui,
+                        &mut tab,
+                        &tokens,
+                        16.0,
+                        &page,
+                        &mut images,
+                        &mut crate::tex::service::TexService::default(),
+                    );
                 });
             });
             painted.clear();
@@ -4343,7 +4471,15 @@ mod tests {
                     .id_salt(("editor scroll", tab.id))
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
-                        super::show(ui, tab, tokens, 16.0, page, images);
+                        super::show(
+                            ui,
+                            tab,
+                            tokens,
+                            16.0,
+                            page,
+                            images,
+                            &mut crate::tex::service::TexService::default(),
+                        );
                     });
             });
         })
@@ -5339,6 +5475,7 @@ mod tests {
                     tokens.typography.body,
                     &page,
                     &mut images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
             super::focus(ctx, &tab);
@@ -5353,6 +5490,7 @@ mod tests {
                     tokens.typography.body,
                     &page,
                     &mut images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
         });
@@ -5366,6 +5504,7 @@ mod tests {
                     tokens.typography.body,
                     &page,
                     &mut images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
         });

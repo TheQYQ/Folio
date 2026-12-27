@@ -5,14 +5,17 @@
 //! images. Positions are calculated from the top of an A4 page and converted
 //! to PDF's bottom-left origin when emitting operations.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use printpdf::{
     Actions, Color, ColorArray, FontId, LinkAnnotation, Mm, Op, PaintMode, ParsedFont, PdfDocument,
-    PdfFontHandle, PdfPage, PdfSaveOptions, Point, Pt, RawImage, Rect, Rgb, TextItem,
+    PdfFontHandle, PdfPage, PdfSaveOptions, Point, Pt, RawImage, Rect, Rgb, TextItem, XObjectId,
     XObjectTransform,
 };
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
+
+use crate::tex::service::{ExportedFormula, TexExportConfig};
 
 const PAGE_WIDTH: f32 = 595.276;
 const PAGE_HEIGHT: f32 = 841.89;
@@ -154,6 +157,8 @@ pub struct PdfReport {
     pub has_footnotes: bool,
     /// Warnings reported by the PDF writer itself.
     pub save_warnings: Vec<String>,
+    /// Math formulas that could not be rendered with TeX Live and stayed source.
+    pub math_fallbacks: usize,
 }
 
 impl PdfReport {
@@ -163,6 +168,7 @@ impl PdfReport {
             || self.has_raw_html
             || self.has_footnotes
             || !self.save_warnings.is_empty()
+            || self.math_fallbacks > 0
     }
 }
 
@@ -189,6 +195,7 @@ pub fn write_pdf(
 }
 
 /// Renders Markdown to an A4 PDF with the caller's style and returns warnings.
+#[cfg(test)]
 pub fn write_pdf_with_style(
     markdown: &str,
     title: &str,
@@ -196,15 +203,58 @@ pub fn write_pdf_with_style(
     source: Option<&Path>,
     style: &PdfStyle,
 ) -> Result<PdfReport, String> {
-    let report = scan_report(markdown);
+    write_pdf_with_style_and_math(markdown, title, destination, source, style, None)
+}
+
+type MathRenderFn<'a> = dyn FnMut(&str, bool) -> Result<ExportedFormula, String> + 'a;
+
+/// Renders Markdown to PDF, optionally typesetting math through TeX Live.
+pub fn write_pdf_with_style_and_math(
+    markdown: &str,
+    title: &str,
+    destination: &Path,
+    source: Option<&Path>,
+    style: &PdfStyle,
+    tex: Option<&TexExportConfig>,
+) -> Result<PdfReport, String> {
+    match tex {
+        Some(config) => {
+            let rgb = color_rgb(&style.text);
+            let mut render = |formula: &str, display: bool| config.formula(formula, display, rgb);
+            write_pdf_with_math_renderer(
+                markdown,
+                title,
+                destination,
+                source,
+                style,
+                Some(&mut render),
+            )
+        }
+        None => write_pdf_with_math_renderer(markdown, title, destination, source, style, None),
+    }
+}
+
+fn write_pdf_with_math_renderer(
+    markdown: &str,
+    title: &str,
+    destination: &Path,
+    source: Option<&Path>,
+    style: &PdfStyle,
+    render: Option<&mut MathRenderFn<'_>>,
+) -> Result<PdfReport, String> {
+    let mut report = scan_report(markdown);
     let mut document = PdfDocument::new(title);
     let fonts = Fonts::new(&mut document)?;
-    let options = Options::ENABLE_TABLES
+    let mut options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM;
+    if render.is_some() {
+        options |= Options::ENABLE_MATH;
+    }
     let mut parser = Events::new(Parser::new_ext(markdown, options));
-    let blocks = parse_blocks(&mut parser, None);
+    let mut blocks = parse_blocks(&mut parser, None);
+    resolve_math_blocks(&mut blocks, render, &mut document, &mut report);
     let base_dir = source
         .and_then(|path| path.parent())
         .filter(|path| !path.as_os_str().is_empty())
@@ -350,6 +400,19 @@ enum Inline {
     Text(Span),
     Break,
     Image { alt: String, source: String },
+    Math { tex: String, display: bool },
+    RenderedMath(PdfMath),
+}
+
+#[derive(Clone, Debug)]
+struct PdfMath {
+    id: XObjectId,
+    width_em: f32,
+    height_em: f32,
+    depth_em: f32,
+    display: bool,
+    pixel_width: f32,
+    pixel_height: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -607,6 +670,14 @@ fn parse_inlines_inner(
             }
             Event::Text(text) => push_text(output, &text, *role, link.clone()),
             Event::Code(code) => push_text(output, &code, Role::Mono, link.clone()),
+            Event::InlineMath(tex) => output.push(Inline::Math {
+                tex: tex.to_string(),
+                display: false,
+            }),
+            Event::DisplayMath(tex) => output.push(Inline::Math {
+                tex: tex.to_string(),
+                display: true,
+            }),
             Event::SoftBreak => output.push(Inline::Text(Span {
                 text: if stop == InlineStop::Item {
                     "\n".to_string()
@@ -628,6 +699,122 @@ fn parse_inlines_inner(
         }
     }
     false
+}
+
+fn resolve_math_blocks(
+    blocks: &mut [Block],
+    mut render: Option<&mut MathRenderFn<'_>>,
+    document: &mut PdfDocument,
+    report: &mut PdfReport,
+) {
+    if render.is_none() {
+        return;
+    }
+    let mut cache = HashMap::new();
+    for block in blocks {
+        resolve_math_block(block, &mut render, document, report, &mut cache);
+    }
+}
+
+fn resolve_math_block(
+    block: &mut Block,
+    render: &mut Option<&mut MathRenderFn<'_>>,
+    document: &mut PdfDocument,
+    report: &mut PdfReport,
+    cache: &mut HashMap<String, Option<PdfMath>>,
+) {
+    match block {
+        Block::Heading { content, .. } | Block::Paragraph(content) => {
+            resolve_math_inlines(content, render, document, report, cache);
+        }
+        Block::Quote(children) => {
+            for child in children {
+                resolve_math_block(child, render, document, report, cache);
+            }
+        }
+        Block::List { items, .. } => {
+            for item in items {
+                for child in item {
+                    resolve_math_block(child, render, document, report, cache);
+                }
+            }
+        }
+        Block::Table { rows, .. } => {
+            for row in rows {
+                for cell in row {
+                    resolve_math_inlines(cell, render, document, report, cache);
+                }
+            }
+        }
+        Block::Code(_) | Block::Rule => {}
+    }
+}
+
+fn resolve_math_inlines(
+    inlines: &mut [Inline],
+    render: &mut Option<&mut MathRenderFn<'_>>,
+    document: &mut PdfDocument,
+    report: &mut PdfReport,
+    cache: &mut HashMap<String, Option<PdfMath>>,
+) {
+    let Some(render) = render.as_deref_mut() else {
+        return;
+    };
+    for inline in inlines.iter_mut() {
+        let (source, display) = match inline {
+            Inline::Math { tex, display } => (tex.clone(), *display),
+            _ => continue,
+        };
+        let key = format!("{display}\u{1f}{source}");
+        let resolved = if let Some(cached) = cache.get(&key) {
+            cached.clone()
+        } else {
+            let rendered = render(&source, display).ok().and_then(|exported| {
+                let raw = RawImage::decode_from_bytes(&exported.png, &mut Vec::new()).ok()?;
+                let pixel_width = raw.width as f32;
+                let pixel_height = raw.height as f32;
+                let id = document.add_image(&raw);
+                Some(PdfMath {
+                    id,
+                    width_em: exported.metrics.width_em,
+                    height_em: exported.metrics.height_em,
+                    depth_em: exported.metrics.depth_em,
+                    display,
+                    pixel_width,
+                    pixel_height,
+                })
+            });
+            cache.insert(key, rendered.clone());
+            rendered
+        };
+        match resolved {
+            Some(math) => *inline = Inline::RenderedMath(math),
+            None => {
+                report.math_fallbacks += 1;
+                let literal = if display {
+                    format!("$${source}$$")
+                } else {
+                    format!("${source}$")
+                };
+                *inline = Inline::Text(Span {
+                    text: literal,
+                    role: Role::Regular,
+                    link: None,
+                });
+            }
+        }
+    }
+}
+
+fn color_rgb(color: &Color) -> [u8; 3] {
+    match color {
+        Color::Rgb(rgb) => [color_byte(rgb.r), color_byte(rgb.g), color_byte(rgb.b)],
+        _ => [0, 0, 0],
+    }
+}
+
+fn color_byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 fn inline_end_matches(stop: InlineStop, end: &TagEnd) -> bool {
@@ -665,11 +852,16 @@ struct Run {
     text: String,
     role: Role,
     link: Option<String>,
+    math: Option<PdfMath>,
 }
 
 impl Run {
     fn style_key(&self) -> (Role, Option<&str>) {
         (self.role, self.link.as_deref())
+    }
+
+    fn is_whitespace(&self) -> bool {
+        self.math.is_none() && self.text.chars().all(char::is_whitespace)
     }
 }
 
@@ -692,6 +884,31 @@ impl Layout<'_> {
 
     fn ly(&self, value: f32) -> f32 {
         value * self.style.leading_scale()
+    }
+
+    /// `(ascent from the line top to the baseline, required height for math)`.
+    fn line_metrics(&self, line: &Line, size: f32) -> (f32, f32) {
+        let mut ascent = size;
+        let mut descent = 0.0_f32;
+        let mut has_math = false;
+        for run in line {
+            if let Some(math) = &run.math {
+                has_math = true;
+                ascent = ascent.max((math.height_em - math.depth_em).max(0.0) * size);
+                descent = descent.max(math.depth_em.max(0.0) * size);
+            }
+        }
+        let required = if has_math {
+            ascent + descent + size * 0.15
+        } else {
+            0.0
+        };
+        (ascent, required)
+    }
+
+    fn line_height(&self, line: &Line, size: f32, leading: f32) -> f32 {
+        let (_, required) = self.line_metrics(line, size);
+        leading.max(required)
     }
 
     fn finish(&mut self, title: &str) {
@@ -722,6 +939,7 @@ impl Layout<'_> {
                         text: running_title.to_string(),
                         role: Role::Regular,
                         link: None,
+                        math: None,
                     }],
                     self.style.muted.clone(),
                     &self.style.link,
@@ -742,6 +960,7 @@ impl Layout<'_> {
                     text: page_number,
                     role: Role::Regular,
                     link: None,
+                    math: None,
                 }],
                 self.style.muted.clone(),
                 &self.style.link,
@@ -831,6 +1050,7 @@ impl Layout<'_> {
                             text: marker,
                             role: Role::Regular,
                             link: None,
+                            math: None,
                         }];
                         let marker_top = self.y;
                         let marker_room = self.sx(14.0);
@@ -900,6 +1120,12 @@ impl Layout<'_> {
             return;
         }
 
+        if let Some(math) = single_display_math(content) {
+            self.draw_display_math(math, left, width, size);
+            self.y += after;
+            return;
+        }
+
         let fallback;
         let content = if single_image(content).is_some() {
             fallback = vec![Inline::Text(Span {
@@ -914,10 +1140,38 @@ impl Layout<'_> {
 
         let lines = self.wrap_inlines(content, width, size);
         for line in &lines {
-            self.ensure(line_height);
+            let height = self.line_height(line, size, line_height);
+            self.ensure(height);
             self.draw_line(line, left, size, line_height, self.style.text.clone());
         }
         self.y += after;
+    }
+
+    fn draw_display_math(&mut self, math: &PdfMath, left: f32, width: f32, size: f32) {
+        let natural_width = math.width_em * size;
+        let natural_height = math.height_em * size;
+        let scale = if natural_width > width && natural_width > 0.0 {
+            width / natural_width
+        } else {
+            1.0
+        };
+        let draw_width = natural_width * scale;
+        let draw_height = natural_height * scale;
+        self.ensure(draw_height + self.ly(6.0));
+        let top = self.y;
+        let x = left + (width - draw_width).max(0.0) / 2.0;
+        self.ops().push(Op::UseXobject {
+            id: math.id.clone(),
+            transform: XObjectTransform {
+                translate_x: Some(Pt(x)),
+                translate_y: Some(Pt(PAGE_HEIGHT - top - draw_height)),
+                scale_x: Some(draw_width / math.pixel_width.max(1.0)),
+                scale_y: Some(draw_height / math.pixel_height.max(1.0)),
+                dpi: Some(72.0),
+                ..Default::default()
+            },
+        });
+        self.y += draw_height + self.ly(6.0);
     }
 
     fn load_image(&mut self, source: &str) -> Option<RawImage> {
@@ -1010,6 +1264,7 @@ impl Layout<'_> {
                 },
                 role: Role::Mono,
                 link: None,
+                math: None,
             }];
             let wrapped = self.wrap_line(&line, width - self.sx(20.0), size);
             for visual_line in wrapped {
@@ -1091,8 +1346,18 @@ impl Layout<'_> {
     }
 
     fn table_row_height(&self, lines: &[Vec<Line>]) -> f32 {
-        let line_count = lines.iter().map(Vec::len).max().unwrap_or(1).max(1);
-        self.ly(10.0) + line_count as f32 * self.ly(13.4)
+        let size = self.sx(9.3);
+        let leading = self.ly(13.4);
+        let tallest = lines
+            .iter()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .map(|line| self.line_height(line, size, leading))
+                    .sum::<f32>()
+            })
+            .fold(0.0_f32, f32::max);
+        self.ly(10.0) + if tallest > 0.0 { tallest } else { leading }
     }
 
     fn table_column_widths(
@@ -1177,7 +1442,9 @@ impl Layout<'_> {
             let cell_width = widths[column];
             let border = self.style.border.clone();
             push_stroke_rect(self.ops(), x, top, cell_width, height, border);
-            for (index, line) in lines.iter().enumerate() {
+            let leading = self.ly(13.4);
+            let mut line_top = top + self.ly(5.0);
+            for line in lines {
                 let line_width = line_width(line, self.fonts, size);
                 let alignment = alignments.get(column).unwrap_or(&Alignment::None);
                 let text_x = match alignment {
@@ -1187,8 +1454,8 @@ impl Layout<'_> {
                     Alignment::Right => x + cell_width - cell_pad - line_width,
                     _ => x + cell_pad,
                 };
-                let line_top = top + self.ly(5.0) + index as f32 * self.ly(13.4);
                 self.draw_text_at(line, text_x, line_top, size, self.style.text.clone());
+                line_top += self.line_height(line, size, leading);
             }
             x += cell_width;
         }
@@ -1224,24 +1491,53 @@ impl Layout<'_> {
     }
 
     fn draw_line(&mut self, line: &Line, left: f32, size: f32, leading: f32, color: Color) {
+        let height = self.line_height(line, size, leading);
         self.draw_text_at(line, left, self.y, size, color);
-        self.y += leading;
+        self.y += height;
     }
 
     fn draw_text_at(&mut self, line: &Line, left: f32, top: f32, size: f32, color: Color) {
+        let (baseline_offset, _) = self.line_metrics(line, size);
         let fonts = self.fonts;
-        let link = self.style.link.clone();
-        let ops = self.ops();
-        append_text(
-            ops,
-            fonts,
-            left,
-            PAGE_HEIGHT - top - size,
-            size,
-            line,
-            color,
-            &link,
-        );
+        let link_color = self.style.link.clone();
+        let baseline = PAGE_HEIGHT - top - baseline_offset;
+        let mut cursor_x = left;
+        for run in line {
+            if let Some(math) = &run.math {
+                let width = math.width_em * size;
+                let height = math.height_em * size;
+                let ascent = (math.height_em - math.depth_em).max(0.0) * size;
+                let image_top = top + baseline_offset - ascent;
+                let scale_x = width / math.pixel_width.max(1.0);
+                let scale_y = height / math.pixel_height.max(1.0);
+                self.ops().push(Op::UseXobject {
+                    id: math.id.clone(),
+                    transform: XObjectTransform {
+                        translate_x: Some(Pt(cursor_x)),
+                        translate_y: Some(Pt(PAGE_HEIGHT - image_top - height)),
+                        scale_x: Some(scale_x),
+                        scale_y: Some(scale_y),
+                        dpi: Some(72.0),
+                        ..Default::default()
+                    },
+                });
+                cursor_x += width;
+            } else {
+                let width = fonts.text_width(&run.text, run.role, size);
+                let ops = self.ops();
+                append_text(
+                    ops,
+                    fonts,
+                    cursor_x,
+                    baseline,
+                    size,
+                    std::slice::from_ref(run),
+                    color.clone(),
+                    &link_color,
+                );
+                cursor_x += width;
+            }
+        }
     }
 }
 
@@ -1281,6 +1577,37 @@ fn wrap_inlines_with_role(
                 width,
                 size,
             ),
+            Inline::RenderedMath(math) => {
+                let math_width = math.width_em * size;
+                if current_width + math_width > width && !current.is_empty() {
+                    finish_line(&mut lines, &mut current, &mut current_width, fonts, size);
+                }
+                current.push(Run {
+                    text: String::new(),
+                    role: default_role,
+                    link: None,
+                    math: Some(math.clone()),
+                });
+                current_width += math_width;
+            }
+            Inline::Math { tex, display } => {
+                let literal = if *display {
+                    format!("$${tex}$$")
+                } else {
+                    format!("${tex}$")
+                };
+                push_wrapped_text(
+                    fonts,
+                    &mut lines,
+                    &mut current,
+                    &mut current_width,
+                    &literal,
+                    default_role,
+                    None,
+                    width,
+                    size,
+                );
+            }
         }
     }
     finish_line(&mut lines, &mut current, &mut current_width, fonts, size);
@@ -1311,6 +1638,7 @@ fn push_wrapped_text(
             text: token.to_string(),
             role,
             link: link.clone(),
+            math: None,
         };
         let token_width = fonts.text_width(token, role, size);
         let leading_space = token.chars().next().is_some_and(char::is_whitespace);
@@ -1331,6 +1659,7 @@ fn push_wrapped_text(
                             text: character,
                             role,
                             link: link.clone(),
+                            math: None,
                         },
                     );
                     *current_width += character_width;
@@ -1382,6 +1711,18 @@ fn single_image(content: &[Inline]) -> Option<(&str, &str)> {
     found
 }
 
+fn single_display_math(content: &[Inline]) -> Option<&PdfMath> {
+    let mut found = None;
+    for inline in content {
+        match inline {
+            Inline::RenderedMath(math) if math.display && found.is_none() => found = Some(math),
+            Inline::Text(span) if span.text.trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    found
+}
+
 fn inline_text(content: &[Inline]) -> String {
     let mut output = String::new();
     for inline in content {
@@ -1389,15 +1730,22 @@ fn inline_text(content: &[Inline]) -> String {
             Inline::Text(span) => output.push_str(&span.text),
             Inline::Break => output.push(' '),
             Inline::Image { alt, .. } => output.push_str(alt),
+            Inline::Math { tex, .. } => output.push_str(tex),
+            Inline::RenderedMath(_) => output.push(' '),
         }
     }
     output
 }
 
+fn run_width(run: &Run, fonts: &Fonts, size: f32) -> f32 {
+    match &run.math {
+        Some(math) => math.width_em * size,
+        None => fonts.text_width(&run.text, run.role, size),
+    }
+}
+
 fn line_width(line: &Line, fonts: &Fonts, size: f32) -> f32 {
-    line.iter()
-        .map(|run| fonts.text_width(&run.text, run.role, size))
-        .sum()
+    line.iter().map(|run| run_width(run, fonts, size)).sum()
 }
 
 fn finish_line(
@@ -1407,12 +1755,9 @@ fn finish_line(
     fonts: &Fonts,
     size: f32,
 ) {
-    while current
-        .last()
-        .is_some_and(|run| run.text.chars().all(char::is_whitespace))
-    {
+    while current.last().is_some_and(Run::is_whitespace) {
         if let Some(run) = current.pop() {
-            *width -= fonts.text_width(&run.text, run.role, size);
+            *width -= run_width(&run, fonts, size);
         }
     }
     if !current.is_empty() {
@@ -1423,6 +1768,8 @@ fn finish_line(
 
 fn push_run(line: &mut Line, run: &mut Run) {
     if let Some(previous) = line.last_mut()
+        && previous.math.is_none()
+        && run.math.is_none()
         && previous.style_key() == run.style_key()
     {
         previous.text.push_str(&run.text);
@@ -1474,6 +1821,9 @@ fn append_text(
 ) {
     let mut cursor_x = x;
     for run in line {
+        if run.math.is_some() {
+            continue;
+        }
         let mut segments: Vec<(usize, String)> = Vec::new();
         for character in run.text.chars() {
             let face = fonts.select(run.role, character);
@@ -1599,7 +1949,12 @@ fn push_stroke_rect(ops: &mut Vec<Op>, left: f32, top: f32, width: f32, height: 
 
 #[cfg(test)]
 mod tests {
-    use super::{PdfDocument, PdfStyle, Role, write_pdf, write_pdf_with_style};
+    use super::{
+        PdfDocument, PdfStyle, Role, write_pdf, write_pdf_with_math_renderer, write_pdf_with_style,
+    };
+    use crate::tex::formula::FormulaMetrics;
+    use crate::tex::service::ExportedFormula;
+    use std::io::Cursor;
     use std::path::{Path, PathBuf};
 
     fn destination(name: &str) -> PathBuf {
@@ -1710,6 +2065,42 @@ mod tests {
         let spaced = bytes.windows(15).any(|window| window == b"/Subtype /Image");
         assert!(compact || spaced, "PDF has no image XObject");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    #[ignore = "requires local TeX Live"]
+    fn real_tex_math_pdf_smoke() {
+        let tools = crate::tex::tools::discover("");
+        assert!(tools.formula_ready(), "TeX Live not discovered: {tools:?}");
+        let cache =
+            std::env::temp_dir().join(format!("sodamd-pdf-real-math-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let config = crate::tex::service::TexExportConfig {
+            enabled: true,
+            tools,
+            preamble: crate::tex::DEFAULT_PREAMBLE.to_owned(),
+            cache_root: cache.clone(),
+        };
+        let path = destination("real-math");
+        let markdown = concat!(
+            "Inline $\\frac{1}{2}$ and\n\n",
+            r"$$\begin{pmatrix}a&b\\c&d\end{pmatrix}$$",
+            "\n\n| A |\n| - |\n| $x^2$ |"
+        );
+        let report = super::write_pdf_with_style_and_math(
+            markdown,
+            "real math",
+            &path,
+            None,
+            &PdfStyle::default(),
+            Some(&config),
+        )
+        .expect("real math PDF");
+        assert_eq!(report.math_fallbacks, 0, "{:?}", report);
+        let document = read_pdf(&path);
+        assert!(!document.resources.xobjects.map.is_empty());
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(cache);
     }
 
     #[test]
@@ -1899,5 +2290,126 @@ mod tests {
                 Role::Regular,
             )
         }
+    }
+
+    fn math_png() -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 40, 60, 255]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        bytes
+    }
+
+    fn math_metrics() -> FormulaMetrics {
+        FormulaMetrics {
+            width_em: 2.0,
+            height_em: 1.5,
+            depth_em: 0.5,
+        }
+    }
+
+    #[test]
+    fn inline_display_and_table_math_become_embedded_xobjects() {
+        let path = destination("math-images");
+        let png = math_png();
+        let mut calls = 0usize;
+        let mut render = |tex: &str, _display: bool| -> Result<ExportedFormula, String> {
+            calls += 1;
+            assert!(!tex.contains("bad"));
+            Ok(ExportedFormula {
+                png: png.clone(),
+                metrics: math_metrics(),
+            })
+        };
+        let markdown = concat!(
+            "Inline $x^2$ and $x^2$ again.
+
+",
+            r"$$y=\frac{1}{2}$$",
+            "
+
+| A |
+| - |
+| $z$ |
+
+Plain text with no math."
+        );
+        let report = write_pdf_with_math_renderer(
+            markdown,
+            "math",
+            &path,
+            None,
+            &PdfStyle::default(),
+            Some(&mut render),
+        )
+        .expect("math PDF written");
+        assert_eq!(report.math_fallbacks, 0);
+        assert_eq!(calls, 3, "duplicate formula source should reuse the cache");
+        let document = read_pdf(&path);
+        assert!(
+            !document.resources.xobjects.map.is_empty(),
+            "formula XObject missing"
+        );
+        let text = visible_text(&document);
+        assert!(!text.contains("$x^2$"), "{text}");
+        assert!(
+            text.contains("Inline") && text.contains("Plaintextwithnomath"),
+            "{text}"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn math_render_failure_keeps_source_text_and_reports_count() {
+        let path = destination("math-fallback");
+        let mut calls = 0usize;
+        let mut render = |_tex: &str, _display: bool| -> Result<ExportedFormula, String> {
+            calls += 1;
+            Err("simulated TeX error".to_owned())
+        };
+        let report = write_pdf_with_math_renderer(
+            "Inline $x^2$ and
+
+$$y=1$$",
+            "math fallback",
+            &path,
+            None,
+            &PdfStyle::default(),
+            Some(&mut render),
+        )
+        .expect("fallback PDF written");
+        assert_eq!(report.math_fallbacks, 2);
+        assert_eq!(calls, 2);
+        assert!(report.has_warnings());
+        let text = visible_text(&read_pdf(&path));
+        assert!(text.contains("$x^2$"), "{text}");
+        assert!(text.contains("$$y=1$$"), "{text}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn renderer_without_math_events_never_calls_tex() {
+        let path = destination("math-none");
+        let mut calls = 0usize;
+        let mut render = |_tex: &str, _display: bool| -> Result<ExportedFormula, String> {
+            calls += 1;
+            Ok(ExportedFormula {
+                png: math_png(),
+                metrics: math_metrics(),
+            })
+        };
+        let report = write_pdf_with_math_renderer(
+            "Plain text $ without a formula",
+            "math none",
+            &path,
+            None,
+            &PdfStyle::default(),
+            Some(&mut render),
+        )
+        .expect("PDF written");
+        assert_eq!(calls, 0);
+        assert_eq!(report.math_fallbacks, 0);
+        let _ = std::fs::remove_file(path);
     }
 }
