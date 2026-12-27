@@ -201,6 +201,22 @@ fn external_format_command_is_undoable_from_both_surfaces() {
 }
 
 #[test]
+fn external_edit_helper_bumps_revision_once_and_sets_selection() {
+    let ctx = egui::Context::default();
+    fonts::install(&ctx);
+    style::install(&ctx);
+    let mut tab = crate::Tab::new(401);
+    tab.text = "ab".to_owned();
+    let id = editor::edit_id(tab.id);
+    let before_revision = tab.revision;
+    editor::commit_external_edit(&ctx, &mut tab, "abc".to_owned(), 3..3);
+    assert_eq!(tab.text, "abc");
+    assert_eq!(tab.revision, before_revision + 1);
+    assert!(tab.is_dirty());
+    assert_eq!(editor::selection(&ctx, id), 3..3);
+}
+
+#[test]
 fn leaving_segmented_view_drops_stale_document_history() {
     let mut harness = Harness::new(341, "alpha\n\nbeta", PageSpec::segmented());
     let end = harness.shell.tabs[0].text.chars().count();

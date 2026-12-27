@@ -1126,39 +1126,19 @@ impl Shell {
             TextCommand::DeleteLine => Some(commands::delete_lines(&tab.text, selection)),
             TextCommand::TaskStatus => Some(commands::toggle_task(&tab.text, selection)),
         };
-        self.apply_outcome(ctx, id, outcome);
+        self.apply_outcome(ctx, outcome);
     }
 
     /// Writes a text command's outcome into the active tab and tells the
     /// editor and its undo history about the edit made outside the TextEdit.
-    fn apply_outcome(
-        &mut self,
-        ctx: &egui::Context,
-        id: egui::Id,
-        outcome: Option<commands::Outcome>,
-    ) {
+    fn apply_outcome(&mut self, ctx: &egui::Context, outcome: Option<commands::Outcome>) {
         let Some(outcome) = outcome else {
             return;
         };
-        let before_selection = editor::selection(ctx, id);
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
-        let before_text = tab.text.clone();
-        let selection = outcome.selection;
-        tab.text = outcome.text;
-        tab.edited();
-        editor::select_chars(ctx, id, selection.clone(), true);
-        editor::text_replaced(ctx, id, None);
-        // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(
-            ctx,
-            id,
-            &before_text,
-            before_selection,
-            &tab.text,
-            selection,
-        );
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
     }
 
     /// Whether an image may be inserted into the active editor right now.
@@ -1300,7 +1280,7 @@ impl Shell {
         let markdown = image_markdown(Some(document), saved);
         let selection = editor::selection(ctx, id);
         let outcome = insert_at(&tab.text, selection, &markdown);
-        self.apply_outcome(ctx, id, Some(outcome));
+        self.apply_outcome(ctx, Some(outcome));
     }
 
     /// Ctrl+V with an image-only clipboard saves a PNG beside the document and
@@ -1373,13 +1353,7 @@ impl Shell {
         if let Some(outcome) = outcome
             && let Some(tab) = self.active_tab_mut()
         {
-            let before_text = tab.text.clone();
-            let after_selection = outcome.selection;
-            tab.text = outcome.text;
-            tab.edited();
-            editor::select_chars(ctx, id, after_selection.clone(), true);
-            editor::text_replaced(ctx, id, None);
-            editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
+            editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
         }
     }
 
@@ -1474,17 +1448,11 @@ impl Shell {
             let selection = editor::selection(ctx, id);
             let source_mode = self.source;
             if let Some(tab) = self.active_tab_mut() {
-                let before_text = tab.text.clone();
                 let outcome = (!source_mode)
                     .then(|| paste_url_as_link(&tab.text, selection.clone(), &normalized))
                     .flatten()
                     .unwrap_or_else(|| insert_at(&tab.text, selection.clone(), &normalized));
-                let after_selection = outcome.selection;
-                tab.text = outcome.text;
-                tab.edited();
-                editor::select_chars(ctx, id, after_selection.clone(), true);
-                editor::text_replaced(ctx, id, None);
-                editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
+                editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
             }
             return;
         }
@@ -1512,22 +1480,10 @@ impl Shell {
         let bytes = byte_range(&tab.text, selection.clone());
         ctx.copy_text(tab.text[bytes.clone()].to_owned());
         if cut {
-            let before_text = tab.text.clone();
-            let before_selection = selection.clone();
-            tab.text.replace_range(bytes, "");
-            tab.edited();
+            let mut next = tab.text.clone();
+            next.replace_range(bytes, "");
             let after_selection = selection.start..selection.start;
-            editor::select_chars(ctx, id, after_selection.clone(), true);
-            editor::text_replaced(ctx, id, None);
-            // The cut came from outside the TextEdit; tell its undo history.
-            editor::feed_undo(
-                ctx,
-                id,
-                &before_text,
-                before_selection,
-                &tab.text,
-                after_selection,
-            );
+            editor::commit_external_edit(ctx, tab, next, after_selection);
         }
     }
 
@@ -2906,13 +2862,7 @@ impl Shell {
         if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
             return;
         }
-        let before_text = tab.text.clone();
-        let after_selection = outcome.selection;
-        tab.text = outcome.text;
-        tab.edited();
-        editor::select_chars(ctx, id, after_selection.clone(), true);
-        // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
     }
 
     fn open_palette(&mut self) {

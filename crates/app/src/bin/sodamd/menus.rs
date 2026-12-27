@@ -1434,10 +1434,9 @@ impl Shell {
     }
 
     fn execute_slash(&mut self, ctx: &egui::Context, trigger: &SlashTrigger, action: SlashAction) {
-        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+        if self.active_tab().is_none() {
             return;
-        };
-        let id = editor::edit_id(tab_id);
+        }
         self.slash.selected = 0;
         self.slash.last_query.clear();
         self.slash.dismissed = None;
@@ -1450,14 +1449,14 @@ impl Shell {
                     selection: trigger.slash_char..trigger.slash_char,
                 }
             });
-            self.apply_outcome(ctx, id, outcome);
+            self.apply_outcome(ctx, outcome);
             self.insert_image(ctx);
             return;
         }
         let outcome = self
             .active_tab()
             .and_then(|tab| apply_slash_text(&tab.text, trigger, action));
-        self.apply_outcome(ctx, id, outcome);
+        self.apply_outcome(ctx, outcome);
     }
 }
 

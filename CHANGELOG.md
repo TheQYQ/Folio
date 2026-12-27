@@ -32,6 +32,10 @@ and this project adheres to
 
 ### Changed
 
+- Added `editor::commit_external_edit` as the shared path for text commands,
+  slash commands, smart-wrap/URL-paste hooks, clipboard paste, cut, image
+  insertion and list/quote continuation: one revision bump, selection handoff,
+  mode invalidation and undo recording per edit.
 - Leaving the segmented editor surface for page/source mode now clears its
   document-level undo stack (`clear_document_history`), so a source-mode round
   trip cannot report stale undo availability after editing outside the

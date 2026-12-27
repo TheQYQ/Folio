@@ -2245,6 +2245,36 @@ pub fn text_replaced(ctx: &egui::Context, id: egui::Id, selection: Option<Range<
     }
 }
 
+/// Applies a whole-document rewrite made outside egui's `TextEdit` and keeps
+/// the caret/selection, segmented widget state, revision and undo history in
+/// sync. Callers that change only part of the buffer still pass the new whole
+/// document; the helper replaces the old one without an extra clone.
+pub fn commit_external_edit(
+    ctx: &egui::Context,
+    tab: &mut Tab,
+    next_text: String,
+    after_selection: Range<usize>,
+) {
+    let id = edit_id(tab.id);
+    let before_selection = selection(ctx, id);
+    let before_text = std::mem::replace(&mut tab.text, next_text);
+    if before_text == tab.text {
+        select_chars(ctx, id, after_selection, true);
+        return;
+    }
+    tab.edited();
+    select_chars(ctx, id, after_selection.clone(), true);
+    text_replaced(ctx, id, None);
+    feed_undo(
+        ctx,
+        id,
+        &before_text,
+        before_selection,
+        &tab.text,
+        after_selection,
+    );
+}
+
 pub fn reset_state(ctx: &egui::Context, id: egui::Id) {
     table_grid::reset(ctx, id);
 }
