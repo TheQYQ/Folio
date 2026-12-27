@@ -1,0 +1,324 @@
+{
+  "source_csv": "C:\\Users\\lyg\\AppData\\Local\\Temp\\tmp.MG7nysbiIP\\results\\startup-samples.csv",
+  "run_ids": [
+    "20261227-135703-583116"
+  ],
+  "measured_rows": 49,
+  "valid_rows": 49,
+  "failures": [],
+  "close_modes": {
+    "WM_CLOSE": 49
+  },
+  "forced_close_count": 0,
+  "windows_sampled": [
+    "SodaMD",
+    "bench-100kb.md - SodaMD",
+    "bench-1mb.md - SodaMD",
+    "bench-2.5mb.md - SodaMD",
+    "bench-5mb.md - SodaMD",
+    "bench-plain-5mb.md - SodaMD"
+  ],
+  "scenarios": [
+    {
+      "scenario": "empty",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 268.539,
+        "min": 231.543,
+        "max": 284.07
+      },
+      "ready_ws_mib": {
+        "median": 66.828,
+        "min": 66.762,
+        "max": 66.875
+      },
+      "settled_ws_mib": {
+        "median": 69.527,
+        "min": 69.41,
+        "max": 69.598
+      },
+      "peak_ws_mib": {
+        "median": 69.527,
+        "min": 69.41,
+        "max": 69.598
+      },
+      "ready_commit_mib": {
+        "median": 66.766,
+        "min": 65.355,
+        "max": 67.199
+      },
+      "settled_commit_mib": {
+        "median": 66.805,
+        "min": 65.457,
+        "max": 67.301
+      },
+      "close_ms": {
+        "median": 89.0,
+        "min": 77.0,
+        "max": 107.0
+      },
+      "titles_settled": [
+        "SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-100kb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 281.361,
+        "min": 267.111,
+        "max": 288.277
+      },
+      "ready_ws_mib": {
+        "median": 74.781,
+        "min": 74.656,
+        "max": 75.039
+      },
+      "settled_ws_mib": {
+        "median": 100.859,
+        "min": 100.645,
+        "max": 101.086
+      },
+      "peak_ws_mib": {
+        "median": 100.859,
+        "min": 100.645,
+        "max": 101.09
+      },
+      "ready_commit_mib": {
+        "median": 73.449,
+        "min": 72.832,
+        "max": 74.125
+      },
+      "settled_commit_mib": {
+        "median": 91.711,
+        "min": 91.258,
+        "max": 93.391
+      },
+      "close_ms": {
+        "median": 93.0,
+        "min": 87.0,
+        "max": 100.0
+      },
+      "titles_settled": [
+        "bench-100kb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-1mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 429.409,
+        "min": 398.985,
+        "max": 459.856
+      },
+      "ready_ws_mib": {
+        "median": 79.352,
+        "min": 78.914,
+        "max": 80.133
+      },
+      "settled_ws_mib": {
+        "median": 105.254,
+        "min": 104.902,
+        "max": 105.473
+      },
+      "peak_ws_mib": {
+        "median": 106.348,
+        "min": 106.105,
+        "max": 106.535
+      },
+      "ready_commit_mib": {
+        "median": 79.238,
+        "min": 78.496,
+        "max": 79.922
+      },
+      "settled_commit_mib": {
+        "median": 96.938,
+        "min": 95.77,
+        "max": 99.109
+      },
+      "close_ms": {
+        "median": 93.0,
+        "min": 82.0,
+        "max": 104.0
+      },
+      "titles_settled": [
+        "bench-1mb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-2.5mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 623.316,
+        "min": 612.291,
+        "max": 675.173
+      },
+      "ready_ws_mib": {
+        "median": 87.355,
+        "min": 87.254,
+        "max": 87.676
+      },
+      "settled_ws_mib": {
+        "median": 88.512,
+        "min": 88.316,
+        "max": 88.758
+      },
+      "peak_ws_mib": {
+        "median": 91.023,
+        "min": 90.809,
+        "max": 91.434
+      },
+      "ready_commit_mib": {
+        "median": 86.75,
+        "min": 86.059,
+        "max": 87.578
+      },
+      "settled_commit_mib": {
+        "median": 85.371,
+        "min": 84.68,
+        "max": 86.008
+      },
+      "close_ms": {
+        "median": 1079.0,
+        "min": 1051.0,
+        "max": 1129.0
+      },
+      "titles_settled": [
+        "bench-2.5mb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-5mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 981.238,
+        "min": 954.663,
+        "max": 995.075
+      },
+      "ready_ws_mib": {
+        "median": 98.664,
+        "min": 98.273,
+        "max": 99.059
+      },
+      "settled_ws_mib": {
+        "median": 100.582,
+        "min": 100.301,
+        "max": 100.898
+      },
+      "peak_ws_mib": {
+        "median": 105.992,
+        "min": 105.891,
+        "max": 106.66
+      },
+      "ready_commit_mib": {
+        "median": 98.656,
+        "min": 98.094,
+        "max": 99.211
+      },
+      "settled_commit_mib": {
+        "median": 98.086,
+        "min": 97.391,
+        "max": 98.293
+      },
+      "close_ms": {
+        "median": 6438.0,
+        "min": 6364.0,
+        "max": 6553.0
+      },
+      "titles_settled": [
+        "bench-5mb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-plain-5mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 993.922,
+        "min": 986.303,
+        "max": 1060.085
+      },
+      "ready_ws_mib": {
+        "median": 97.289,
+        "min": 97.105,
+        "max": 97.465
+      },
+      "settled_ws_mib": {
+        "median": 98.754,
+        "min": 98.57,
+        "max": 98.941
+      },
+      "peak_ws_mib": {
+        "median": 113.039,
+        "min": 112.859,
+        "max": 113.141
+      },
+      "ready_commit_mib": {
+        "median": 104.73,
+        "min": 103.492,
+        "max": 105.074
+      },
+      "settled_commit_mib": {
+        "median": 103.727,
+        "min": 102.195,
+        "max": 104.32
+      },
+      "close_ms": {
+        "median": 4645.0,
+        "min": 4609.0,
+        "max": 4664.0
+      },
+      "titles_settled": [
+        "bench-plain-5mb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "dir-1000",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 255.719,
+        "min": 243.31,
+        "max": 272.054
+      },
+      "ready_ws_mib": {
+        "median": 67.75,
+        "min": 67.668,
+        "max": 67.789
+      },
+      "settled_ws_mib": {
+        "median": 81.492,
+        "min": 80.98,
+        "max": 81.641
+      },
+      "peak_ws_mib": {
+        "median": 82.047,
+        "min": 82.004,
+        "max": 82.062
+      },
+      "ready_commit_mib": {
+        "median": 67.094,
+        "min": 66.223,
+        "max": 68.16
+      },
+      "settled_commit_mib": {
+        "median": 78.043,
+        "min": 77.012,
+        "max": 78.906
+      },
+      "close_ms": {
+        "median": 91.0,
+        "min": 75.0,
+        "max": 101.0
+      },
+      "titles_settled": [
+        "SodaMD"
+      ]
+    }
+  ]
+}

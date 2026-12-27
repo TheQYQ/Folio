@@ -48,6 +48,10 @@ pub(crate) fn blocks(text: &str) -> Vec<Range<usize>> {
         }
     }
 
+    if let Some(first) = merged.first_mut() {
+        first.start = 0;
+    }
+
     let mut blocks: Vec<Range<usize>> = Vec::new();
     let mut cursor = 0usize;
     for range in merged {

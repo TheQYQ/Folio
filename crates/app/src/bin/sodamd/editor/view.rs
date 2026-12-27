@@ -207,7 +207,7 @@ fn document_scan(ctx: &egui::Context, id: egui::Id, tab: &Tab) -> Arc<DocumentSc
         return cached;
     }
     let tables = table_model::tables(&tab.text);
-    let ranges = segments_without_tables(tab.text.len(), &tables);
+    let ranges = block_segments(&tab.text, &tables);
     let items = virtual_items(&tab.text, &ranges, &tables);
     let scan = Arc::new(DocumentScan {
         revision: tab.revision,
@@ -452,9 +452,8 @@ fn text_view(
     }
     let scan = document_scan(ui.ctx(), id, tab);
     let segmented = match page.mode {
-        EditMode::Auto => !scan.tables.is_empty(),
+        EditMode::Auto | EditMode::Segmented => true,
         EditMode::Page => false,
-        EditMode::Segmented => true,
     };
     if !page.source && segmented {
         if !grid.segmented {
@@ -768,7 +767,27 @@ fn text_view(
 
 /// Non-table byte ranges in source order, including their original newlines.
 pub(crate) fn segments(text: &str) -> Vec<Range<usize>> {
-    segments_without_tables(text.len(), &table_model::tables(text))
+    block_segments(text, &table_model::tables(text))
+}
+
+/// Non-table text is split at top-level block boundaries so each block gets
+/// its own editable widget and can be virtualized independently.
+fn block_segments(text: &str, tables: &[table_model::TableBlock]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    for region in segments_without_tables(text.len(), tables) {
+        let slice = &text[region.clone()];
+        let local = super::blocks::blocks(slice);
+        if local.is_empty() {
+            if !region.is_empty() {
+                out.push(region);
+            }
+        } else {
+            for range in local {
+                out.push(region.start + range.start..region.start + range.end);
+            }
+        }
+    }
+    out
 }
 
 fn segments_without_tables(
@@ -792,7 +811,7 @@ fn segments_without_tables(
 /// Character ranges of every editable widget in a segmented document:
 /// segments between tables and table cell contents, in document order.
 fn widget_ranges(text: &str, tables: &[table_model::TableBlock]) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = segments_without_tables(text.len(), tables)
+    let mut ranges: Vec<Range<usize>> = block_segments(text, tables)
         .into_iter()
         .map(|range| char_index(text, range.start)..char_index(text, range.end))
         .collect();
@@ -884,28 +903,6 @@ fn snap_segmented_range(
         })
 }
 
-/// The widget a focus/select-all request should target in segmented mode.
-fn segmented_target_widget(
-    text: &str,
-    tables: &[table_model::TableBlock],
-    state: &table_grid::GridState,
-) -> Option<Range<usize>> {
-    let widgets = widget_ranges(text, tables);
-    let anchor = state
-        .active_range
-        .as_ref()
-        .map(|range| range.start)
-        .or_else(|| state.selection.as_ref().map(|range| range.start));
-    anchor
-        .and_then(|anchor| {
-            widgets
-                .iter()
-                .find(|widget| widget.start <= anchor && anchor <= widget.end)
-                .cloned()
-        })
-        .or_else(|| widgets.first().cloned())
-}
-
 /// Adjusts a document-char range across a rewrite of `old_line` (chars) that
 /// changes its character length from `old_chars` to `new_chars`.
 fn adjust_range_for_rewrite(
@@ -925,6 +922,72 @@ fn adjust_range_for_rewrite(
         }
     };
     adjust(range.start)..adjust(range.end)
+}
+
+/// Paints a document-level selection slice over one segment galley.
+fn paint_selection(
+    ui: &Ui,
+    galley: &Galley,
+    galley_pos: Pos2,
+    range: Range<usize>,
+    tokens: &Tokens,
+) -> Option<Rect> {
+    if range.start >= range.end || galley.rows.is_empty() {
+        return None;
+    }
+    let start = galley.pos_from_ccursor(CCursor::new(range.start));
+    let end = galley.pos_from_ccursor(CCursor::new(range.end));
+    let (start_x, end_x) = (start.left(), end.left());
+    let row_at = |y: f32| {
+        galley
+            .rows
+            .iter()
+            .position(|row| y >= row.rect.top() && y < row.rect.bottom())
+            .unwrap_or(galley.rows.len().saturating_sub(1))
+    };
+    let first = row_at(start.top());
+    let last = row_at(end.top());
+    let offset = galley_pos.to_vec2();
+    let mut rects = Vec::new();
+    if first == last {
+        let row = &galley.rows[first];
+        let left = start_x.min(end_x);
+        let right = start_x.max(end_x);
+        if right > left {
+            rects.push(Rect::from_min_max(
+                Pos2::new(left, row.rect.top()),
+                Pos2::new(right, row.rect.bottom()),
+            ));
+        }
+    } else {
+        if let Some(row) = galley.rows.get(first)
+            && row.rect.right() > start_x
+        {
+            rects.push(Rect::from_min_max(
+                Pos2::new(start_x, row.rect.top()),
+                Pos2::new(row.rect.right(), row.rect.bottom()),
+            ));
+        }
+        for row in galley.rows.iter().take(last).skip(first + 1) {
+            rects.push(row.rect);
+        }
+        if let Some(row) = galley.rows.get(last)
+            && end_x > row.rect.left()
+        {
+            rects.push(Rect::from_min_max(
+                Pos2::new(row.rect.left(), row.rect.top()),
+                Pos2::new(end_x, row.rect.bottom()),
+            ));
+        }
+    }
+    let mut bounds: Option<Rect> = None;
+    for rect in rects {
+        let rect = rect.translate(offset);
+        ui.painter()
+            .rect_filled(rect, 0.0, style::color(tokens.colors.selection));
+        bounds = Some(bounds.map_or(rect, |old| old.union(rect)));
+    }
+    bounds
 }
 
 /// Caret and clipped selection rectangles of a focused `TextEdit`, and the
@@ -1319,13 +1382,107 @@ fn virtual_item_visible(
     } else if let Some(height) = measured {
         top + height >= above
     } else if top >= above {
-        // Anything unmeasured below (or beside) the viewport is mounted, so an
-        // underestimated offset cannot skip past a real block.
-        true
+        // Mount unmeasured items inside the margin (or just below it), not
+        // every unmeasured block to the end of the document: block-level
+        // documents have thousands of paragraphs and mounting them all on the
+        // first frame defeats both startup and clean close.
+        top <= below + estimate * 2.0 + 64.0
     } else {
         // For an unmeasured block above, leave twice its estimate as a safety
         // margin before trusting an estimate to skip it.
         top + estimate * 2.0 + 64.0 >= above
+    }
+}
+
+/// Screen geometry of one visible text block, used to map a pointer drag
+/// across block boundaries back to document characters.
+struct DragGeom {
+    global_chars: Range<usize>,
+    galley: Arc<Galley>,
+    galley_pos: Pos2,
+    rect: Rect,
+}
+
+fn char_at_pointer(geoms: &[DragGeom], pos: Pos2) -> Option<usize> {
+    for geom in geoms {
+        if geom.rect.contains(pos) {
+            let local = geom.galley.cursor_from_pos(pos - geom.galley_pos);
+            let chars = geom.galley.text().chars().count();
+            return Some(geom.global_chars.start + local.ccursor.index.min(chars));
+        }
+    }
+    let nearest = geoms.iter().min_by(|a, b| {
+        let da = if pos.y < a.rect.top() {
+            a.rect.top() - pos.y
+        } else if pos.y > a.rect.bottom() {
+            pos.y - a.rect.bottom()
+        } else {
+            0.0
+        };
+        let db = if pos.y < b.rect.top() {
+            b.rect.top() - pos.y
+        } else if pos.y > b.rect.bottom() {
+            pos.y - b.rect.bottom()
+        } else {
+            0.0
+        };
+        da.total_cmp(&db)
+    })?;
+    let local = if pos.y < nearest.rect.top() {
+        0
+    } else if pos.y > nearest.rect.bottom() {
+        nearest
+            .global_chars
+            .end
+            .saturating_sub(nearest.global_chars.start)
+    } else {
+        let local = nearest.galley.cursor_from_pos(pos - nearest.galley_pos);
+        local.ccursor.index.min(
+            nearest
+                .global_chars
+                .end
+                .saturating_sub(nearest.global_chars.start),
+        )
+    };
+    Some(nearest.global_chars.start + local)
+}
+
+fn handle_pointer_drag(
+    ui: &Ui,
+    grid: &mut GridState,
+    geoms: &[DragGeom],
+    selection_rect: &mut Option<Rect>,
+) {
+    let (pressed, down, pos) = ui.input(|input| {
+        (
+            input.pointer.primary_pressed(),
+            input.pointer.primary_down(),
+            input.pointer.interact_pos(),
+        )
+    });
+    if pressed {
+        grid.cross_selection = false;
+        grid.selection_anchor = None;
+        grid.drag_anchor = pos.and_then(|pos| char_at_pointer(geoms, pos));
+    }
+    if !down {
+        grid.drag_anchor = None;
+        return;
+    }
+    let Some(anchor) = grid.drag_anchor else {
+        return;
+    };
+    let Some(pos) = pos else {
+        return;
+    };
+    let Some(current) = char_at_pointer(geoms, pos) else {
+        return;
+    };
+    if current != anchor || grid.cross_selection {
+        grid.selection = Some(anchor.min(current)..anchor.max(current));
+        grid.cross_selection = true;
+        grid.selection_anchor = Some(anchor);
+        let _ = selection_rect;
     }
 }
 
@@ -1427,6 +1584,7 @@ fn segmented_view(
     let mut selection_rect: Option<Rect> = None;
     let mut caret_rect: Option<Rect> = None;
     let mut caret_char: Option<usize> = None;
+    let mut drag_geoms = Vec::new();
     let selection_before = grid.selection.clone().unwrap_or(0..0);
     let render_key = id.with("segment-render-caches");
     let mut render_caches = ui
@@ -1493,6 +1651,7 @@ fn segmented_view(
                     &mut caret_char,
                     revision,
                     &mut render_caches,
+                    &mut drag_geoms,
                 ) {
                     target_rect = Some(rect);
                 }
@@ -1546,6 +1705,9 @@ fn segmented_view(
     }
 
     let edited = !replacements.is_empty();
+    if !page.readonly && !page.source {
+        handle_pointer_drag(ui, &mut grid, &drag_geoms, &mut selection_rect);
+    }
     if edited {
         let after_selection = grid
             .selection
@@ -1687,6 +1849,7 @@ fn segment_editor(
     caret_char: &mut Option<usize>,
     revision: u64,
     render_caches: &mut SegmentRenderCaches,
+    drag_geoms: &mut Vec<DragGeom>,
 ) -> Option<Rect> {
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
@@ -1713,8 +1876,10 @@ fn segment_editor(
         }
         grid.active_segment = Some(index);
         grid.active_cell = None;
-        grid.selection =
-            Some((global_start + range.primary.index)..(global_start + range.primary.index));
+        if !grid.cross_selection {
+            grid.selection =
+                Some((global_start + range.primary.index)..(global_start + range.primary.index));
+        }
     } else if state.cursor.char_range().is_none() {
         state
             .cursor
@@ -1866,6 +2031,13 @@ fn segment_editor(
         .layouter(&mut layouter)
         .show(ui);
     let edited = !page.readonly && output.response.changed();
+    if grid.cross_selection
+        && (edited || output.response.clicked() || output.response.double_clicked())
+    {
+        grid.cross_selection = false;
+        grid.selection_anchor = None;
+        grid.drag_anchor = None;
+    }
     // A segment widget counts characters in its own text: map the clicked
     // character back into the document before resolving the link there.
     if !edited {
@@ -1969,11 +2141,28 @@ fn segment_editor(
     if let Some(caret) = caret {
         *caret_rect = Some(caret);
     }
-    if let Some(selection) = selection {
+    if let Some(selection) = selection
+        && !grid.cross_selection
+    {
         *selection_rect = Some(selection);
     }
     if let Some(local_cursor) = cursor_index {
         *caret_char = Some(global_start + local_cursor);
+    }
+    if grid.cross_selection
+        && let Some(selected) = grid.selection.clone()
+    {
+        let local_len = local.chars().count();
+        let start = selected.start.saturating_sub(global_start).min(local_len);
+        let end = selected.end.saturating_sub(global_start).min(local_len);
+        if start < end
+            && selected.end > global_start
+            && selected.start < global_start + local_len
+            && let Some(rect) =
+                paint_selection(ui, &output.galley, output.galley_pos, start..end, tokens)
+        {
+            *selection_rect = Some(selection_rect.map_or(rect, |old| old.union(rect)));
+        }
     }
     if output.response.has_focus() {
         grid.active_segment = Some(index);
@@ -1986,9 +2175,10 @@ fn segment_editor(
                 range: global_start..end_char,
                 text: local.clone(),
             });
-            if let Some(range) = output
-                .cursor_range
-                .map(|cursor| cursor.as_sorted_char_range())
+            if !grid.cross_selection
+                && let Some(range) = output
+                    .cursor_range
+                    .map(|cursor| cursor.as_sorted_char_range())
             {
                 grid.selection = Some(global_start + range.start..global_start + range.end);
             }
@@ -2017,6 +2207,12 @@ fn segment_editor(
         let local_found = Found { matches, current };
         paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
     }
+    drag_geoms.push(DragGeom {
+        global_chars: global_start..global_start + local.chars().count(),
+        galley: output.galley.clone(),
+        galley_pos: output.galley_pos,
+        rect: output.response.rect,
+    });
     target.as_ref().map(|range| {
         let caret = range.start;
         let rect = output
@@ -2222,26 +2418,241 @@ pub fn focus(ctx: &egui::Context, tab: &Tab) {
     }
 }
 
-/// Selects the whole active widget in segmented mode, or the whole document
-/// otherwise.
+/// Whether the segmented editor currently holds a selection spanning blocks.
+pub fn cross_selection(ctx: &egui::Context, id: egui::Id) -> Option<Range<usize>> {
+    let state = table_grid::load_state(ctx, id);
+    (state.cross_selection && state.segmented).then(|| state.selection.clone().unwrap_or(0..0))
+}
+
+fn set_cross_selection(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &str,
+    anchor: usize,
+    caret: usize,
+    focus_range: Option<Range<usize>>,
+) {
+    let chars = text.chars().count();
+    let anchor = anchor.min(chars);
+    let caret = caret.min(chars);
+    let range = anchor.min(caret)..anchor.max(caret);
+    let tables = table_model::tables(text);
+    let widgets = widget_ranges(text, &tables);
+    let mut state = table_grid::load_state(ctx, id);
+    state.segmented = true;
+    state.selection = Some(range);
+    state.cross_selection = true;
+    state.selection_anchor = Some(anchor);
+    let target = focus_range
+        .and_then(|range| widgets.iter().find(|widget| **widget == range))
+        .or_else(|| {
+            widgets
+                .iter()
+                .find(|widget| widget.start <= caret && caret <= widget.end)
+        })
+        .or_else(|| widgets.last());
+    state.pending = target.map(|widget| table_grid::PendingSelection {
+        range: caret.clamp(widget.start, widget.end)..caret.clamp(widget.start, widget.end),
+        focus: true,
+    });
+    table_grid::store_state(ctx, id, state);
+}
+
+/// Selects the whole document in segmented mode and marks the selection as
+/// spanning widgets, focusing the block holding the final caret.
 pub fn select_all(ctx: &egui::Context, tab: &Tab) {
     let id = edit_id(tab.id);
     let state = table_grid::load_state(ctx, id);
     if state.segmented {
-        let tables = table_model::tables(&tab.text);
-        if let Some(range) = segmented_target_widget(&tab.text, &tables, &state) {
-            table_grid::request_selection(ctx, id, range, true);
+        let chars = tab.text.chars().count();
+        if chars == 0 {
+            return;
         }
+        set_cross_selection(ctx, id, &tab.text, 0, chars, None);
         return;
     }
     let chars = tab.text.chars().count();
     select_chars(ctx, id, 0..chars, true);
 }
 
+/// Handles arrow keys that cross an editable block boundary in segmented
+/// mode, extending a document-level selection for Shift+arrows. Returns true
+/// when the key was consumed; arrows inside one block stay with `TextEdit`.
+pub fn handle_block_navigation(ctx: &egui::Context, text: &str, id: egui::Id) -> bool {
+    let state = table_grid::load_state(ctx, id);
+    if !state.segmented || state.active_cell.is_some() {
+        return false;
+    }
+    let Some(index) = state.active_segment else {
+        return false;
+    };
+    let ranges = segments(text);
+    let Some(byte_range) = ranges.get(index).cloned() else {
+        return false;
+    };
+    let widget_start = char_index(text, byte_range.start);
+    let widget_id = table_grid::segment_id(id, state.epoch, index);
+    if !ctx.memory(|memory| memory.has_focus(widget_id)) {
+        return false;
+    }
+    let Some(cursor) =
+        TextEditState::load(ctx, widget_id).and_then(|state| state.cursor.char_range())
+    else {
+        return false;
+    };
+    let local = text.get(byte_range.clone()).unwrap_or_default();
+    let local_len = local.chars().count();
+    let caret_local = cursor.primary.index.min(local_len);
+    let anchor_local = cursor.secondary.index.min(local_len);
+    let line_of = |index: usize| local.chars().take(index).filter(|c| *c == '\n').count();
+    let last_line = local.chars().filter(|c| *c == '\n').count();
+    let caret = widget_start + caret_local;
+    let anchor = widget_start + anchor_local;
+    let prev = index
+        .checked_sub(1)
+        .and_then(|index| ranges.get(index))
+        .map(|range| char_index(text, range.end));
+    let next = ranges
+        .get(index + 1)
+        .map(|range| char_index(text, range.start));
+
+    let arrow = ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if matches!(
+                key,
+                egui::Key::ArrowLeft
+                    | egui::Key::ArrowRight
+                    | egui::Key::ArrowUp
+                    | egui::Key::ArrowDown
+            ) && !modifiers.ctrl
+                && !modifiers.alt =>
+            {
+                Some((*key, modifiers.shift))
+            }
+            _ => None,
+        })
+    });
+    let Some((key, shift)) = arrow else {
+        return false;
+    };
+    let crossing = match key {
+        egui::Key::ArrowLeft => caret_local == 0,
+        egui::Key::ArrowRight => caret_local == local_len,
+        egui::Key::ArrowUp => line_of(caret_local) == 0,
+        egui::Key::ArrowDown => line_of(caret_local) == last_line,
+        _ => false,
+    };
+    let cross_active = state.cross_selection;
+    if !cross_active && (!shift || !crossing) {
+        return false;
+    }
+    if !shift {
+        let target = if matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowUp) {
+            state.selection.as_ref().map_or(caret, |range| range.start)
+        } else {
+            state.selection.as_ref().map_or(caret, |range| range.end)
+        };
+        let consumed = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+        if consumed {
+            table_grid::request_selection(ctx, id, target..target, true);
+        }
+        return consumed;
+    }
+    let target = match key {
+        egui::Key::ArrowLeft | egui::Key::ArrowUp => {
+            if crossing {
+                prev
+            } else {
+                Some(caret.saturating_sub(1))
+            }
+        }
+        egui::Key::ArrowRight | egui::Key::ArrowDown => {
+            if crossing {
+                next
+            } else {
+                Some((caret + 1).min(text.chars().count()))
+            }
+        }
+        _ => None,
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    if !ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, key)) {
+        return false;
+    }
+    let fixed = if cross_active {
+        state.selection_anchor.unwrap_or_else(|| {
+            state.selection.as_ref().map_or(anchor, |range| {
+                if caret == range.start {
+                    range.end
+                } else {
+                    range.start
+                }
+            })
+        })
+    } else {
+        anchor
+    };
+    let focus_range = if crossing {
+        let focus_index = match key {
+            egui::Key::ArrowLeft | egui::Key::ArrowUp => index.checked_sub(1),
+            egui::Key::ArrowRight | egui::Key::ArrowDown => {
+                Some(index + 1).filter(|index| *index < ranges.len())
+            }
+            _ => None,
+        };
+        focus_index
+            .and_then(|index| ranges.get(index))
+            .map(|range| char_index(text, range.start)..char_index(text, range.end))
+    } else {
+        None
+    };
+    set_cross_selection(ctx, id, text, fixed, target, focus_range);
+    true
+}
+
 /// Invalidates per-cell cursor state after a whole-text replacement.
 pub fn text_replaced(ctx: &egui::Context, id: egui::Id, selection: Option<Range<usize>>) {
     if table_grid::load_state(ctx, id).segmented {
         table_grid::invalidate(ctx, id, selection);
+    }
+}
+
+/// Applies a selection after an edit: inside one widget it becomes the widget
+/// cursor, while a range spanning blocks becomes a cross-block selection with
+/// its caret on the final block.
+fn select_document_range(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &str,
+    range: Range<usize>,
+    focus: bool,
+) {
+    if !table_grid::load_state(ctx, id).segmented {
+        select_chars(ctx, id, range, focus);
+        return;
+    }
+    let widgets = widget_ranges(text, &table_model::tables(text));
+    if widgets
+        .iter()
+        .any(|widget| widget.start <= range.start && range.end <= widget.end)
+    {
+        table_grid::request_selection(ctx, id, range, focus);
+    } else {
+        set_cross_selection(ctx, id, text, range.start, range.end, None);
+        if !focus {
+            let mut state = table_grid::load_state(ctx, id);
+            if let Some(pending) = state.pending.as_mut() {
+                pending.focus = false;
+            }
+            table_grid::store_state(ctx, id, state);
+        }
     }
 }
 
@@ -2259,12 +2670,12 @@ pub fn commit_external_edit(
     let before_selection = selection(ctx, id);
     let before_text = std::mem::replace(&mut tab.text, next_text);
     if before_text == tab.text {
-        select_chars(ctx, id, after_selection, true);
+        select_document_range(ctx, id, &tab.text, after_selection, true);
         return;
     }
     tab.edited();
-    select_chars(ctx, id, after_selection.clone(), true);
     text_replaced(ctx, id, None);
+    select_document_range(ctx, id, &tab.text, after_selection.clone(), true);
     feed_undo(
         ctx,
         id,
@@ -3985,18 +4396,16 @@ mod tests {
 
         let mut tab = crate::tabs::Tab::new(79);
         tab.text = text.clone();
-        let before = run(None, &mut tab, 0.0, &mut images).expect("the target segment is painted");
-        assert!(
-            before.y > 800.0,
-            "target starts below the viewport: {before:?}"
-        );
+        // With block-level virtualization the target heading is its own
+        // off-screen item, so it is not painted before the jump.
+        let _ = run(None, &mut tab, 0.0, &mut images);
         let _ = run(Some(Jump::Line(line)), &mut tab, 0.02, &mut images);
         assert_eq!(
             super::selection(&ctx, edit_id(tab.id)),
             expected_char..expected_char
         );
         let mut at = 0.04;
-        let mut seen = Some(before);
+        let mut seen = None;
         for _ in 0..40 {
             at += 0.02;
             if let Some(pos) = run(None, &mut tab, at, &mut images) {
@@ -5179,6 +5588,19 @@ mod tests {
                 );
             });
         });
+        // Block editing re-parses the whole document on the following frame.
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::show(
+                    ui,
+                    &mut tab,
+                    &tokens,
+                    tokens.typography.body,
+                    &page,
+                    &mut images,
+                );
+            });
+        });
         assert!(tab.revision > before_rev);
         let cached = ctx
             .data(|data| {
@@ -5392,7 +5814,7 @@ mod tests {
     }
 
     #[test]
-    fn select_all_in_segmented_view_targets_one_widget() {
+    fn select_all_in_segmented_view_selects_the_whole_document() {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx);
         let tokens = Tokens::light();
@@ -5404,26 +5826,20 @@ mod tests {
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
         assert!(super::is_segmented(&ctx, id));
 
-        // With a focused cell, Select All selects that cell's content.
-        let d = tab.text.find('d').unwrap();
-        let d_char = char_index(&tab.text, d);
-        table_grid::request_selection(&ctx, id, d_char..d_char, true);
-        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        let chars = tab.text.chars().count();
         super::select_all(&ctx, &tab);
-        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.04, vec![]);
-        assert_eq!(super::selection(&ctx, id), d_char..d_char + 1);
-        assert!(super::has_editor_focus(&ctx, id));
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        assert_eq!(super::selection(&ctx, id), 0..chars);
+        assert!(super::cross_selection(&ctx, id).is_some());
 
-        // Without any focus, Select All picks the first editable cell.
         let mut fresh = crate::tabs::Tab::new(135);
         fresh.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
         let fresh_id = edit_id(fresh.id);
+        let fresh_chars = fresh.text.chars().count();
         let _ = virtual_run(&ctx, &mut fresh, &tokens, &mut images, &page, 0.06, vec![]);
-        let a = char_index(&fresh.text, fresh.text.find('a').unwrap());
         super::select_all(&ctx, &fresh);
         let _ = virtual_run(&ctx, &mut fresh, &tokens, &mut images, &page, 0.08, vec![]);
-        assert_eq!(super::selection(&ctx, fresh_id), a..a + 1);
-        assert!(super::has_editor_focus(&ctx, fresh_id));
+        assert_eq!(super::selection(&ctx, fresh_id), 0..fresh_chars);
     }
 
     #[test]
@@ -5689,7 +6105,10 @@ mod tests {
         let mut tab = crate::tabs::Tab::new(150);
         tab.text = "intro\n\n![alt](missing.png)\n\n$x^2$\n\nend\n".to_owned();
         let id = edit_id(tab.id);
-        let page = Page::default();
+        let page = Page {
+            mode: super::EditMode::Page,
+            ..Page::default()
+        };
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
         let scan = ctx
             .data(|data| {

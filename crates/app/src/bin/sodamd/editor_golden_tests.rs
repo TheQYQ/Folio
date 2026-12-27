@@ -91,11 +91,15 @@ impl Harness {
         editor::select_chars(&self.ctx, self.id, range, focus);
     }
 
-    fn frame(&mut self, events: Vec<Event>) {
-        self.frame_with(events, |_, _| {});
+    fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+        self.frame_with(events, |_, _| {})
     }
 
-    fn frame_with(&mut self, events: Vec<Event>, before: impl FnOnce(&egui::Context, &mut Shell)) {
+    fn frame_with(
+        &mut self,
+        events: Vec<Event>,
+        before: impl FnOnce(&egui::Context, &mut Shell),
+    ) -> egui::FullOutput {
         let tokens = Tokens::light();
         let mut input = egui::RawInput {
             events,
@@ -109,7 +113,7 @@ impl Harness {
         let shell = &mut self.shell;
         let images = &mut self.images;
         let mut before = Some(before);
-        let _ = ctx.run(input, |ctx| {
+        ctx.run(input, |ctx| {
             if let Some(before) = before.take() {
                 before(ctx, shell);
             }
@@ -117,7 +121,7 @@ impl Harness {
             egui::CentralPanel::default().show(ctx, |ui| {
                 editor::show(ui, &mut shell.tabs[0], &tokens, 16.0, &page, images);
             });
-        });
+        })
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -146,6 +150,148 @@ fn ctrl(key: Key) -> Event {
         repeat: false,
         modifiers: Modifiers::COMMAND,
     }
+}
+
+fn key_with(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn painted_char_pos(output: &egui::FullOutput, needle: &str, local: usize) -> Option<Pos2> {
+    fn walk(shape: &egui::Shape, needle: &str, local: usize, found: &mut Option<Pos2>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                if found.is_none()
+                    && let Some(at) = text.galley.text().find(needle)
+                {
+                    let base = text.galley.text()[..at].chars().count() + local;
+                    let rect = text
+                        .galley
+                        .pos_from_ccursor(eframe::egui::text::CCursor::new(base))
+                        .translate(text.pos.to_vec2());
+                    *found = Some(rect.center());
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, needle, local, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = None;
+    for clipped in &output.shapes {
+        walk(&clipped.shape, needle, local, &mut found);
+    }
+    found
+}
+
+#[test]
+fn select_all_spans_blocks_and_typing_replaces_it() {
+    let mut harness = Harness::new(411, "alpha\n\nbeta", PageSpec::segmented());
+    harness.select(5..5, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    harness.frame(vec![ctrl(Key::A)]);
+    let selected = harness.snapshot();
+    assert_eq!(selected.selection, 0..11);
+    assert!(selected.has_selection_rect, "cross selection is painted");
+    assert!(editor::cross_selection(&harness.ctx, harness.id).is_some());
+
+    harness.frame(vec![Event::Text("X".into())]);
+    assert_eq!(harness.shell.tabs[0].text, "X");
+    assert!(editor::cross_selection(&harness.ctx, harness.id).is_none());
+}
+
+#[test]
+fn cross_block_selection_can_be_formatted_and_undone() {
+    let mut harness = Harness::new(417, "alpha\n\nbeta", PageSpec::segmented());
+    harness.select(0..0, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    harness.frame(vec![ctrl(Key::A)]);
+    harness
+        .shell
+        .apply_command(&harness.ctx, TextCommand::Wrap("**", "**"));
+    harness.frame(vec![]);
+    assert_eq!(harness.shell.tabs[0].text, "**alpha\n\nbeta**");
+    harness.frame(vec![ctrl(Key::Z)]);
+    assert_eq!(harness.shell.tabs[0].text, "alpha\n\nbeta");
+}
+
+#[test]
+fn deleting_or_cutting_a_cross_block_selection_removes_all_of_it() {
+    let mut harness = Harness::new(412, "alpha\n\nbeta", PageSpec::segmented());
+    harness.select(0..0, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    harness.frame(vec![ctrl(Key::A)]);
+    harness.frame(vec![key_with(Key::Backspace, Modifiers::NONE)]);
+    assert_eq!(harness.shell.tabs[0].text, "");
+
+    let mut harness = Harness::new(413, "alpha\n\nbeta", PageSpec::segmented());
+    harness.select(0..0, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    harness.frame(vec![ctrl(Key::A)]);
+    harness.frame(vec![ctrl(Key::X)]);
+    assert_eq!(harness.shell.tabs[0].text, "");
+}
+
+#[test]
+fn shift_right_extends_selection_across_block_boundary() {
+    let mut harness = Harness::new(414, "alpha\n\nbeta", PageSpec::segmented());
+    // Start inside the first block, then keep Shift+Right through its end so
+    // the third press extends the selection into the next block.
+    harness.select(6..6, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    for _ in 0..3 {
+        harness.frame(vec![key_with(Key::ArrowRight, Modifiers::SHIFT)]);
+    }
+    let selected = harness.snapshot();
+    assert_eq!(selected.selection, 6..8);
+    assert!(editor::cross_selection(&harness.ctx, harness.id).is_some());
+    assert_eq!(harness.shell.tabs[0].text, "alpha\n\nbeta");
+}
+
+#[test]
+fn mouse_drag_selects_across_block_boundary() {
+    let mut harness = Harness::new(416, "alpha\n\nbeta", PageSpec::segmented());
+    harness.select(1..1, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    let output = harness.frame(vec![]);
+    let start = painted_char_pos(&output, "alpha", 2).expect("alpha is painted");
+    let end = painted_char_pos(&output, "beta", 2).expect("beta is painted");
+    let press = Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    };
+    harness.frame(vec![press]);
+    harness.frame(vec![Event::PointerMoved(end)]);
+    harness.frame(vec![Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    harness.frame(vec![]);
+    let selected = harness.snapshot();
+    assert!(
+        selected.selection.start <= 2 && selected.selection.end >= 9,
+        "drag selection crossed blocks: {:?}",
+        selected.selection
+    );
+    assert!(editor::cross_selection(&harness.ctx, harness.id).is_some());
 }
 
 #[test]

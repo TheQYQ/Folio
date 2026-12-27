@@ -2587,10 +2587,104 @@ impl Shell {
             )
         });
     }
+    /// Document-level shortcuts for block editors: Ctrl+A, cross-block arrow
+    /// navigation, and replacing a cross-block selection with typed text,
+    /// deletion or clipboard operations. Local widget selection stays with
+    /// `TextEdit` inside one block.
+    fn handle_block_selection_keys(&mut self, ctx: &egui::Context) {
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        let id = editor::edit_id(tab_id);
+        if !editor::is_segmented(ctx, id) {
+            return;
+        }
+        let focused = editor::has_editor_focus(ctx, id);
+        if focused
+            && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::A))
+            && let Some(tab) = self.active_tab()
+        {
+            editor::select_all(ctx, tab);
+            return;
+        }
+        let arrow = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Key {
+                        key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+        });
+        if arrow && focused {
+            let text = self
+                .active_tab()
+                .map(|tab| tab.text.clone())
+                .unwrap_or_default();
+            if editor::handle_block_navigation(ctx, &text, id) {
+                return;
+            }
+        }
+        let Some(selected) = editor::cross_selection(ctx, id) else {
+            return;
+        };
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::C)) {
+            self.copy_selection(ctx, false);
+            return;
+        }
+        if self.readonly {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::X)) {
+            self.copy_selection(ctx, true);
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::V)) {
+            self.paste_clipboard(ctx);
+            return;
+        }
+        let delete = ctx.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::Backspace)
+                || input.consume_key(Modifiers::NONE, Key::Delete)
+        });
+        if delete {
+            if let Some(tab) = self.active_tab_mut() {
+                let outcome = insert_at(&tab.text, selected, "");
+                editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+            }
+            return;
+        }
+        let typed: String = ctx.input_mut(|input| {
+            let mut text = String::new();
+            input.events.retain(|event| match event {
+                Event::Text(text_part) => {
+                    text.push_str(text_part);
+                    false
+                }
+                Event::Ime(egui::ImeEvent::Commit(text_part)) => {
+                    text.push_str(text_part);
+                    false
+                }
+                _ => true,
+            });
+            text
+        });
+        if !typed.is_empty()
+            && let Some(tab) = self.active_tab_mut()
+        {
+            let outcome = insert_at(&tab.text, selected, &typed);
+            editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.modal_open() || self.palette.open {
             return;
         }
+        self.handle_block_selection_keys(ctx);
         let cmd = Modifiers::COMMAND;
         // Segmented widgets own document-level history; consuming the keys
         // here routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z through that stack instead
@@ -7303,10 +7397,12 @@ mod tests {
         });
         toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
         click_toolbar_button(&ctx, &mut shell, &mut images, "B");
+        // Segmented widgets receive the pending focus on the next frame.
+        toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
         assert_eq!(shell.tabs[0].text, "**hello** world");
         assert_eq!(editor::selection(&ctx, id), 2..7);
         assert!(
-            ctx.memory(|memory| memory.has_focus(id)),
+            editor::has_text_focus(&ctx, id),
             "the editor must take focus back after a toolbar click"
         );
     }

@@ -10,6 +10,15 @@ and this project adheres to
 
 ### Added
 
+- Universal top-level block segmentation for all non-source WYSIWYG documents
+  (tables remain grid widgets; surrounding blocks virtualize independently),
+  with `blocks()` from the Phase 3 spike wired into `DocumentScan` /
+  `widget_ranges`.
+- Cross-block selection: document-wide Ctrl+A, Shift+arrow boundary navigation,
+  mouse drag across blocks, selection painting/rect, and typed text, delete,
+  cut, paste and formatting over a multi-block selection; cross-block selection
+  is preserved across formatting and represented as a document-level history
+  step.
 - Phase 3 spike artifact `editor/blocks.rs`: a pure top-level block partitioner
   (`blocks(text)`) producing ordered, gapless, non-overlapping byte ranges that
   keep fenced code, front matter, tables and multi-line display math whole,

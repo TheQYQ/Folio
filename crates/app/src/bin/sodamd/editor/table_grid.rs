@@ -55,6 +55,13 @@ pub struct GridState {
     /// Document-level undo stack for segmented views. Each step is a byte-range
     /// delta with the document-char selections before and after it.
     pub(super) document_history: DocumentHistory,
+    /// True while the canonical selection spans more than one widget; the
+    /// focused widget's local cursor is then only a caret endpoint.
+    pub(super) cross_selection: bool,
+    /// The fixed end of a cross-widget selection.
+    pub(super) selection_anchor: Option<usize>,
+    /// Document char where a pointer drag started, kept across frames.
+    pub(super) drag_anchor: Option<usize>,
 }
 
 /// Records a whole-document text change (external rewrite) as one undo step.
@@ -187,6 +194,9 @@ pub fn request_selection(ctx: &egui::Context, id: Id, range: Range<usize>, focus
     let mut state = load_state(ctx, id);
     state.selection = Some(range.clone());
     state.pending = Some(PendingSelection { range, focus });
+    state.cross_selection = false;
+    state.selection_anchor = None;
+    state.drag_anchor = None;
     store_state(ctx, id, state);
 }
 
@@ -227,6 +237,9 @@ pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) 
     state.active_segment = None;
     state.active_range = None;
     state.history = None;
+    state.cross_selection = false;
+    state.selection_anchor = None;
+    state.drag_anchor = None;
     if let Some(range) = selection {
         state.selection = Some(range.clone());
         state.pending = Some(PendingSelection { range, focus: true });
@@ -608,7 +621,9 @@ fn show_cell(
             state.active_cell = Some(location);
             state.active_segment = None;
         }
-        state.selection = Some(pending.range.clone());
+        if !state.cross_selection {
+            state.selection = Some(pending.range.clone());
+        }
         handled = true;
     }
 
@@ -788,9 +803,10 @@ fn show_cell(
             let (range, anchor) = cell_anchor(widget_id, base_char, source_text, &next_text);
             state.active_range = Some(range);
             state.history = Some(anchor);
-            if let Some(range) = response
-                .cursor_range
-                .map(|cursor| cursor.as_sorted_char_range())
+            if !state.cross_selection
+                && let Some(range) = response
+                    .cursor_range
+                    .map(|cursor| cursor.as_sorted_char_range())
             {
                 let start = base_char + map.source_for_local(range.start);
                 let end = base_char + map.source_for_local(range.end);

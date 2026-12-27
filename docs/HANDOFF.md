@@ -3,12 +3,19 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（691 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（696 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：全文档块视图与跨块选区（Phase 3 主体）。**
+  - **块视图**：`blocks()` 接入 `DocumentScan`/`segments`/`widget_ranges`，所有非 source 的 WYSIWYG 文档都按顶层块分段；表格仍走独立网格 widget；`virtual_item_visible` 对未测量块只挂载视口邻域，避免 5MB 文档在首帧为每个段落建 widget。`Page::Auto` 不再依赖表格存在与否（`Page::mode = Page` 仅保留为测试对照）。
+  - **跨块选区**：`GridState` 新增 `cross_selection`/`selection_anchor`/`drag_anchor`；`select_all` 分段模式选全文；`handle_block_navigation` 处理跨块 Shift+方向键边界；`handle_pointer_drag` 用可见块的 galley 几何支持跨块鼠标拖选；`paint_selection` 在可见段上绘制文档级选区并汇总 `selection_rect`；`editor::commit_external_edit` 后若选区跨块则重建 cross selection；`Shell::handle_block_selection_keys` 在 cross selection 下接管文本输入、Backspace/Delete、Ctrl+C/X/V 与 Ctrl+A。分段列表/引用 Enter 续写此前已通过共享外改路径修复。
+  - **验证**：新增 golden 测试覆盖跨块 Ctrl+A + 输入替换、Backspace/Cut 清空、跨块 Shift+Right、跨块鼠标拖选、跨块加粗并撤销；workspace 测试 696 passed / 6 ignored（app 493、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）。
+  - **性能 gate**：release 复测 `file-plain-5mb` 从 7/7 超时变为 7/7 正常：启动 993.9 ms、settle 98.8 MiB（启动/内存达标）；但关闭 1 s settle 后中位 4.6 s（5 s settle 复测 690 ms）、`file-5mb` 关闭 6.4 s，**关闭未达 ≤200 ms 目标，gate 未全通过**；报告见 `docs/benchmarks/2026-12-27-block-view-migration.md`。
+  - **未完成**：`EditMode::Page` 旧整页 WYSIWYG 路径仍保留为测试对照与 source 路径共用代码，尚未删除；关闭延迟原因未查明；真实 Windows GUI 点击/IME 实测未做。
 
 - **2026-12-27：纯正文 5MB release 基线实测与 actionlint 验证。**
   - release（`develop@5fd9e80`，SHA-256 `0d039476…`）7 样本测量：`file-5mb` 启动中位 972.8 ms、settle 102.1 MiB、关闭中位 1295 ms；`file-plain-5mb` **7/7 超时（30 s 内无可见窗口，被脚本强杀）**，确认无表格大文档仍走整页 `text_view` 是未解决缺口；其余场景正常。报告与证据：`docs/benchmarks/2026-12-27-plain-editor-baseline.md` 及 `docs/benchmarks/data/2026-12-27-plain-editor-*`；同步 `docs/benchmarks/README.md`。
@@ -348,7 +355,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（691 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（696 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
