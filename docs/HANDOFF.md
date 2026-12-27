@@ -10,6 +10,10 @@
 
 ## 近期变更（2026-12-20 → 2026-12-27）
 
+- **2026-12-27：旧整页 WYSIWYG 代码清理（Phase 3 收尾）。**
+  - `text_view` 的非 source 路径已全部删除：直接渲染 plain `TextEdit`（空 spans、无图片/公式/表格排版/块装饰/任务框与代码块控件），源模式用 `job_revealing` + `dim_outside` 保持专注模式；删除 `store_reparsed_spans`、`CachedSpans.text`、页面级 `image_cache`/`formula_cache` 与 `ImageCache/FormulaCache.revision`；`align_tables`/`column_alignments`/`line_text` 降为 `#[cfg(test)]` 表格几何夹具。编译/clippy/测试无异常，行为测试 695 项全过。
+  - 仍保留的 source 页面路径是产品需要（source 模式整页编辑）；`decorations` 中表格几何参数目前只由测试构造，可在后续清理中进一步收敛。
+
 - **2026-12-27：关闭延迟根因修复与 5MB 性能 gate 通过。**
   - **根因**：release 插桩定位到 `widget_ranges()` 对 31,700 个块逐个调用线性 `char_index`（O(块数×文档长度)）；窗口首次获得焦点时 `editor::focus` 调用它，造成一次 ~5.2 s 的 frame 3，WM_CLOSE 被消息循环阻塞，表现为退出 4–6 s。`on_exit`/Shell 字段释放均 <1 ms，与销毁缓存无关。
   - **修复**：`editor/view.rs::widget_ranges` 把块与表格单元格字节区间排序后用单次字符游标换算；行为不变。没有新增测试数量变化。

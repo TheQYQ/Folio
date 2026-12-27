@@ -6,8 +6,10 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+#[cfg(test)]
+use eframe::egui::Align;
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
-use eframe::egui::{Align, Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
+use eframe::egui::{Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
 use sodamd_theme::Tokens;
 
 use super::markdown::{CodeToken, Span, Style};
@@ -302,6 +304,7 @@ impl TableColumns {
 /// The widths come from `measure`, the same font the text is drawn with, and
 /// the cells are the runs of [`Style::table_cell`] spans (a cell with inline
 /// formatting is several spans in a row).
+#[cfg(test)]
 pub fn align_tables(
     job: &mut LayoutJob,
     spans: &[Span],
@@ -477,6 +480,7 @@ pub fn align_tables(
 }
 
 /// The alignment of each column of a table, from its delimiter row.
+#[cfg(test)]
 fn column_alignments(line: &str) -> Vec<Align> {
     line.trim()
         .trim_matches('|')
@@ -493,6 +497,7 @@ fn column_alignments(line: &str) -> Vec<Align> {
 }
 
 /// The `line`th line of `text`, counting from 0, without its line break.
+#[cfg(test)]
 fn line_text(text: &str, line: usize) -> &str {
     text.split('\n').nth(line).unwrap_or_default()
 }

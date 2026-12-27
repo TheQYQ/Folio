@@ -140,7 +140,6 @@ fn parse_spans(text: &str, source_mode: bool) -> Vec<markdown::Span> {
 struct CachedSpans {
     revision: u64,
     source_mode: bool,
-    text: Arc<str>,
     spans: Arc<Vec<markdown::Span>>,
     links: Arc<Vec<markdown::Link>>,
 }
@@ -164,7 +163,6 @@ fn document_spans(
     let parsed = Arc::new(CachedSpans {
         revision: tab.revision,
         source_mode,
-        text: Arc::from(tab.text.as_str()),
         spans: Arc::new(parse_spans(&tab.text, source_mode)),
         links: Arc::new(markdown::links(&tab.text)),
     });
@@ -199,26 +197,6 @@ fn document_scan(ctx: &egui::Context, id: egui::Id, tab: &Tab) -> Arc<DocumentSc
     });
     ctx.data_mut(|data| data.insert_temp(cache_id, scan.clone()));
     scan
-}
-
-/// Stores already-parsed spans produced by `TextEdit`'s layouter during a
-/// keystroke frame so `parse_spans` and `syntax::highlight` do not run twice.
-fn store_reparsed_spans(
-    ctx: &egui::Context,
-    id: egui::Id,
-    tab: &Tab,
-    source_mode: bool,
-    spans: Vec<markdown::Span>,
-) -> Arc<CachedSpans> {
-    let parsed = Arc::new(CachedSpans {
-        revision: tab.revision,
-        source_mode,
-        text: Arc::from(tab.text.as_str()),
-        spans: Arc::new(spans),
-        links: Arc::new(markdown::links(&tab.text)),
-    });
-    ctx.data_mut(|data| data.insert_temp(id.with("markdown-spans"), parsed.clone()));
-    parsed
 }
 
 /// The openable link for a click at `char_index` in a widget's buffer.
@@ -474,108 +452,17 @@ fn text_view(
     }
     grid.segmented = false;
     table_grid::store_state(ui.ctx(), id, grid);
-    let origin = ui.cursor().min;
-    // Source mode is the plain text: no spans, so nothing is hidden and no
-    // image stands in for its source.
-    let source = page.source;
-    let spans = document_spans(ui.ctx(), id, tab, source);
-    let pictures = if source {
-        Pictures::default()
-    } else {
-        pictures_cached(
-            ui.ctx(),
-            &tab.text,
-            tab.path.as_deref(),
-            &image_cache(ui.ctx(), id, tab, &spans.spans),
-            width,
-            tokens,
-            images,
-            &reveal,
-        )
-    };
-    let formulas = if source {
-        Formulas::default()
-    } else {
-        formulas_cached(
-            &formula_cache(ui, id, tab, &spans.spans, tokens, font_size),
-            &reveal,
-        )
-    };
+    // Source mode is a plain text buffer: no spans, media or block chrome;
+    // all styled WYSIWYG documents use the block editor above.
     let focus = page.focus;
-    let mut reserved = pictures.rows.clone();
-    reserved.extend(formulas.rows.iter().cloned());
-    // Chrome and the widget must measure the same rows, so both hang the same
-    // way: a hung row wraps at the width left beside its indent.
-    let mut tables = None;
-    let galley = layout::hang_fitted(width, &spans.spans, |wrap| {
-        let mut job: LayoutJob =
-            layout::job_revealing(&tab.text, &spans.spans, tokens, font_size, wrap, &reveal);
-        tables = Some(layout::align_tables(
-            &mut job,
-            &spans.spans,
-            tokens,
-            &|piece, format| measure(ui, piece, format),
-        ));
-        layout::align_markers(&mut job, &spans.spans, &|piece, format| {
-            measure(ui, piece, format)
-        });
-        layout::image_rows(&mut job, &reserved);
-        ui.fonts(|fonts| fonts.layout_job(job))
-    });
-    let tables = tables.unwrap_or_default();
-    // In focus mode the chrome off the caret's line fades with the text.
-    let focus_line = focus.then(|| {
-        let from = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.start)));
-        let to = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.end)));
-        from.union(to)
-    });
-    decorations::paint(
-        ui,
-        origin,
-        &decorations::bands(&galley, &spans.spans, width, tokens, &tables),
-        tokens,
-        focus_line,
-    );
-    if let Some(found) = &page.found {
-        paint_matches(ui, origin, &galley, found, tokens);
-    }
-
-    let rows = reserved;
-    let layouter_spans = spans.clone();
-    let mut reparsed: Option<(String, Vec<markdown::Span>)> = None;
+    let mut spans = document_spans(ui.ctx(), id, tab, true);
     let mut layouter = |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let edited = text != &*layouter_spans.text;
-        let spans = if edited {
-            // TextEdit applies input before reporting `changed`; save the
-            // reparsed spans so the caller reuses them after `show`.
-            let parsed = parse_spans(text, source);
-            reparsed = Some((text.to_owned(), parsed));
-            reparsed
-                .as_ref()
-                .map_or(&[][..], |(_, spans)| spans.as_slice())
-        } else {
-            layouter_spans.spans.as_slice()
-        };
-        layout::hang_fitted(width, spans, |wrap| {
-            let mut job: LayoutJob =
-                layout::job_revealing(text, spans, tokens, font_size, wrap, &reveal);
-            layout::align_tables(&mut job, spans, tokens, &|piece, format| {
-                measure(ui, piece, format)
-            });
-            layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
-            // Reserved image rows refer to byte offsets of the text they were
-            // measured from, so they cannot be placed over a just-edited buffer.
-            if !edited {
-                layout::image_rows(&mut job, &rows);
-            }
-            if focus {
-                layout::dim_outside(&mut job, &reveal, tokens);
-            }
-            ui.fonts(|fonts| fonts.layout_job(job))
-        })
+        let mut job = layout::job_revealing(text, &[], tokens, font_size, width, &reveal);
+        if focus {
+            layout::dim_outside(&mut job, &reveal, tokens);
+        }
+        ui.fonts(|fonts| fonts.layout_job(job))
     };
-    // A read-only page hands egui an immutable `&str` buffer: the widget stays
-    // clickable (so text can be selected and copied) but every edit is a no-op.
     let mut readonly_text = tab.text.as_str();
     let text: &mut dyn TextBuffer = if page.readonly {
         &mut readonly_text
@@ -592,18 +479,10 @@ fn text_view(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
-    drop(layouter);
     let changed = !page.readonly && view.response.changed();
-    let mut spans = spans;
     if changed {
         tab.edited();
-        // Reuse the spans the layouter already computed on this keystroke frame.
-        spans = match reparsed {
-            Some((text, parsed)) if text == tab.text => {
-                store_reparsed_spans(ui.ctx(), id, tab, source, parsed)
-            }
-            _ => document_spans(ui.ctx(), id, tab, source),
-        };
+        spans = document_spans(ui.ctx(), id, tab, true);
     }
     // Ctrl/Cmd+click opens the link under the pointer, including on read-only
     // pages. Clicks without the command modifier keep placing the caret.
@@ -631,59 +510,8 @@ fn text_view(
     } else {
         ui.data_mut(|data| data.remove::<usize>(seen));
     }
-    if !changed {
-        draw_pictures(
-            ui,
-            &view.galley,
-            view.galley_pos,
-            &pictures.drawn,
-            width,
-            tokens,
-            images,
-        );
-        draw_formulas(
-            ui,
-            &view.galley,
-            view.galley_pos,
-            &formulas.drawn,
-            width,
-            tokens,
-            font_size,
-        );
-        if !source {
-            let s = crate::strings(page.lang);
-            if let Some((block_start, new_lang)) = decorations::code_block_controls(
-                ui,
-                id,
-                view.galley_pos,
-                &view.galley,
-                &spans.spans,
-                width,
-                tokens,
-                s.copy_code,
-                s.copied_code,
-                s.code_language_plain,
-                s.code_language_hint,
-                page.readonly,
-            ) && let Some(rewrite) =
-                decorations::rewrite_fence_language(&tab.text, block_start, &new_lang)
-            {
-                let old_line = char_index(&tab.text, rewrite.line.start)
-                    ..char_index(&tab.text, rewrite.line.end);
-                let selection = char_selection(ui.ctx(), id);
-                let adjusted = adjust_range_for_rewrite(
-                    selection.clone(),
-                    old_line,
-                    rewrite.old_chars,
-                    rewrite.new_chars,
-                );
-                let before_text = tab.text.clone();
-                tab.text = rewrite.text;
-                tab.edited();
-                store_page_cursor(ui.ctx(), id, adjusted.clone());
-                feed_undo(ui.ctx(), id, &before_text, selection, &tab.text, adjusted);
-            }
-        }
+    if !changed && let Some(found) = &page.found {
+        paint_matches(ui, view.galley_pos, &view.galley, found, tokens);
     }
     let clip = ui.clip_rect();
     let (caret, selection, _) = edit_cursor_rects(
@@ -1641,7 +1469,6 @@ fn segmented_view(
                     &mut selection_rect,
                     &mut caret_rect,
                     &mut caret_char,
-                    revision,
                     &mut render_caches,
                     &mut drag_geoms,
                 ) {
@@ -1839,7 +1666,6 @@ fn segment_editor(
     selection_rect: &mut Option<Rect>,
     caret_rect: &mut Option<Rect>,
     caret_char: &mut Option<usize>,
-    revision: u64,
     render_caches: &mut SegmentRenderCaches,
     drag_geoms: &mut Vec<DragGeom>,
 ) -> Option<Rect> {
@@ -1912,14 +1738,12 @@ fn segment_editor(
     let image_cache_entry = render_caches
         .images
         .entry(segment_key)
-        .or_insert_with(|| Arc::new(build_image_cache(original, &local_spans, revision)))
+        .or_insert_with(|| Arc::new(build_image_cache(original, &local_spans)))
         .clone();
     let tokens_hash = render_token_hash(tokens);
     let formula_cache_entry = match render_caches.formulas.get(&segment_key) {
         Some(cached)
-            if cached.revision == revision
-                && cached.font_size == font_size.to_bits()
-                && cached.tokens_hash == tokens_hash =>
+            if cached.font_size == font_size.to_bits() && cached.tokens_hash == tokens_hash =>
         {
             cached.clone()
         }
@@ -1930,7 +1754,6 @@ fn segment_editor(
                 &local_spans,
                 tokens,
                 font_size,
-                revision,
             ));
             render_caches.formulas.insert(segment_key, built.clone());
             built
@@ -3121,11 +2944,10 @@ struct CachedImage {
 }
 
 struct ImageCache {
-    revision: u64,
     images: Vec<CachedImage>,
 }
 
-fn build_image_cache(text: &str, spans: &[markdown::Span], revision: u64) -> ImageCache {
+fn build_image_cache(text: &str, spans: &[markdown::Span]) -> ImageCache {
     let mut images = Vec::new();
     for image in markdown::images(text) {
         let line = line_at(text, char_index(text, image.source.start));
@@ -3145,24 +2967,7 @@ fn build_image_cache(text: &str, spans: &[markdown::Span], revision: u64) -> Ima
             centered,
         });
     }
-    ImageCache { revision, images }
-}
-
-fn image_cache(
-    ctx: &egui::Context,
-    id: egui::Id,
-    tab: &Tab,
-    spans: &[markdown::Span],
-) -> Arc<ImageCache> {
-    let cache_id = id.with("image-cache");
-    if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<ImageCache>>(cache_id))
-        && cached.revision == tab.revision
-    {
-        return cached;
-    }
-    let cache = Arc::new(build_image_cache(&tab.text, spans, tab.revision));
-    ctx.data_mut(|data| data.insert_temp(cache_id, cache.clone()));
-    cache
+    ImageCache { images }
 }
 
 /// Draws the cached images that are not on the caret line. A file that cannot
@@ -3312,7 +3117,6 @@ struct PreparedFormula {
 }
 
 struct FormulaCache {
-    revision: u64,
     font_size: u32,
     tokens_hash: u64,
     formulas: Vec<PreparedFormula>,
@@ -3337,7 +3141,6 @@ fn build_formula_cache(
     spans: &[markdown::Span],
     tokens: &Tokens,
     font_size: f32,
-    revision: u64,
 ) -> FormulaCache {
     let margin = tokens.control.space_md;
     let color = style::color(tokens.colors.text);
@@ -3458,43 +3261,10 @@ fn build_formula_cache(
         });
     }
     FormulaCache {
-        revision,
         font_size: font_size.to_bits(),
         tokens_hash: render_token_hash(tokens),
         formulas,
     }
-}
-
-fn formula_cache(
-    ui: &Ui,
-    id: egui::Id,
-    tab: &Tab,
-    spans: &[markdown::Span],
-    tokens: &Tokens,
-    font_size: f32,
-) -> Arc<FormulaCache> {
-    let cache_id = id.with("formula-cache");
-    let tokens_hash = render_token_hash(tokens);
-    if let Some(cached) = ui
-        .ctx()
-        .data(|data| data.get_temp::<Arc<FormulaCache>>(cache_id))
-        && cached.revision == tab.revision
-        && cached.font_size == font_size.to_bits()
-        && cached.tokens_hash == tokens_hash
-    {
-        return cached;
-    }
-    let cache = Arc::new(build_formula_cache(
-        ui,
-        &tab.text,
-        spans,
-        tokens,
-        font_size,
-        tab.revision,
-    ));
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(cache_id, cache.clone()));
-    cache
 }
 
 /// Applies the caret line's reveal rule to cached formulas.
@@ -3520,7 +3290,7 @@ fn formulas(
     font_size: f32,
     reveal: &Range<usize>,
 ) -> Formulas {
-    let cache = build_formula_cache(ui, text, spans, tokens, font_size, 0);
+    let cache = build_formula_cache(ui, text, spans, tokens, font_size);
     formulas_cached(&cache, reveal)
 }
 
@@ -5480,7 +5250,6 @@ mod tests {
                 std::sync::Arc::new(super::CachedSpans {
                     revision: 1,
                     source_mode: false,
-                    text: std::sync::Arc::from("x"),
                     spans: std::sync::Arc::new(Vec::new()),
                     links: std::sync::Arc::new(Vec::new()),
                 }),
@@ -5602,7 +5371,6 @@ mod tests {
             })
             .expect("cached spans published");
         assert_eq!(cached.revision, tab.revision);
-        assert_eq!(&*cached.text, tab.text.as_str());
         assert_eq!(cached.links.len(), 1);
     }
 
