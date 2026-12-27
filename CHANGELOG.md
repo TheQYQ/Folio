@@ -67,7 +67,8 @@ and this project adheres to
   selections, redo clearing and the 100-step bound; `table_grid.rs` keeps the
   widget-facing wrappers. This is the first slice of the editor state
   unification; the universal block view is still pending.
-- Release workflow pins GitHub Actions to commit SHAs and Inno Setup to 6.4.0.
+- Release workflow pins GitHub Actions to commit SHAs; it uses the runner's
+  preinstalled Inno Setup 6 when present and falls back to choco 6.4.0.
 - File → Version History is now History & Recovery. The window shows saved
   versions plus autosave, latest recovery-backup status and any history
   snapshot error, while the startup recovery prompt keeps its explicit

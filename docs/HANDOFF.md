@@ -59,7 +59,7 @@
   - **验证**：workspace 测试 681 passed / 6 ignored（app 478、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）。
 
 - **2026-12-27：分发信任（Phase 6 可执行部分）。**
-  - `release.yml` 将 `checkout`/`rust-toolchain`/`rust-cache`/`upload-artifact`/`action-gh-release` 固定到 commit SHA，Inno Setup 固定到 6.4.0；新增 `SodaMD-<version>-portable.zip`（`SodaMD.exe`、`LICENSE`、`README.txt`、设置 `SODAMD_CONFIG_DIR` 到同目录 `config` 的 `SodaMD.cmd`），`SHA256SUMS.txt` 同时覆盖安装包与便携包，artifact 与 Release 附件同步包含 zip。
+  - `release.yml` 将 `checkout`/`rust-toolchain`/`rust-cache`/`upload-artifact`/`action-gh-release` 固定到 commit SHA，Inno Setup 优先使用 runner 预装的 6.x（当前 6.7.1），缺失时回退到 choco 6.4.0；新增 `SodaMD-<version>-portable.zip`（`SodaMD.exe`、`LICENSE`、`README.txt`、设置 `SODAMD_CONFIG_DIR` 到同目录 `config` 的 `SodaMD.cmd`），`SHA256SUMS.txt` 同时覆盖安装包与便携包，artifact 与 Release 附件同步包含 zip。
   - 新增可选签名步骤：配置 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` secrets 时用 `signtool` 对 `sodamd.exe`（打包前）和安装包签名并 `verify`；未配置时跳过并在日志提示。
   - **未验证**：本地未执行 release workflow dry-run、未在干净 Windows VM 安装/校验签名（无证书）；actionlint v1.7.12 已对 `release.yml` 校验通过（见 2026-12-27 首条）；需在 GitHub 上手动触发 workflow 复核产物。
   - **状态**：Phase 6 中依赖证书/外部环境的部分保持待验证。

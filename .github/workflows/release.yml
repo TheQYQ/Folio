@@ -106,8 +106,19 @@ jobs:
           & $signtool.FullName verify /pa 'target\release\sodamd.exe'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath $pfx -Force
-      - name: Install Inno Setup
-        run: choco install innosetup --version=6.4.0 --no-progress -y
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (Test-Path -LiteralPath $iscc) {
+            $version = (Get-Item -LiteralPath $iscc).VersionInfo.ProductVersion
+            if (-not $version.StartsWith('6.')) { throw "Inno Setup 6 is required, found $version" }
+            Write-Host "Using preinstalled Inno Setup $version"
+          } else {
+            choco install innosetup --version=6.4.0 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path -LiteralPath $iscc)) { throw 'Inno Setup 6 compiler was not installed' }
+          }
       - name: Package the installer
         shell: pwsh
         env:
