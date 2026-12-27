@@ -745,6 +745,9 @@ struct Shell {
     titled: Option<u64>,
     /// Decoded images, kept for the life of the app.
     images: editor::images::Images,
+    /// Images inserted by this session, so undoing the insert can remove the
+    /// copied asset (and redo can restore it).
+    inserted_assets: Vec<InsertedAsset>,
     /// The find bar.
     find: Find,
     /// The folder-wide search window.
@@ -809,6 +812,16 @@ struct Shell {
     asset_scan_gen: u64,
     /// True while an unused-image scan is running in the background.
     asset_scanning: bool,
+}
+
+/// An image copied into a document by this session.
+#[derive(Clone, Debug)]
+struct InsertedAsset {
+    tab_id: u64,
+    document: PathBuf,
+    path: PathBuf,
+    snippet: String,
+    quarantined: Option<PathBuf>,
 }
 
 /// Outcome of the latest recovery snapshot attempt.
@@ -905,6 +918,7 @@ impl Shell {
             settings: false,
             titled: None,
             images: editor::images::Images::default(),
+            inserted_assets: Vec::new(),
             find: Find::default(),
             search: FolderSearch::default(),
             palette: Palette::default(),
@@ -1274,13 +1288,21 @@ impl Shell {
         let Some(tab) = self.active_tab() else {
             return;
         };
-        if editor::edit_id(tab.id) != id {
+        let tab_id = tab.id;
+        if editor::edit_id(tab_id) != id {
             return;
         }
         let markdown = image_markdown(Some(document), saved);
         let selection = editor::selection(ctx, id);
         let outcome = insert_at(&tab.text, selection, &markdown);
         self.apply_outcome(ctx, Some(outcome));
+        self.inserted_assets.push(InsertedAsset {
+            tab_id,
+            document: document.to_path_buf(),
+            path: saved.to_path_buf(),
+            snippet: markdown,
+            quarantined: None,
+        });
     }
 
     /// Ctrl+V with an image-only clipboard saves a PNG beside the document and
@@ -1290,15 +1312,21 @@ impl Shell {
     /// `Event::Paste(text)`, but drops it entirely when the clipboard has no
     /// text. Image-only clipboard paste therefore only leaves the V keyup.
     fn is_image_paste_release(event: &Event) -> bool {
-        matches!(
-            event,
+        match event {
             Event::Key {
                 key: Key::V,
                 pressed: false,
                 modifiers,
                 ..
-            } if modifiers.command && !modifiers.shift && !modifiers.alt
-        )
+            } => modifiers.command && !modifiers.shift && !modifiers.alt,
+            Event::Key {
+                key: Key::Insert,
+                pressed: false,
+                modifiers,
+                ..
+            } => modifiers.shift && !modifiers.ctrl && !modifiers.command && !modifiers.alt,
+            _ => false,
+        }
     }
 
     /// Wraps non-empty selections on delimiter typing or web URL paste.
@@ -1819,6 +1847,8 @@ impl Shell {
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
         self.autosave_failed.remove(&removed.id);
+        self.inserted_assets
+            .retain(|asset| asset.tab_id != removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
             Ordering::Greater => Some(active - 1),
             Ordering::Equal if self.tabs.is_empty() => None,
@@ -4587,18 +4617,81 @@ impl Shell {
         if self.readonly {
             return;
         }
-        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
+        let Some(index) = self.active else {
             return;
         };
-        let id = editor::edit_id(tab.id);
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let (tab_id, id, before_text) = (tab.id, editor::edit_id(tab.id), tab.text.clone());
         if !editor::history_step(ctx, id, &mut tab.text, redo) {
             return;
         }
-        self.edit_history_cache = None;
         tab.edited();
+        let after_text = tab.text.clone();
         let selection = editor::selection(ctx, id);
-        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
+        self.edit_history_cache = None;
+        self.jump = Some(editor::Jump::Range(byte_range(&after_text, selection)));
         self.focus = true;
+        if redo {
+            self.restore_undone_images(tab_id, &after_text);
+        } else {
+            self.quarantine_undone_images(tab_id, &before_text, &after_text);
+        }
+    }
+
+    /// Moves assets inserted by this session out of the document's assets
+    /// directory when an undo removes their reference, keeping them
+    /// recoverable and restorable by redo.
+    fn quarantine_undone_images(&mut self, tab_id: u64, before: &str, after: &str) {
+        for asset in &mut self.inserted_assets {
+            if asset.tab_id != tab_id || asset.quarantined.is_some() {
+                continue;
+            }
+            if !before.contains(&asset.snippet) || after.contains(&asset.snippet) {
+                continue;
+            }
+            if !asset.path.is_file() {
+                continue;
+            }
+            let Ok(done) =
+                sodamd_fs::quarantine_images(&asset.document, std::slice::from_ref(&asset.path))
+            else {
+                continue;
+            };
+            if let Some(name) = asset.path.file_name() {
+                asset.quarantined = Some(done.directory.join(name));
+            }
+        }
+    }
+
+    /// Restores an asset quarantined by [`Self::quarantine_undone_images`]
+    /// when redo puts its reference back in the document.
+    fn restore_undone_images(&mut self, tab_id: u64, after: &str) {
+        for asset in &mut self.inserted_assets {
+            if asset.tab_id != tab_id {
+                continue;
+            }
+            let Some(backup) = asset.quarantined.clone() else {
+                continue;
+            };
+            if !after.contains(&asset.snippet) {
+                continue;
+            }
+            if asset.path.exists() {
+                asset.quarantined = None;
+                continue;
+            }
+            if let Some(parent) = asset.path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::rename(&backup, &asset.path).is_ok() {
+                if let Some(directory) = backup.parent() {
+                    let _ = std::fs::remove_dir(directory);
+                }
+                asset.quarantined = None;
+            }
+        }
     }
 
     /// Runs a palette command; the menus offer the same actions.
@@ -6054,30 +6147,52 @@ mod tests {
     }
 
     #[test]
-    fn image_paste_recognizes_only_command_v_keyup() {
+    fn image_paste_recognizes_only_command_v_or_shift_insert_keyup() {
         let ctrl = egui::Modifiers {
             command: true,
             ..egui::Modifiers::CTRL
         };
-        let key = |pressed, modifiers| egui::Event::Key {
-            key: Key::V,
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
             physical_key: None,
             pressed,
             repeat: false,
             modifiers,
         };
-        assert!(Shell::is_image_paste_release(&key(false, ctrl)));
-        assert!(!Shell::is_image_paste_release(&key(true, ctrl)));
+        assert!(Shell::is_image_paste_release(&key(Key::V, false, ctrl)));
+        assert!(!Shell::is_image_paste_release(&key(Key::V, true, ctrl)));
         assert!(!Shell::is_image_paste_release(&key(
+            Key::V,
             false,
             egui::Modifiers::NONE
         )));
         assert!(!Shell::is_image_paste_release(&key(
+            Key::V,
             false,
             egui::Modifiers {
                 shift: true,
                 ..ctrl
             }
+        )));
+        assert!(Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::SHIFT
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            true,
+            egui::Modifiers::SHIFT
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::NONE
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::SHIFT | egui::Modifiers::CTRL
         )));
     }
 
@@ -6464,6 +6579,48 @@ mod tests {
 
         assert_eq!(shell.tabs[0].text, "before ![pic](notes.assets/pic.png)");
         assert!(shell.tabs[0].is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undoing_image_insert_quarantines_asset_and_redo_restores_it() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-image-undo-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(dir.join("notes.assets")).unwrap();
+        let document = dir.join("notes.md");
+        let image = dir.join("notes.assets").join("pic.png");
+        std::fs::write(&document, "before").unwrap();
+        std::fs::write(&image, [1, 2, 3]).unwrap();
+
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let (mut shell, id) = shell_with_tab(72, "before");
+        shell.tabs[0].path = Some(document.clone());
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        let _ = ctx.run(raw_input(Vec::new()), |ctx| {
+            editor::select_chars(ctx, id, 6..6, false);
+            shell.insert_local_image(ctx, id, &document, &image);
+        });
+        let inserted = shell.tabs[0].text.clone();
+        assert_eq!(inserted, "before![pic](notes.assets/pic.png)");
+        assert!(image.is_file());
+
+        shell.history(&ctx, false);
+        assert_eq!(shell.tabs[0].text, "before");
+        assert!(!image.exists(), "undo should remove the asset from .assets");
+        assert!(
+            dir.join("notes.assets").join(".sodamd-trash").exists(),
+            "the asset is kept in quarantine"
+        );
+
+        shell.history(&ctx, true);
+        assert_eq!(shell.tabs[0].text, inserted);
+        assert!(image.is_file(), "redo should restore the quarantined asset");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
