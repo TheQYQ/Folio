@@ -1985,7 +1985,12 @@ impl Shell {
             return;
         };
         self.export_status = Some(strings(self.lang).exporting_pdf.into());
-        let style = pdf_export::PdfStyle::from_tokens(&self.tokens);
+        let style = pdf_export::PdfStyle::from_settings(
+            &self.tokens,
+            self.font_size,
+            self.line_height,
+            self.content_width,
+        );
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
@@ -2030,7 +2035,12 @@ impl Shell {
                 .unwrap_or(0)
         ));
         self.export_status = Some(strings(self.lang).exporting_pdf.into());
-        let style = pdf_export::PdfStyle::from_tokens(&self.tokens);
+        let style = pdf_export::PdfStyle::from_settings(
+            &self.tokens,
+            self.font_size,
+            self.line_height,
+            self.content_width,
+        );
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
