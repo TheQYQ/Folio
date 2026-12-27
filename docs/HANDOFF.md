@@ -10,6 +10,11 @@
 
 ## 近期变更（2026-12-20 → 2026-12-27）
 
+- **2026-12-27：纯正文 5MB release 基线实测与 actionlint 验证。**
+  - release（`develop@5fd9e80`，SHA-256 `0d039476…`）7 样本测量：`file-5mb` 启动中位 972.8 ms、settle 102.1 MiB、关闭中位 1295 ms；`file-plain-5mb` **7/7 超时（30 s 内无可见窗口，被脚本强杀）**，确认无表格大文档仍走整页 `text_view` 是未解决缺口；其余场景正常。报告与证据：`docs/benchmarks/2026-12-27-plain-editor-baseline.md` 及 `docs/benchmarks/data/2026-12-27-plain-editor-*`；同步 `docs/benchmarks/README.md`。
+  - 用 actionlint v1.7.12 对 `.github/workflows/release.yml` 校验通过（`actionlint=0`），此前“未安装 actionlint”的限制解除；GitHub 侧 release dry-run 与签名仍需证书/远端执行，未做。
+  - `file-5mb` 关闭中位数 1295 ms 高于 2026-12-24 报告的约 102 ms，原因未查明，待后续 A/B 复核。
+
 - **2026-12-27：分段文档的 Enter 列表续写修复。**
   - `handle_enter` 不再一律拒绝分段模式：分段文本段聚焦时通过 `has_text_focus` 判断，并用 `commands::continue_block` + `commit_external_edit` 续写列表/任务/引用标记（表格单元格不触发）；新增 golden 测试 `enter_continues_a_list_in_a_segmented_document`。
   - workspace 测试 691 passed / 6 ignored（app 488、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）。
@@ -36,7 +41,7 @@
 - **2026-12-27：分发信任（Phase 6 可执行部分）。**
   - `release.yml` 将 `checkout`/`rust-toolchain`/`rust-cache`/`upload-artifact`/`action-gh-release` 固定到 commit SHA，Inno Setup 固定到 6.4.0；新增 `SodaMD-<version>-portable.zip`（`SodaMD.exe`、`LICENSE`、`README.txt`、设置 `SODAMD_CONFIG_DIR` 到同目录 `config` 的 `SodaMD.cmd`），`SHA256SUMS.txt` 同时覆盖安装包与便携包，artifact 与 Release 附件同步包含 zip。
   - 新增可选签名步骤：配置 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` secrets 时用 `signtool` 对 `sodamd.exe`（打包前）和安装包签名并 `verify`；未配置时跳过并在日志提示。
-  - **未验证**：本地未执行 release workflow dry-run、未在干净 Windows VM 安装/校验签名（无证书），也未运行 actionlint（本机未安装）；需在 GitHub 上手动触发 workflow 复核。
+  - **未验证**：本地未执行 release workflow dry-run、未在干净 Windows VM 安装/校验签名（无证书）；actionlint v1.7.12 已对 `release.yml` 校验通过（见 2026-12-27 首条）；需在 GitHub 上手动触发 workflow 复核产物。
   - **状态**：Phase 6 中依赖证书/外部环境的部分保持待验证。
 
 - **2026-12-27：导出一致性（Phase 5）。**

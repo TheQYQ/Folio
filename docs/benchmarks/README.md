@@ -9,6 +9,7 @@
 | 2026-12-23 | [release 启动、5MB 根因与干净关闭快路径](2026-12-23-release-profile.md) | 0.3.1 / `8ed8e1d` / release | [startup CSV](data/2026-12-23-release-startup-samples.csv)、[closefast CSV](data/2026-12-23-closefast-startup-samples.csv) · [summary JSON](data/2026-12-23-release-summary.json) · [关闭 A/B](data/2026-12-23-close-ab.txt) |
 | 2026-12-24 | [分段视口虚拟化：5MB 启动、内存与关闭](2026-12-24-viewport-virtualization.md) | 0.3.1 / `perf/viewport-virtualization`（基于 `5bb1b28`）/ release | [startup CSV](data/2026-12-24-viewport-startup-samples.csv) · [summary JSON](data/2026-12-24-viewport-summary.json) · [A/B CSV](data/2026-12-24-viewport-ab.csv) · [A/B 说明](data/2026-12-24-viewport-ab.txt) |
 | 2026-12-24 | [视口虚拟化后的 P1 启动重绘复核](2026-12-24-p1-recheck.md) | 0.3.1 / `perf/next-round`（基于 `52a351c`，临时 trace release，仅用于帧结构）/ release | [逐帧 CSV](data/2026-12-24-p1-recheck-frames.csv) |
+| 2026-12-27 | [纯正文 5MB 启动基线与表格对照](2026-12-27-plain-editor-baseline.md) | 0.4.1 / `develop@5fd9e80` / release | [startup CSV](data/2026-12-27-plain-editor-startup-samples.csv) · [summary JSON](data/2026-12-27-plain-editor-summary.json) · [summary MD](data/2026-12-27-plain-editor-summary.md) |
 
 ## 约定
 

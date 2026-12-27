@@ -1,0 +1,330 @@
+{
+  "source_csv": "C:\\Users\\lyg\\AppData\\Local\\Temp\\tmp.BdU0S5cGmA\\results\\startup-samples.csv",
+  "run_ids": [
+    "20261227-130628-66931f"
+  ],
+  "measured_rows": 49,
+  "valid_rows": 42,
+  "failures": [
+    {
+      "scenario": "file-plain-5mb",
+      "sample": "1",
+      "error": "timeout waiting for visible main window after 30000 ms"
+    },
+    {
+      "scenario": "file-plain-5mb",
+      "sample": "2",
+      "error": "timeout waiting for visible main window after 30000 ms"
+    },
+    {
+      "scenario": "file-plain-5mb",
+      "sample": "3",
+      "error": "timeout waiting for visible main window after 30000 ms"
+    },
+    {
+      "scenario": "file-plain-5mb",
+      "sample": "4",
+      "error": "timeout waiting for visible main window after 30000 ms"
+    },
+    {
+      "scenario": "file-plain-5mb",
+      "sample": "5",
+      "error": "timeout waiting for visible main window after 30000 ms"
+    },
+    {
+      "scenario": "file-plain-5mb",
+      "sample": "6",
+      "error": "timeout waiting for visible main window after 30000 ms"
+    },
+    {
+      "scenario": "file-plain-5mb",
+      "sample": "7",
+      "error": "timeout waiting for visible main window after 30000 ms"
+    }
+  ],
+  "close_modes": {
+    "WM_CLOSE": 42,
+    "force-killed-own-no-window": 7
+  },
+  "forced_close_count": 7,
+  "windows_sampled": [
+    "SodaMD",
+    "bench-100kb.md - SodaMD",
+    "bench-1mb.md - SodaMD",
+    "bench-2.5mb.md - SodaMD",
+    "bench-5mb.md - SodaMD"
+  ],
+  "scenarios": [
+    {
+      "scenario": "empty",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 260.525,
+        "min": 236.703,
+        "max": 287.55
+      },
+      "ready_ws_mib": {
+        "median": 66.75,
+        "min": 66.676,
+        "max": 66.828
+      },
+      "settled_ws_mib": {
+        "median": 69.387,
+        "min": 69.344,
+        "max": 69.453
+      },
+      "peak_ws_mib": {
+        "median": 69.387,
+        "min": 69.344,
+        "max": 69.453
+      },
+      "ready_commit_mib": {
+        "median": 66.426,
+        "min": 65.738,
+        "max": 67.016
+      },
+      "settled_commit_mib": {
+        "median": 66.078,
+        "min": 65.84,
+        "max": 67.125
+      },
+      "close_ms": {
+        "median": 93.0,
+        "min": 82.0,
+        "max": 98.0
+      },
+      "titles_settled": [
+        "SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-100kb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 289.157,
+        "min": 264.372,
+        "max": 295.629
+      },
+      "ready_ws_mib": {
+        "median": 76.562,
+        "min": 76.418,
+        "max": 76.699
+      },
+      "settled_ws_mib": {
+        "median": 104.82,
+        "min": 104.547,
+        "max": 104.969
+      },
+      "peak_ws_mib": {
+        "median": 106.234,
+        "min": 106.113,
+        "max": 106.5
+      },
+      "ready_commit_mib": {
+        "median": 75.609,
+        "min": 75.18,
+        "max": 76.559
+      },
+      "settled_commit_mib": {
+        "median": 95.852,
+        "min": 94.848,
+        "max": 98.164
+      },
+      "close_ms": {
+        "median": 106.0,
+        "min": 87.0,
+        "max": 108.0
+      },
+      "titles_settled": [
+        "bench-100kb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-1mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 420.308,
+        "min": 381.607,
+        "max": 426.352
+      },
+      "ready_ws_mib": {
+        "median": 80.738,
+        "min": 80.25,
+        "max": 80.859
+      },
+      "settled_ws_mib": {
+        "median": 104.852,
+        "min": 104.32,
+        "max": 108.441
+      },
+      "peak_ws_mib": {
+        "median": 107.246,
+        "min": 106.875,
+        "max": 108.441
+      },
+      "ready_commit_mib": {
+        "median": 80.914,
+        "min": 79.488,
+        "max": 81.656
+      },
+      "settled_commit_mib": {
+        "median": 97.766,
+        "min": 95.453,
+        "max": 102.105
+      },
+      "close_ms": {
+        "median": 97.0,
+        "min": 84.0,
+        "max": 111.0
+      },
+      "titles_settled": [
+        "bench-1mb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-2.5mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 610.805,
+        "min": 600.808,
+        "max": 632.208
+      },
+      "ready_ws_mib": {
+        "median": 87.258,
+        "min": 87.172,
+        "max": 87.539
+      },
+      "settled_ws_mib": {
+        "median": 108.691,
+        "min": 108.453,
+        "max": 109.453
+      },
+      "peak_ws_mib": {
+        "median": 113.59,
+        "min": 113.352,
+        "max": 113.961
+      },
+      "ready_commit_mib": {
+        "median": 87.082,
+        "min": 86.16,
+        "max": 87.395
+      },
+      "settled_commit_mib": {
+        "median": 100.266,
+        "min": 99.43,
+        "max": 101.098
+      },
+      "close_ms": {
+        "median": 103.0,
+        "min": 92.0,
+        "max": 109.0
+      },
+      "titles_settled": [
+        "bench-2.5mb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-5mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 972.823,
+        "min": 958.097,
+        "max": 1002.276
+      },
+      "ready_ws_mib": {
+        "median": 99.473,
+        "min": 99.309,
+        "max": 99.566
+      },
+      "settled_ws_mib": {
+        "median": 102.098,
+        "min": 101.184,
+        "max": 102.594
+      },
+      "peak_ws_mib": {
+        "median": 107.215,
+        "min": 107.109,
+        "max": 107.668
+      },
+      "ready_commit_mib": {
+        "median": 99.242,
+        "min": 98.758,
+        "max": 100.445
+      },
+      "settled_commit_mib": {
+        "median": 99.77,
+        "min": 97.938,
+        "max": 100.719
+      },
+      "close_ms": {
+        "median": 1295.0,
+        "min": 1282.0,
+        "max": 1317.0
+      },
+      "titles_settled": [
+        "bench-5mb.md - SodaMD"
+      ]
+    },
+    {
+      "scenario": "file-plain-5mb",
+      "n_total": 7,
+      "n_valid": 0,
+      "startup_ms": null,
+      "ready_ws_mib": null,
+      "settled_ws_mib": null,
+      "peak_ws_mib": null,
+      "ready_commit_mib": null,
+      "settled_commit_mib": null,
+      "close_ms": null,
+      "titles_settled": []
+    },
+    {
+      "scenario": "dir-1000",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 251.727,
+        "min": 239.843,
+        "max": 274.758
+      },
+      "ready_ws_mib": {
+        "median": 67.664,
+        "min": 67.594,
+        "max": 67.73
+      },
+      "settled_ws_mib": {
+        "median": 81.344,
+        "min": 80.891,
+        "max": 81.48
+      },
+      "peak_ws_mib": {
+        "median": 81.918,
+        "min": 81.824,
+        "max": 82.09
+      },
+      "ready_commit_mib": {
+        "median": 67.371,
+        "min": 65.969,
+        "max": 68.086
+      },
+      "settled_commit_mib": {
+        "median": 78.363,
+        "min": 77.145,
+        "max": 79.688
+      },
+      "close_ms": {
+        "median": 99.0,
+        "min": 92.0,
+        "max": 111.0
+      },
+      "titles_settled": [
+        "SodaMD"
+      ]
+    }
+  ]
+}
