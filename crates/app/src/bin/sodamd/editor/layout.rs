@@ -587,6 +587,7 @@ pub fn hang_fitted(
         return hung;
     }
     let mut best = hung;
+    let mut best_raw = raw.clone();
     let mut best_over = hang_overflow(&raw, &best, width);
     let mut wrap = width;
     let mut shift = hang_shift(&raw, &best, width);
@@ -610,8 +611,23 @@ pub fn hang_fitted(
         best_over = over;
         wrap = next;
         shift = hang_shift(&raw, &best, width);
+        best_raw = raw;
+    }
+    // An ultra-narrow page cannot fit the hanging indent at all. Keep the
+    // un-hung layout when it overflows less so the marker and continuation
+    // rows stay inside the available width instead of being pushed right.
+    if best_over > 0.0 && row_overflow(&best_raw, width) < row_overflow(&best, width) {
+        return best_raw;
     }
     best
+}
+
+fn row_overflow(galley: &Galley, width: f32) -> f32 {
+    galley
+        .rows
+        .iter()
+        .map(|row| row.rect.max.x - width)
+        .fold(0.0, f32::max)
 }
 
 /// How far the rows [`hang`] moved end past `width` (negative when they fit).
@@ -2313,7 +2329,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_that_does_not_improve_ends_the_retries() {
+    fn a_layout_that_does_not_improve_falls_back_to_the_unhung_rows() {
         use std::cell::Cell;
 
         let text = "- one two three four five six seven eight nine ten eleven twelve";
@@ -2326,10 +2342,7 @@ mod tests {
             raw.clone()
         });
         assert_eq!(calls.get(), 2, "one retry, then the same overflow ends it");
-        assert!(
-            galley.rows.iter().any(|row| row.rect.max.x > width),
-            "the best attempt is kept when no retry fits better"
-        );
+        assert_fits(&galley, width);
     }
 
     #[test]

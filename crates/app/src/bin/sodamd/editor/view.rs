@@ -112,7 +112,8 @@ pub fn page_padding(available: Vec2, tokens: &Tokens) -> Margin {
         available.x,
         layout.content_max_width * 0.5..=layout.content_max_width,
         control.space_xl..=layout.content_pad_x,
-    );
+    )
+    .min((available.x - 2.0).max(0.0) / 2.0);
     let line = tokens.typography.body * tokens.typography.line_height_body;
     let rest = layout.content_pad_top + layout.content_pad_bottom;
     let air = egui::remap_clamp(
@@ -3519,6 +3520,12 @@ mod tests {
             short.bottom >= tokens.control.space_xl * 2.0
                 && short.bottom < layout.content_pad_bottom
         );
+        // A page narrower than its own padding never gets negative content:
+        // the side padding yields instead.
+        for width in [0.0, 8.0, 24.0, 64.0] {
+            let tiny = page_padding(Vec2::new(width, 100.0), &tokens);
+            assert!(tiny.left + tiny.right <= width.max(0.0) + 0.01, "{width}");
+        }
     }
 
     #[test]
@@ -3736,7 +3743,7 @@ mod tests {
         let mut undoer = state.undoer();
         undoer.add_undo(&(
             CCursorRange::one(CCursor::new(1)),
-            "beta gamma\n".to_owned(),
+            "\nbeta gamma".to_owned(),
         ));
         undoer.add_undo(&(
             CCursorRange::one(CCursor::new(local.chars().count())),
@@ -3750,7 +3757,7 @@ mod tests {
 
         assert_eq!(history_available(&ctx, id, &text), (true, false));
         assert!(history_step(&ctx, id, &mut text, false));
-        assert_eq!(text, format!("{}beta gamma\n", &text0[..global.start]));
+        assert_eq!(text, format!("{}\nbeta gamma", &text0[..global.start]));
         assert_eq!(super::selection(&ctx, id), start + 1..start + 1);
         // Two states only: this undo reached the oldest one.
         assert_eq!(history_available(&ctx, id, &text), (false, true));
