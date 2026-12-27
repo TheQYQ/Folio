@@ -201,6 +201,28 @@ fn external_format_command_is_undoable_from_both_surfaces() {
 }
 
 #[test]
+fn leaving_segmented_view_drops_stale_document_history() {
+    let mut harness = Harness::new(341, "alpha\n\nbeta", PageSpec::segmented());
+    let end = harness.shell.tabs[0].text.chars().count();
+    harness.select(end..end, true);
+    harness.frame(vec![]);
+    harness.frame(vec![Event::Text("!".into())]);
+    assert!(harness.snapshot().history.0, "typing leaves an undo step");
+    assert!(harness.is_segmented());
+
+    harness.spec.source = true;
+    harness.frame(vec![]);
+    assert!(!harness.is_segmented());
+    harness.spec.source = false;
+    harness.frame(vec![]);
+    assert!(harness.is_segmented());
+    assert!(
+        !harness.snapshot().history.0,
+        "stale segmented history must not survive a source-mode round trip"
+    );
+}
+
+#[test]
 fn cjk_text_and_selection_survive_both_surfaces() {
     for (id, spec) in [(331, PageSpec::page()), (332, PageSpec::segmented())] {
         let mut harness = Harness::new(id, "中文 **加粗**", spec);

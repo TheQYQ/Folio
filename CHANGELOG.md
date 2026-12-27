@@ -32,6 +32,10 @@ and this project adheres to
 
 ### Changed
 
+- Leaving the segmented editor surface for page/source mode now clears its
+  document-level undo stack (`clear_document_history`), so a source-mode round
+  trip cannot report stale undo availability after editing outside the
+  segmented widgets.
 - Extracted the segmented editor's document-level undo/redo stacks into
   `editor/history.rs` (`DocumentHistory`), with direct tests for undo/redo
   selections, redo clearing and the 100-step bound; `table_grid.rs` keeps the

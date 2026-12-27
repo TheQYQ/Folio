@@ -488,6 +488,7 @@ fn text_view(
             store_page_cursor(ui.ctx(), id, range.start.min(chars)..range.end.min(chars));
         }
         table_grid::invalidate(ui.ctx(), id, None);
+        table_grid::clear_document_history(ui.ctx(), id);
         grid = table_grid::load_state(ui.ctx(), id);
         // A pending pick from the segmented widgets must not outrank the
         // caret in the plain page after a source-mode round trip.

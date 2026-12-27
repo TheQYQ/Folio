@@ -234,6 +234,17 @@ pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) 
     store_state(ctx, id, state);
 }
 
+/// Drops the segmented document history when the page surface takes over.
+///
+/// Page/source edits use the page widget's own undoer, so keeping the
+/// segmented delta stack would make undo look available while its steps refer
+/// to text that has since changed.
+pub(super) fn clear_document_history(ctx: &egui::Context, id: Id) {
+    let mut state = load_state(ctx, id);
+    state.document_history = DocumentHistory::default();
+    store_state(ctx, id, state);
+}
+
 pub fn reset(ctx: &egui::Context, id: Id) {
     let prev = load_state(ctx, id);
     purge_tracked(ctx, prev.tracked);
