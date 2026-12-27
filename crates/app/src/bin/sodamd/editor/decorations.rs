@@ -53,8 +53,8 @@ pub struct Band {
 /// The bands for the block spans in `spans`, in galley space: the text origin
 /// is (0, 0). Code and quote bands use the left gutter beside the text, so
 /// their rects may begin left of 0; they stay inside the page padding.
-/// `tables` is the column geometry [`super::layout::align_tables`] laid out for
-/// the same text: the table lines come from it, not from the drawn glyphs.
+/// `tables` is the column geometry (`layout::TableColumns`) laid out for the
+/// same text: the table lines come from it, not from the drawn glyphs.
 pub fn bands(
     galley: &Galley,
     spans: &[Span],
