@@ -1806,7 +1806,7 @@ fn segment_editor(
     decorations::paint(
         ui,
         origin,
-        &decorations::bands(&galley, &local_spans, width, tokens, &[]),
+        &decorations::bands(&galley, &local_spans, width, tokens),
         tokens,
         focus_line,
     );

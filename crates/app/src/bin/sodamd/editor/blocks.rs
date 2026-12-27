@@ -1,4 +1,4 @@
-//! Spike prototype: top-level block ranges for the universal block view.
+//! Top-level block ranges for the virtual block view.
 //!
 //! The ranges cover the whole document in order, without gaps or overlap.
 //! Gaps between parser blocks (blank lines) attach to the preceding block, and
@@ -10,10 +10,6 @@ use std::ops::Range;
 use pulldown_cmark::{Event, Options, Parser};
 
 /// Splits `text` into ordered, gapless, non-overlapping top-level blocks.
-///
-/// This is the Phase 3 spike artifact; the virtual block view will consume it
-/// once cross-block selection is validated.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn blocks(text: &str) -> Vec<Range<usize>> {
     if text.is_empty() {
         return Vec::new();
