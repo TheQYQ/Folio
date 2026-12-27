@@ -1315,43 +1315,6 @@ mod tests {
         }
     }
 
-    /// Each character's laid-out horizontal extent, parallel to `text.chars()`;
-    /// line breaks have no glyph. Test-only now: the table lines come from the
-    /// column geometry, and this is how a test checks they clear the glyphs.
-    fn glyph_bounds(galley: &Galley) -> Vec<Option<(f32, f32)>> {
-        let mut glyphs = galley.rows.iter().flat_map(|row| row.glyphs.iter());
-        galley
-            .text()
-            .chars()
-            .map(|chr| {
-                if chr == '\n' {
-                    None
-                } else {
-                    glyphs
-                        .next()
-                        .map(|glyph| (glyph.pos.x, glyph.pos.x + glyph.advance_width))
-                }
-            })
-            .collect()
-    }
-
-    /// The horizontal extent of the laid-out glyphs of `range`.
-    fn cell_bounds(
-        text: &str,
-        glyphs: &[Option<(f32, f32)>],
-        range: &Range<usize>,
-    ) -> Option<(f32, f32)> {
-        let start = text.get(..range.start)?.chars().count();
-        let end = text.get(..range.end)?.chars().count();
-        let mut left = f32::INFINITY;
-        let mut right = f32::NEG_INFINITY;
-        for (x0, x1) in glyphs.get(start..end)?.iter().flatten() {
-            left = left.min(*x0);
-            right = right.max(*x1);
-        }
-        (left <= right).then_some((left, right))
-    }
-
     #[test]
     fn no_block_spans_no_bands() {
         let text = "plain words\n";
