@@ -15,12 +15,18 @@ SodaMD 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完�
   表格网格编辑与表格工具栏、可点击的任务列表复选框、GFM 提示块（`> [!NOTE]` 等）、YAML front matter 卡片、
   图片预览（菜单、Ctrl+V / Shift+Insert 或拖入的本地图片存到同级 `<文件名>.assets/`），
   以及把未引用图片移入 `<文件名>.assets/.sodamd-trash/` 的清理入口（移动而非删除），
-  以及支持行内与展示公式的 TeX 子集排版
-  （包含矩阵、`cases`、`aligned`/`split` 等环境，`\overset`/`\phantom`/`\substack` 等常用命令，以及表格单元格内整行围栏的多行 `$$...$$` 展示公式）。
+  以及支持行内与展示公式的 TeX 排版：内置 TeX 子集包含矩阵、`cases`、`aligned`/`split` 等环境，
+  `\overset`/`\phantom`/`\substack` 等常用命令，以及表格单元格内整行围栏的多行 `$$...$$` 展示公式；
+  检测到本机 TeX Live 时优先用 TeX Live 渲染完整公式。
+- **LaTeX / TeX Live（可选）**：不捆绑 TeX Live，自动检测 PATH、常见目录或设置中指定的可执行文件目录；
+  Markdown 公式优先由 `latex` + `dvipng` 渲染并缓存，未安装或失败时回退内置子集。设置中可配置 TeX Live
+  目录、公式导言区（加载 TeX Live 宏包/宏）与文档引擎；`.tex` 文件可在打开对话框、工作区树与搜索中使用，
+  以纯文本源码编辑，通过 File 菜单 / 命令面板 / `Ctrl+Shift+L` 编译并在系统默认 PDF 查看器中预览，
+  错误诊断与日志显示在应用内。HTML/PDF 导出也会内嵌 TeX Live 渲染的公式（无 TeX 时保留源码）。
 - **专注写作**：源码模式、专注模式、打字机模式与只读模式；撤销/重做、查找替换，
   列表、任务和引用的 Enter 续写与悬挂缩进，以及编辑器右键菜单、选区浮动格式条
   （行内格式与列表/任务/引用转换）、行首 `/` 快捷插入块与输入定界符自动包裹选区。
-- **工作区与导航**：可拖动排序的多标签页、多窗口、文件树、随滚动同步的文档大纲、命令面板（70 条命令）、
+- **工作区与导航**：可拖动排序的多标签页、多窗口、文件树、随滚动同步的文档大纲、命令面板（71 条命令）、
   跨文件搜索、版本历史、最近文件与拖放打开。
 - **导出与打印**：GFM HTML 导出跟随当前主题与排版设置（可将本地图片内嵌为 data URI 单文件）；A4 PDF 导出跟随当前主题配色与排版设置（字号/行高/内容宽度）、内嵌 Inter、Noto Sans SC、
   JetBrains Mono 与 Noto Emoji（文本可选中、可搜索），并在缺图/原始 HTML/脚注等无法完整呈现时给出提示；在 Windows 上还可交给系统打印。
@@ -37,6 +43,7 @@ SodaMD 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完�
 
 - Rust stable（2024 edition，最低 Rust 1.98）
 - 运行 GUI 需要桌面会话；Windows 是主要开发平台，CI 同时在 Ubuntu 与 Windows 上构建和测试
+- 可选：本地安装的 TeX Live（用于 Markdown 公式的完整 LaTeX 宏包与 `.tex` 文档编译；不随应用分发）
 
 ## 构建与运行
 
@@ -91,7 +98,7 @@ HTML 导出的断言下限为 672；两项都只升不降。
 
 | Crate | 职责 |
 |---|---|
-| `sodamd-app` | 应用壳与 egui 编辑器：窗口、菜单、标签页、侧边栏、快捷键、主题接入、中英界面与 PDF 导出 |
+| `sodamd-app` | 应用壳与 egui 编辑器：窗口、菜单、标签页、侧边栏、快捷键、主题接入、中英界面、PDF 导出与 TeX Live 集成 |
 | `sodamd-document` | 块树模型（只供 GFM 一致性语料）、大纲、版本历史；块视图撤销/重做由 app 的 `DocumentHistory` 承担，source 模式使用 egui `TextEdit` undoer |
 | `sodamd-markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性测试 |
 | `sodamd-fs` | 编码探测、原子写、文件监听与目录操作 |

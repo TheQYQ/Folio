@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Optional local TeX Live integration (never bundled, no new Rust crates):
+  automatic tool discovery from Settings/PATH/common directories; Markdown
+  formulas render through `latex` + `dvipng` at 600 DPI with an on-disk cache
+  and settings-configurable preamble, falling back to the built-in TeX subset
+  when tools are missing, loading, or fail.
+- HTML and PDF exports render Markdown math through the same TeX Live cache
+  (with source fallback and fallback counts in reports).
+- `.tex` document support: `.tex` appears in the workspace tree, folder search
+  and open/save dialogs, opens in plain source mode, and compiles via File menu,
+  command palette or `Ctrl+Shift+L` with `latexmk`/engine selection, in-app
+  diagnostics/log dialog, and opening the PDF in the system default viewer.
+- Settings for TeX Live bin directory, formula preamble, enable toggle, and
+  document engine, persisted with backward-compatible defaults.
+
 ## [0.5.1] - 2026-12-27
 
 ### Added
