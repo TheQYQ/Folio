@@ -5,6 +5,7 @@
 //! ranges, so padding, delimiters and every byte outside a cell stay intact.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui::TextBuffer;
 use eframe::egui::text::{CCursor, LayoutJob, LayoutSection};
@@ -213,6 +214,7 @@ fn purge_tracked(ctx: &egui::Context, tracked: Vec<Id>) {
     ctx.data_mut(|data| {
         for widget in tracked {
             data.remove::<TextEditState>(widget);
+            data.remove::<CachedCellSpans>(widget.with("cell-spans"));
         }
     });
 }
@@ -643,6 +645,7 @@ fn show_cell(
     } else {
         Color32::TRANSPARENT
     };
+    let spans = cached_cell_spans(ui.ctx(), widget_id, &raw);
     let frame = egui::Frame::none()
         .fill(fill)
         .inner_margin(Margin::symmetric(CELL_PAD_X, CELL_PAD_Y));
@@ -663,7 +666,7 @@ fn show_cell(
         } else {
             0..0
         };
-        let presentation = cell_text(ui, &raw, tokens, font_size, selection, focused);
+        let presentation = cell_text(ui, &raw, &spans, tokens, font_size, selection, focused);
         let original = raw.clone();
         let mut layouter = |ui: &Ui, text: &str, width: f32| {
             let fallback;
@@ -852,6 +855,33 @@ struct CellFormula {
     layout: math::MathLayout,
 }
 
+/// Parsed Markdown spans for one cell, cached until its decoded text changes.
+#[derive(Clone)]
+struct CachedCellSpans {
+    text: String,
+    spans: Arc<Vec<markdown::Span>>,
+}
+
+fn cached_cell_spans(ctx: &egui::Context, widget: Id, text: &str) -> Arc<Vec<markdown::Span>> {
+    let key = widget.with("cell-spans");
+    if let Some(cached) = ctx.data(|data| data.get_temp::<CachedCellSpans>(key))
+        && cached.text == text
+    {
+        return cached.spans;
+    }
+    let spans = Arc::new(markdown::spans(text));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            key,
+            CachedCellSpans {
+                text: text.to_owned(),
+                spans: spans.clone(),
+            },
+        );
+    });
+    spans
+}
+
 /// What one cell should read as this frame: inline-styled spans, the rows
 /// reserved by rendered formulas, and the source range revealed for editing.
 struct CellText {
@@ -884,14 +914,14 @@ impl Default for CellText {
 fn cell_text(
     ui: &Ui,
     text: &str,
+    spans: &[markdown::Span],
     tokens: &Tokens,
     font_size: f32,
     selection: Range<usize>,
     focused: bool,
 ) -> CellText {
-    let spans = markdown::spans(text);
     let selection = byte_at(text, selection.start)..byte_at(text, selection.end);
-    let reveal = cell_reveal(text, &spans, selection, focused);
+    let reveal = cell_reveal(text, spans, selection, focused);
     let color = style::color(tokens.colors.text);
     let mut cell = CellText {
         reveal,
@@ -903,7 +933,7 @@ fn cell_text(
             if span.style.marker || span.range.start < handled_to {
                 continue;
             }
-            let Some(source) = math_source(text, &spans, index) else {
+            let Some(source) = math_source(text, spans, index) else {
                 continue;
             };
             handled_to = source.end;
@@ -925,7 +955,7 @@ fn cell_text(
             // Only rendered math keeps its spans here: markers must stay
             // visible when parsing failed or when the formula is multiline and
             // therefore left as source.
-            for keep in &spans {
+            for keep in spans {
                 if source.start <= keep.range.start && keep.range.end <= source.end {
                     cell.spans.push(cell_span(keep));
                 }
@@ -1425,7 +1455,10 @@ impl CellMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{CellText, Found, cell_job, cell_link, cell_local_found, cell_text, decode};
+    use super::{
+        CellText, Found, cached_cell_spans, cell_job, cell_link, cell_local_found, cell_text,
+        decode,
+    };
     use crate::commands::table_model::tables;
     use crate::editor::view::char_index;
     use eframe::egui::{self, FontFamily};
@@ -1458,7 +1491,8 @@ mod tests {
         header: bool,
     ) -> (Arc<egui::Galley>, CellText) {
         let tokens = Tokens::light();
-        let cell = cell_text(ui, raw, &tokens, CELL_FONT_SIZE, selection, focused);
+        let spans = super::super::markdown::spans(raw);
+        let cell = cell_text(ui, raw, &spans, &tokens, CELL_FONT_SIZE, selection, focused);
         let job = cell_job(
             ui,
             raw,
@@ -1515,6 +1549,18 @@ mod tests {
         assert!(raw.is_empty());
         assert_eq!(map.source_for_local(0), 0);
         assert_eq!(map.local_for_source(0), 0);
+    }
+
+    #[test]
+    fn cell_spans_cache_reuses_parsed_spans_until_text_changes() {
+        let ctx = egui::Context::default();
+        let widget = egui::Id::new("cell-spans-cache-test");
+        let first = cached_cell_spans(&ctx, widget, "**bold**");
+        let again = cached_cell_spans(&ctx, widget, "**bold**");
+        assert!(Arc::ptr_eq(&first, &again));
+        let changed = cached_cell_spans(&ctx, widget, "`code`");
+        assert!(!Arc::ptr_eq(&first, &changed));
+        assert!(changed.iter().any(|span| span.style.inline_code));
     }
 
     #[test]
