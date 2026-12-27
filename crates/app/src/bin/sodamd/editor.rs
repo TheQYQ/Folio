@@ -5,6 +5,7 @@
 //! from the design tokens, and `view` draws the editable page.
 
 pub mod assets;
+mod blocks;
 mod decorations;
 pub mod find;
 mod history;

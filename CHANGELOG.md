@@ -10,6 +10,10 @@ and this project adheres to
 
 ### Added
 
+- Phase 3 spike artifact `editor/blocks.rs`: a pure top-level block partitioner
+  (`blocks(text)`) producing ordered, gapless, non-overlapping byte ranges that
+  keep fenced code, front matter, tables and multi-line display math whole,
+  with 7 unit tests. It is not wired into the editor surface yet.
 - Release builds also publish `SodaMD-<version>-portable.zip` with `SodaMD.exe`,
   a `SodaMD.cmd` launcher that keeps config beside the executable and a
   `README.txt`; `SHA256SUMS.txt` covers both the installer and the portable zip.

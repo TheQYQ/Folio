@@ -3,12 +3,18 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（683 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（690 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：块切分原型（Phase 3 spike 产物）。**
+  - 新增 `crates/app/src/bin/sodamd/editor/blocks.rs` 的 `blocks(text)`：用 pulldown-cmark 顶层区间、front matter 扫描、`table_model::tables` 与多行 `$$` 块保护，合并重叠区间并把段间空行并入前一块，输出有序、无间隙、无重叠的顶层块字节区间。
+  - 7 项单元测试覆盖空文档/空白、CRLF 段落、围栏代码、front matter、表格、多行展示公式（含内部空行）与列表后段落；函数尚未接入编辑表面（`#[cfg_attr(not(test), allow(dead_code))]`），等待跨块选区 spike 通过 gate。
+  - 未完成：跨块选区/鼠标拖选方案与全文档块级虚拟化迁移仍未实现；本次不能宣称 Phase 3 gate 通过。
+  - **验证**：workspace 测试 690 passed / 6 ignored（app 487、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）。
 
 - **2026-12-27：外部编辑闭环集中（Phase 3 slice 2）。**
   - 新增 `editor::commit_external_edit(ctx, tab, next_text, after_selection)`，统一完成 `tab.edited()` 一次、选区/pending、`text_replaced` 与 `feed_undo`；替换 `main.rs` 中文本命令/slash、smart wrap/URL paste、剪贴板粘贴、剪切、插入图片与列表/回车续写的重复序列，`menus.rs` 的 slash 路径同步改走 `apply_outcome`。`view.rs` 内 code fence/task/table toolbar 的局部路径暂未迁移，保留到下一次清理。
@@ -333,7 +339,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（683 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（690 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
