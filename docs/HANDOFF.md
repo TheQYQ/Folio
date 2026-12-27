@@ -3,12 +3,22 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（695 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（696 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：GitHub release dry-run 通过（含产物核验）。**
+  - 手动触发 `release.yml`（`version=0.4.1`）最终 run `52084144481`（`develop@6da28f2`）全部 job 成功（Verify 全部、`CI gate`、`Windows installer`）；期间修复两处工作流问题：Inno Setup 固定 choco 6.4.0 与 runner 预装 6.7.1 冲突（改为优先使用预装 `ISCC.exe`，文件版本资源不可靠不再读 `ProductVersion`，缺失时回退 choco 6.4.0）；`SHA256SUMS.txt` 原为 CRLF 导致 Git Bash/Unix `sha256sum -c` 找不到带 `\r` 的文件名（改为 .NET `WriteAllText` 写 ASCII + LF）。
+  - **产物核验**：下载 artifact `SodaMD-windows-installer`（zip SHA-256 `68291028…`）解压后 `sha256sum -c SHA256SUMS.txt` 两个文件均 `OK`：`SodaMD-0.4.1-setup.exe`（SHA-256 `7436d34cba9955a0c9e338c281918c02d33d16bec594f792613b12d1695db3a0`，13,151,766 bytes）与 `SodaMD-0.4.1-portable.zip`（`6608f289dadcd8a89878f04f0e6464151db7ec994b4463f69ebeeea3d873c32c`，15,287,101 bytes）；便携包含 `SodaMD.exe`、`SodaMD.cmd`（`SODAMD_CONFIG_DIR=%~dp0config`）、`README.txt`、`LICENSE`。签名步骤因未配置 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` 跳过并输出提示；`workflow_dispatch` 未创建或修改 GitHub Release（v0.4.1 仍为 2026-12-26 的两项旧附件）。
+  - **未验证**：干净 Windows VM 安装/卸载/启动与配置证书后的签名/SmartScreen 验证（需外部条件）。四道门禁 `fmt=0 clippy=0 test=0 build=0`；actionlint 退出码 0；workspace 696 passed / 6 ignored。
+
+- **2026-12-27：跨块选区剪贴板平台事件修复（实机验证）。**
+  - `egui-winit` 把 Ctrl+C/X/V 映射为 `Event::Copy`/`Event::Cut`/`Event::Paste` 而不发送 `Key::C/X/V`；此前 `Shell::handle_block_selection_keys` 只匹配合成 Key 事件，真机对跨块选区按 Ctrl+C/X/V 无效。现改为消费平台事件，粘贴与 `paste_clipboard` 共用 `Shell::paste_text_at`（保留 URL 自动链接与 source 模式差异）；新增 golden 测试 `cross_block_selection_copy_and_paste_use_platform_events`，Cut 测试改用 `Event::Cut`。
+  - **实机**（Windows debug，隔离 `SODAMD_CONFIG_DIR`，临时文档含标题/段落/列表）：点击正文 → Ctrl+A 显示跨块选区与浮动格式条；Ctrl+C 剪贴板得到 90 字符完整原文（与文件 LF 内容一致）；Ctrl+X → Ctrl+V → Ctrl+A → Ctrl+C 往返一致（`CUT_MATCH=True`、`ROUNDTRIP_MATCH=True`）。
+  - **验证**：workspace 测试 696 passed / 6 ignored（app 493、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）；四道门禁 `fmt=0 clippy=0 test=0 build=0`。
 
 - **2026-12-27：旧整页 WYSIWYG 代码清理（Phase 3 收尾）。**
   - `text_view` 的非 source 路径已全部删除：直接渲染 plain `TextEdit`（空 spans、无图片/公式/表格排版/块装饰/任务框与代码块控件），源模式用 `job_revealing` + `dim_outside` 保持专注模式；删除 `store_reparsed_spans`、`CachedSpans.text`、页面级 `image_cache`/`formula_cache` 与 `ImageCache/FormulaCache.revision`；`align_tables`/`column_alignments`/`line_text` 降为 `#[cfg(test)]` 表格几何夹具。编译/clippy/测试无异常，行为测试 695 项全过。
@@ -32,7 +42,7 @@
 
 - **2026-12-27：纯正文 5MB release 基线实测与 actionlint 验证。**
   - release（`develop@5fd9e80`，SHA-256 `0d039476…`）7 样本测量：`file-5mb` 启动中位 972.8 ms、settle 102.1 MiB、关闭中位 1295 ms；`file-plain-5mb` **7/7 超时（30 s 内无可见窗口，被脚本强杀）**，确认无表格大文档仍走整页 `text_view` 是未解决缺口；其余场景正常。报告与证据：`docs/benchmarks/2026-12-27-plain-editor-baseline.md` 及 `docs/benchmarks/data/2026-12-27-plain-editor-*`；同步 `docs/benchmarks/README.md`。
-  - 用 actionlint v1.7.12 对 `.github/workflows/release.yml` 校验通过（`actionlint=0`），此前“未安装 actionlint”的限制解除；GitHub 侧 release dry-run 与签名仍需证书/远端执行，未做。
+  - 用 actionlint v1.7.9 对 `.github/workflows/release.yml` 校验通过（`actionlint=0`），此前“未安装 actionlint”的限制解除；GitHub 侧 release dry-run 后于当日晚间完成（见顶部条目），签名仍需证书。
   - `file-5mb` 关闭中位数 1295 ms 高于 2026-12-24 报告的约 102 ms，原因未查明，待后续 A/B 复核。
 
 - **2026-12-27：分段文档的 Enter 列表续写修复。**
@@ -61,7 +71,7 @@
 - **2026-12-27：分发信任（Phase 6 可执行部分）。**
   - `release.yml` 将 `checkout`/`rust-toolchain`/`rust-cache`/`upload-artifact`/`action-gh-release` 固定到 commit SHA，Inno Setup 优先使用 runner 预装的 6.x（当前 6.7.1），缺失时回退到 choco 6.4.0；新增 `SodaMD-<version>-portable.zip`（`SodaMD.exe`、`LICENSE`、`README.txt`、设置 `SODAMD_CONFIG_DIR` 到同目录 `config` 的 `SodaMD.cmd`），`SHA256SUMS.txt` 同时覆盖安装包与便携包，artifact 与 Release 附件同步包含 zip。
   - 新增可选签名步骤：配置 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` secrets 时用 `signtool` 对 `sodamd.exe`（打包前）和安装包签名并 `verify`；未配置时跳过并在日志提示。
-  - **未验证**：本地未执行 release workflow dry-run、未在干净 Windows VM 安装/校验签名（无证书）；actionlint v1.7.12 已对 `release.yml` 校验通过（见 2026-12-27 首条）；需在 GitHub 上手动触发 workflow 复核产物。
+  - **未验证**：干净 Windows VM 安装与证书签名（无证书）；release workflow dry-run 已在 GitHub 手动触发并通过（见顶部条目）。
   - **状态**：Phase 6 中依赖证书/外部环境的部分保持待验证。
 
 - **2026-12-27：导出一致性（Phase 5）。**
