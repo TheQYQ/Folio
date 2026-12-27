@@ -16,7 +16,7 @@ SodaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支�
 
 - 不引入 Chromium / Electron：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/sodamd/`）。
 - 不引入 GPL 依赖：第三方依赖只用 `deny.toml` 允许的宽松许可（MIT、Apache-2.0、BSD、MPL-2.0、BSL-1.0 等）；项目自身采用 MITNC-1.0（非 OSI 开源许可，见 `LICENSE`）。
-- GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 664/672（98.81%）。
+- GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 672/672（100%）。
 - 四道门禁（fmt / clippy / test / build）必须全绿才能交付。
 
 技术栈：Rust 2024 edition · egui/eframe 0.29 · pulldown-cmark 0.13 · syntect 5 ·
@@ -52,7 +52,7 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 
 - 依赖方向保持单向：`app` → 其余全部；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
 - 数据流（运行时）：磁盘文件 → `fs`（检测/读取）→ `Tab.text`（编辑器唯一真源）→ `editor::markdown::spans`（pulldown-cmark 的字节区间 + 样式标志）→ `editor::layout`（LayoutJob / Galley）→ `app`（绘制、编辑与消息）。
-- `document::Block` 块树**不在编辑路径上**：它只支撑 GFM 一致性语料（`crates/markdown/tests/conformance.rs` 的块树往返 672/672），app 侧只用 `document` 的 `history` 与 `outline`。撤销/重做由 egui 的 `TextEdit` undoer 承担，不在 `document` 里。
+- `document::Block` 块树**不在编辑路径上**：它只支撑 GFM 一致性语料（`crates/markdown/tests/conformance.rs` 的块树往返 672/672），app 侧只用 `document` 的 `history` 与 `outline`。块视图的撤销/重做由 app 编辑器维护的 `DocumentHistory`（`editor/history.rs`）承担，source 模式由 egui `TextEdit` undoer 承担，不在 `document` 里。
 - 所有 UI 状态集中在 `Shell` 结构体，`update()` 是唯一的帧入口；面板按职责拆在 `crates/app/src/bin/sodamd/` 的模块里。
 - 浮层（下拉菜单、对话框、命令面板）叠在正文之上，**不挤压**正文布局。
 - 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/sodamd/chrome.rs` 里的 Win32 调用

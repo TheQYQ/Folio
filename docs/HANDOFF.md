@@ -3,12 +3,20 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（696 项测试通过、6 项忽略）。
-> **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
+> workspace 版本 0.5.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（698 项测试通过、7 项忽略）。
+> **一致性基线**：GFM HTML 导出 672/672 = 100%（断言下限 672，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：记录任务收尾与 0.5.0 发布准备。**
+  - **Windows 安装验证**：在全新 Windows 11 Enterprise build 26100 Windows Sandbox 中验证 0.4.1 干净安装→卸载（程序目录、桌面/开始菜单快捷方式、`SodaMD.Markdown` 关联、`.md/.markdown` 默认处理与卸载注册表项全部清理），并预置旧 ColaMD 可执行文件/快捷方式/注册表项验证升级清理；另验证 0.4.0→0.4.1 覆盖安装（DisplayVersion 更新、快捷方式不重复、文件关联保持）后卸载清理。测试脚本与日志在仓库外临时目录。
+  - **窗口**：用 computer-use 在真实窗口把 SodaMD 标题栏空白区拖到屏幕左缘，窗口吸附到左半屏（窗口矩形 `0,0,960,1032`）；DWM 系统阴影仍由系统绘制，不做截图硬门禁。
+  - **功能与修复**：PDF 导出 `PdfStyle` 跟随编辑器字号/行高/内容宽度（默认设置保持原布局）；大纲识别引用块/列表容器内 Setext 标题；表格单元格按 widget 缓存解析后的 Markdown spans；支持 `Shift+Insert` 纯图片粘贴，撤销插入把 `.assets` 副本移入隔离区、重做恢复；极窄页面限制边距并在悬挂缩进放不下时回退到不悬挂布局；表格解析支持无管道表体行与列表项更深缩进，并在标题/分隔线/主题分隔线处结束。
+  - **一致性与重构**：新增 `to_html_commonmark`；GFM 语料按章节启用扩展（仅 `(extension)` 章节用 GFM），HTML 导出一致性提升到 672/672 并锁定 672；`GridState` 重命名为 `EditorState`；删除页面 WYSIWYG 遗留的表格几何夹具和 `blocks.rs` 过期注释/`allow(dead_code)`。
+  - **性能测试方法**：新增忽略型基准 `bench_plain_editing_frames`（1MB/5MB 纯文本在块视图下的 open / 连续输入 / 滚动 CPU 侧帧耗时，输出中位与 p95）并在 `scripts/bench/README.md` 记录公平比较方法；GPU 合成与真实输入延迟仍不设 CI 墙钟门槛。
+  - **验证**：四道门禁 `fmt=0 clippy=0 test=0 build=0`；workspace 698 passed / 7 ignored（app 494/5、config 12、document 55/1、fs 60、markdown 56/1、conformance 3、theme 18）。代码签名与 SmartScreen 仍需外部证书条件。
 
 - **2026-12-27：真实窗口自动化交互回归（Windows PowerShell + Win32）。**
   - computer-use 权限代理超时不再阻塞实机验证：改用 PowerShell/WinForms `SendKeys`/剪贴板 + Win32 `SetCursorPos`/`mouse_event` + 原生窗口截图，全部在隔离 `SODAMD_CONFIG_DIR` 与临时文档上执行，不写真实偏好。
@@ -396,9 +404,8 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（截至 2026-12-26）**：`v0.4.0` 标签已存在；workspace 版本现为 `0.4.1`（本轮发布 `v0.4.1`）。
-下一次发布前仍须先提升 workspace 版本并把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，否则
-`release.yml` 的 tag 与 workspace 版本一致性检查会阻止发布。
+**发布注意（2026-12-27）**：workspace 版本已提升为 `0.5.0`，`CHANGELOG.md` 已整理为 `[0.5.0]`；
+发布时仍需把对应提交合入 `main` 并推送 `v0.5.0` 标签（`release.yml` 会校验 tag/workspace 版本与 `origin/main` 历史）。
 
 ---
 
@@ -429,7 +436,7 @@ SodaMD/
 ### 编辑内核（`crates/app/src/bin/sodamd/editor/`）
 - ✅ 光标/选区/键盘/鼠标/滚动（egui TextEdit + 自绘装饰）
 - ✅ IME 输入（中文）；组合输入守卫在 `main.rs` 的 `raw_input_hook`
-- ✅ undo/redo（快照式，Ctrl+Z/Y；覆盖整页与表格单元格，剪切进入撤销栈；整页撤销沿用 egui 默认最多 100 步并带回归测试）
+- ✅ undo/redo（块视图/表格由 `DocumentHistory` 以字节区间 delta 记录，source 模式沿用 egui `TextEdit` undoer；Ctrl+Z/Y 覆盖跨分段与单元格，上限 100 步）
 - ✅ 语法高亮（syntect，~200 语言，代码块彩色 token 与语言标签胶囊）
 - ✅ 源码模式、专注模式、打字机模式
 
@@ -451,7 +458,7 @@ SodaMD/
   增删行列、失焦提交；单元格内链接 Ctrl+Click；表格工具栏可增删行列、设置列对齐
 - ✅ GFM 提示块（`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`）画成提示底板；
   YAML front matter 画成元数据卡片（键值高亮，光标不在其中时折叠定界符）
-- ✅ 图片：行内与独占图片（`editor/images.rs` 缓存纹理）；菜单、Ctrl+V 与拖入的本地图片保存到同级
+- ✅ 图片：行内与独占图片（`editor/images.rs` 缓存纹理）；菜单、Ctrl+V / Shift+Insert 与拖入的本地图片保存到同级
   `<文档名>.assets/` 并插入相对引用；HTML 导出可把本地图片内嵌为 data URI；文件菜单与命令面板提供
   “清理未引用图片”，把未被工作区文本引用的图片移入 `<文档名>.assets/.sodamd-trash/`，不直接删除
 - ✅ 分段视图按文档修订号缓存语义分段（`Tab::revision` 失效），文本改写后用新 spans 重排；图片/公式块仅在真实编辑焦点下显示源码，失焦恢复预览
@@ -486,28 +493,24 @@ SodaMD/
 
 ## 五、已知限制
 
-- **GFM HTML 导出**：664/672 = 98.81%（断言下限 664）。剩余 8 例为规范语料中非扩展章节与 GFM 扩展语义的
-  口径差异（3 个 Autolinks 示例 #616/#619/#620、5 个 HTML blocks 示例 #140/#141/#142/#145/#147；
-  启用扩展时同一管线可匹配 672/672），不是导出缺陷；
-  块树往返 672/672 = 100%，两项断言下限均不可降低。
+- **GFM HTML 导出**：672/672 = 100%（断言下限 672）。按 GFM 规范，`(extension)` 章节使用 GFM 管线，其余章节使用 CommonMark 选项（`to_html_commonmark`）；块树往返 672/672 = 100%，两项断言下限均不可降低。
 - **数学公式**：内嵌 TeX 子集，完整 LaTeX 宏包/环境不在范围内；嵌套环境、非法定界符与未知环境保留源码显示。
   表格单元格里的展示公式仅支持单行，跨行、图片/多行 TeX 或解析失败保留源码。
-- **图片**：不支持 `Shift+Insert` 图片粘贴；撤销插入不会删除已写入 `.assets/` 的副本。
+- **图片**：`Shift+Insert` 与 Ctrl+V 都支持纯图片剪贴板粘贴；撤销图片插入会把已写入 `.assets/` 的副本移入 `.sodamd-trash` 隔离区（不直接删除），重做时恢复；隔离区仍由用户手动管理。
 - **素材清理**：只扫描已打开标签、工作区与当前文档所在目录中的 `.md` / `.markdown` / `.txt` 引用，按归一化文件名保守匹配，
   不解析远程资源或复杂嵌入语法；当前文档未保存时不开放入口。未引用图片只移动到 `.sodamd-trash/quarantine-…/`，不会自动删除或清空隔离区。
-- **悬挂缩进**：由排版层完成，表格单元格内部的续行缩进仍受独立 widget 限制；极窄窗口（可用宽度 `< 24px`
-  或重排后小于该值）与单个字形宽于可用宽度时可能右溢出。
-- **IME**：组合输入守卫已有自动化状态机测试（见 `main.rs` 末尾测试，含微软拼音的候选选择与整句提交序列 `ime_ms_pinyin_*`），尚未在真实微软拼音下完成实机回归。
+- **悬挂缩进**：由排版层完成，表格单元格内部的续行缩进仍受独立 widget 限制；极窄页面会限制侧边距并在缩进放不下时回退为不悬挂布局，但单个字形宽于可用宽度时仍只能由控件裁剪。
+- **IME**：组合输入守卫已有自动化状态机测试（见 `main.rs` 末尾测试，含微软拼音的候选选择与整句提交序列 `ime_ms_pinyin_*`），并在 2026-12-27 真实 Windows 窗口的微软拼音输入中验证了组合串、候选栏与提交。
 - **Enter 续写**：仅在疑似表格时线性扫描前文，未在列表项内嵌 HTML 块等更罕见组合上建模。
-- **大纲**：表格识别是近似模型（表体遇到不含 `|` 的行即结束，与 pulldown-cmark 对无管道表体行的处理不同）；引用块/列表项内的 ATX 标题（`> # 标题`、`- # 标题`）已识别，容器内的 Setext 标题尚未识别。
+- **大纲**：引用块/列表项内的 ATX 与 Setext 标题均已识别（容器内 Setext 依赖行首容器前缀与内容列匹配）；表格识别仍为近似模型。
 - **编码保存**：打开时保留原编码；保存前检查当前编码能否表示全部字符，不能表示时原路径保存被拒绝并提示使用“另存为”（标签保持未保存，不会静默写 `&#NNNN;`），另存为会把副本切换为 UTF-8；无 BOM 的 UTF-16 文件按二进制拒绝打开（与原版 Electron 一致）。
 - **打印**：Ctrl+P 生成的 PDF 交给系统 shell：注册了 `print` 动词的 PDF 处理器（Acrobat、Foxit 等）直接打印；没有的（Edge、Chrome）回退为用默认阅读器打开。系统 PDF 关联本身损坏时两种动词都会失败并报错。
-- **表格边界**：列表项内表格的表头单元格与编辑命令已保留容器前缀（删首列不再吃掉列表标记）；`tables()` 已拒绝标题行与段落后续的无前导管道表头，并校验列表项分隔行缩进；无管道表体行、列表项内 4 列以上缩进等仍按近似模型处理。
+- **表格边界**：列表项内表格的表头单元格与编辑命令保留容器前缀；支持无管道表体行（按单单元格行处理）以及列表内容列之后最多 3 个空格的更深缩进，标题/分隔线/主题分隔线会结束表格；表头与分隔行仍要求管道，HTML/复杂嵌套容器内的表格仍按近似模型处理。
 - **冲突对话框**：只能在 Reload / Keep mine 之间显式选择（Esc 与标题栏关闭按钮忽略）；自动保存开启时选择 Keep mine 后下一次保存会覆盖外部修改；重新加载失败时保留冲突并先展示错误对话框。
-- **分段模式撤销**：分段文档的撤销/重做由 `GridState` 的文档级 delta 栈承载（Ctrl+Z/Y 与菜单共用，跨分段/单元格）；重新加载与恢复版本会清空历史（有意）。页面模式仍使用 egui `TextEdit` undoer。
-- **分段视图其它已知项**：此前的性能项（查找高亮每帧 O(匹配数×全文)、非表格文档每帧全量解析图片与逐公式 TeX 排版、分段视图每帧重建 items/重扫 spans）已用按 revision 缓存与线性换算修复；可见单元格的 `cell_text` 仍每帧解析一次单元格内 Markdown spans（未做逐单元格缓存），其余批次 5 交互项已修复。
-- **窗口**：Windows 上的原生缩放边框、标题栏（Aero Snap）与 DWM 阴影已由 `chrome.rs` 的 Win32 子类补上（`c744174`），并实测了 `WM_NCHITTEST` 命中结果；拖到屏幕边缘的吸附过程与阴影效果尚未实机点验。非 Windows 平台仍走 egui 自绘的拖动与缩放兜底。
-- **性能与虚拟化范围**：视口虚拟化已把含表格 5MB 文档的官方 7 样本启动中位数降到 900.9 ms、settle 工作集降到 107.4 MiB、关闭降到 102 ms（单机 release，非跨机器门槛）；目前只对含表格的非源码文档生效，无表格大文档仍走整篇 `text_view`。启动首帧（5MB 约 0.6 s）是当前剩余主要启动成本；旧的 debug/release 基线仅作历史对照。详见 [视口虚拟化报告](benchmarks/2026-12-24-viewport-virtualization.md)、[P1 复核](benchmarks/2026-12-24-p1-recheck.md)、[debug 基线](benchmarks/2026-12-23-baseline.md) 与 [release 报告](benchmarks/2026-12-23-release-profile.md)。
+- **分段模式撤销**：块视图文档的撤销/重做由 `EditorState` 的文档级 delta 栈承载（Ctrl+Z/Y 与菜单共用，跨分段/单元格）；重新加载与恢复版本会清空历史（有意）。source 模式仍使用整页 egui `TextEdit` undoer。
+- **分段视图其它已知项**：查找高亮、图片/公式与虚拟 item 已按 revision 缓存；可见单元格的 `cell_text` 解析结果现在按单元格 widget id 缓存并在 `clear`/`reset` 时释放。
+- **窗口**：Windows 上的原生缩放边框、标题栏（Aero Snap）与 DWM 阴影由 `chrome.rs` 的 Win32 子类提供；`WM_NCHITTEST` 命中结果与拖到屏幕左缘吸附（computer-use，2026-12-27）均已实机验证；DWM 阴影未做截图量化门禁。非 Windows 平台仍走 egui 自绘的拖动与缩放兜底。
+- **性能与虚拟化范围**：所有非 source 文档都走块视图与视口虚拟化；2026-12-27 的 5MB release 复测（49/49 样本有效）启动 942–962 ms、settle 工作集约 119–120 MiB、关闭 104–112 ms，性能 gate 全部达标（报告见 [块视图关闭延迟修复与 5MB gate 复测](benchmarks/2026-12-27-block-view-close-fix.md)）。输入延迟/连续滚动帧时间可运行忽略型基准 `bench_plain_editing_frames`（CPU 侧代理，方法与限制见 [scripts/bench/README.md](../scripts/bench/README.md)）；未设 CI 墙钟门槛，也未做 GPU 合成/真实输入延迟测量。旧的 debug/release 基线仅作历史对照。
 - **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。
 
 ---
@@ -516,7 +519,7 @@ SodaMD/
 
 - **不打包 Chromium / Electron**（用户明确要求）：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/sodamd/`）
 - **不引入 GPL 依赖**（用户拒绝 GPL）：第三方依赖只用 `deny.toml` 允许的宽松许可（MIT、Apache-2.0、BSD、MPL-2.0、BSL-1.0 等）；项目自身许可为 MITNC-1.0（MIT + NO CLAUDE 排除条款）
-- **GFM 一致性只升不降**：块树往返锁 672/672（100%）；GFM HTML 导出断言下限 664/672（98.81%）
+- **GFM 一致性只升不降**：块树往返锁 672/672（100%）；GFM HTML 导出断言下限 672/672（100%）
 - **四道门禁必须全绿**：fmt / clippy -D warnings / test / build
 
 ---
@@ -541,15 +544,13 @@ SodaMD/
 
 按优先级：
 
-1. **继续提高 GFM HTML 一致性**：当前 664/672，剩余 8 例是规范语料中非扩展章节与 GFM 扩展语义的口径差异
-   （3 个 Autolinks 示例 #616/#619/#620、5 个 HTML blocks 示例 #140/#141/#142/#145/#147；启用扩展时同一管线
-   可匹配 672/672），不是导出缺陷。`cargo test -p sodamd-markdown --test conformance -- --nocapture` 会打印
-   差异项；如要继续提升应先核对语料口径，断言下限不可降低。
-2. **数学子集**：完整 LaTeX 宏包/环境不在内嵌 TeX 子集范围内；表格单元格的展示公式目前仅支持单行，
-   更大的公式尺寸或跨行排版可复用 `editor/math.rs` 的布局结果继续扩展。修改时保持「解析不了就保留
-   源码可见」的约定，并保留递归/宏/行距预算测试。
-3. **编辑体验**：真实微软拼音下的组合/候选/提交建议做一次实机回归；表格单元格内部的悬挂缩进仍
-   属于独立 widget 的排版限制；悬挂缩进的极窄窗口（可用宽度接近 24px）与单个超宽字形仍是边界。
+1. **GFM HTML 一致性**：672/672 已锁定，断言下限 672；`to_html_commonmark` 覆盖非扩展章节，
+   `(extension)` 章节使用 GFM 管线。修改导出路径时保持两项断言不下降。
+2. **数学子集**：完整 LaTeX 宏包/环境仍不在内嵌 TeX 子集范围内；表格单元格的展示公式仅支持单行，
+   跨行、图片/复杂多行 TeX 或解析失败保留源码可见。可在 `editor/math.rs` 的布局与预算测试约束下继续扩展
+   常用命令/环境，但不要破坏「解析不了就保留源码」的约定。
+3. **编辑体验**：真实微软拼音 IME 已做实机回归；表格单元格内部的悬挂缩进仍受独立 widget 限制；
+   极端宽度下单个超宽字形只能依赖控件裁剪。输入/滚动性能可按 `scripts/bench/README.md` 的基准方法复测。
 
 **Windows 安装包**（`packaging/windows/SodaMD.iss` 是 Inno Setup 脚本）
 
@@ -565,6 +566,11 @@ SodaMD/
 - `.github/workflows/release.yml`：推 `v*` 标签发布，或手动触发只上传 artifact；版本号必须是纯 `x.y.z`，
   tag 必须等于 workspace 版本且提交位于 `origin/main` 历史；先复用完整 CI，再编译 release 的
   `sodamd.exe` 并用 Inno Setup 打包，生成 `dist/SHA256SUMS.txt` 与安装包一起发布
+- **代码签名证书**：需要 Authenticode Code Signing X.509 证书（含 codeSigning EKU 与私钥）。公开分发通常购买 OV/EV
+  代码签名证书（经 CA 身份验证）；现代公共 CA 新证书要求私钥保存在硬件令牌/HSM 或云签名服务中，不能导出标准 PFX。
+  当前工作流的 `WINDOWS_CERTIFICATE_BASE64`（PFX 的 Base64）+ `WINDOWS_CERTIFICATE_PASSWORD` 适用于可导出 PFX 的证书；
+  若使用硬件令牌/云签名，应改用相应签名服务的 GitHub Action/凭据（如 SignPath、Azure Trusted Signing、DigiCert KeyLocker 等）。
+  自签名证书仅适合内部测试，不能消除 SmartScreen 的未知发布者提示；签名成功后仍需积累 SmartScreen 声誉。
 
 ---
 

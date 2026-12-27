@@ -6,23 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-27
 
 ### Added
 
 - Universal top-level block segmentation for all non-source WYSIWYG documents
   (tables remain grid widgets; surrounding blocks virtualize independently),
-  with `blocks()` from the Phase 3 spike wired into `DocumentScan` /
-  `widget_ranges`.
+  with `blocks()` from `editor/blocks.rs` wired into `DocumentScan` /
+  `segments` / `widget_ranges` and 7 unit tests.
 - Cross-block selection: document-wide Ctrl+A, Shift+arrow boundary navigation,
   mouse drag across blocks, selection painting/rect, and typed text, delete,
   cut, paste and formatting over a multi-block selection; cross-block selection
   is preserved across formatting and represented as a document-level history
   step.
-- Phase 3 spike artifact `editor/blocks.rs`: a pure top-level block partitioner
-  (`blocks(text)`) producing ordered, gapless, non-overlapping byte ranges that
-  keep fenced code, front matter, tables and multi-line display math whole,
-  with 7 unit tests. It is not wired into the editor surface yet.
 - Release builds also publish `SodaMD-<version>-portable.zip` with `SodaMD.exe`,
   a `SodaMD.cmd` launcher that keeps config beside the executable and a
   `README.txt`; `SHA256SUMS.txt` covers both the installer and the portable zip
@@ -33,14 +29,26 @@ and this project adheres to
 - HTML export accepts `HtmlExportOptions` (theme palette, body font size, line
   height, content width, auto-dark switch); app HTML export now follows the
   active theme and editor typography instead of the hard-coded default palette.
-- PDF export accepts `PdfStyle` derived from the active theme tokens and returns
-  a `PdfReport` listing missing images, omitted raw HTML, unrendered footnotes
-  and PDF writer warnings; the app surfaces these warnings without deleting the
-  exported PDF.
-- Scripted editor trace tests covering page and segmented surfaces on the same
-  document (typing, external format command + undo/redo, CJK selection) with a
-  `Page` edit-mode seam.
-- Bench corpus scenario `file-plain-5mb` for a table-free 5MB control document;
+- PDF export accepts `PdfStyle` (active theme palette plus body size, leading
+  and page margins scaled from the editor font size, line height and content
+  width preferences) and returns a `PdfReport` listing missing images, omitted
+  raw HTML, unrendered footnotes and PDF writer warnings; the app surfaces these
+  warnings without deleting the exported PDF.
+- `to_html_commonmark` renders a CommonMark-only HTML fragment; the GFM HTML
+  conformance test now applies extensions only in the spec's `(extension)`
+  sections and passes **672/672**.
+- Outline extraction recognizes Setext headings inside blockquotes and list
+  items, matching pulldown-cmark while still rejecting thematic breaks after
+  list items.
+- `Shift+Insert` image-only clipboard paste works like Ctrl+V; undoing an image
+  insertion moves its `.assets` copy into the existing quarantine and redo
+  restores it.
+- Table cells cache parsed Markdown spans per cell widget, and a manual release
+  benchmark (`bench_plain_editing_frames`) reports headless typing and scrolling
+  frame times for 1 MB and 5 MB plain text.
+- Scripted editor trace tests cover the block surface (typing, external format
+  command + undo/redo, CJK selection, cross-block selection).
+- Bench corpus scenario `file-plain-5mb` for a table-free 5 MB control document;
   `Measure-SodamdStartup.ps1` and `Summarize-Bench.py` report it alongside the
   existing table-bearing scenario.
 
@@ -49,25 +57,27 @@ and this project adheres to
 - Removed the `Page::mode`/`EditMode` test seam; all non-source WYSIWYG
   documents now always use the block editor, while source mode keeps the
   whole-page plain `TextEdit` path.
-- Removed the dead page-WYSIWYG branches from `text_view` (span decorations,
-  page image/formula caches, table alignment and task/code chrome are no longer
-  in the source path); source mode now lays out an unstyled plain `TextEdit`.
-  Page-only helpers `align_tables`/`column_alignments`/`line_text`,
-  `image_cache`/`formula_cache` and `store_reparsed_spans` were removed or
-  reduced to test-only table geometry fixtures.
+- Removed the dead page-WYSIWYG branches and legacy table-geometry fixtures
+  from `text_view`/`decorations`/`layout` (`TableColumns`, `align_tables`,
+  `column_alignments`, `line_text`, `TableColumn` bands); source mode lays out
+  an unstyled plain `TextEdit`.
 - Added `editor::commit_external_edit` as the shared path for text commands,
   slash commands, smart-wrap/URL-paste hooks, clipboard paste, cut, image
   insertion and list/quote continuation: one revision bump, selection handoff,
   mode invalidation and undo recording per edit.
-- Leaving the segmented editor surface for page/source mode now clears its
+- Leaving the segmented editor surface for page/source mode clears its
   document-level undo stack (`clear_document_history`), so a source-mode round
   trip cannot report stale undo availability after editing outside the
   segmented widgets.
 - Extracted the segmented editor's document-level undo/redo stacks into
   `editor/history.rs` (`DocumentHistory`), with direct tests for undo/redo
   selections, redo clearing and the 100-step bound; `table_grid.rs` keeps the
-  widget-facing wrappers. This is the first slice of the editor state
-  unification; the universal block view is still pending.
+  widget-facing wrappers and the shared per-tab state is now named
+  `EditorState`.
+- Ultra-narrow pages clamp side padding and fall back to the un-hung layout when
+  the hanging indent cannot fit; table row parsing now handles pipe-free body
+  rows, deeper list-item indentation, and stops tables at thematic breaks and
+  headings.
 - Release workflow pins GitHub Actions to commit SHAs; it uses the runner's
   preinstalled Inno Setup 6 when present and falls back to choco 6.4.0.
 - File → Version History is now History & Recovery. The window shows saved
@@ -91,22 +101,22 @@ and this project adheres to
   `egui-winit` emits (`Event::Copy`, `Event::Cut`, `Event::Paste`) instead of
   synthetic `Ctrl+C/X/V` key events, so copying, cutting and pasting a
   multi-block selection works in the native window.
-- `widget_ranges()` now converts all block/cell byte ranges to character ranges
-  in one linear pass instead of calling `char_index` per block (quadratic on
-  5 MB / 31k-block documents). This was the root cause of the 4–6 s close delay
-  when `editor::focus` ran on the first focused frame; close is now ~95–112 ms
-  and the 5 MB startup/memory/close performance gate passes.
+- `widget_ranges()` converts all block/cell byte ranges to character ranges in
+  one linear pass instead of calling `char_index` per block (quadratic on 5 MB /
+  31k-block documents). This was the root cause of the 4–6 s close delay when
+  `editor::focus` ran on the first focused frame; close is now ~95–112 ms and the
+  5 MB startup/memory/close performance gate passes.
 - Enter on a list, task or blockquote line now continues the marker inside
-  segmented documents (documents with tables) through the shared external edit
-  path, instead of falling back to a plain newline.
-- Restoring a saved version now writes the current buffer as a snapshot first
-  and aborts without changing the text when that snapshot cannot be recorded.
-- Reloading a tab that conflicts with disk changes now preserves the local
-  edits in version history before replacing them, and refuses the reload if
-  the snapshot fails.
+  segmented documents through the shared external edit path instead of falling
+  back to a plain newline.
+- Restoring a saved version writes the current buffer as a snapshot first and
+  aborts without changing the text when that snapshot cannot be recorded.
+- Reloading a tab that conflicts with disk changes preserves the local edits in
+  version history before replacing them, and refuses the reload if the snapshot
+  fails.
 - History snapshot failures after saving and recovery-backup failures are
-  recorded and shown in the History & Recovery window instead of being
-  silently discarded.
+  recorded and shown in the History & Recovery window instead of being silently
+  discarded.
 
 ## [0.4.1] - 2026-12-26
 

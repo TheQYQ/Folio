@@ -14,8 +14,8 @@ no GPL dependencies.
   blocks (copy button, clickable language chip), grid-based table editing with
   a table toolbar, clickable task-list checkboxes, GFM alerts (`> [!NOTE]` and
   similar), a YAML front matter card, inline
-  image previews (local images from the menu, Ctrl+V, or drag-and-drop are
-  stored in a sibling `<document>.assets/` folder), cleanup that moves
+  image previews (local images from the menu, Ctrl+V / Shift+Insert, or drag-and-drop
+  are stored in a sibling `<document>.assets/` folder), cleanup that moves
   unreferenced images into `<document>.assets/.sodamd-trash/` without deleting
   them, and typeset math for inline and display formulas with a TeX subset
   (including matrices, `cases`, `aligned`, and similar environments).
@@ -31,7 +31,8 @@ no GPL dependencies.
   opening.
 - **Export and printing**: GFM HTML export follows the active theme and
   typography settings, with local images inlined as data URIs; A4 PDF export
-  follows the active theme palette and embeds Inter, Noto Sans SC, JetBrains
+  follows the active theme palette and typography settings (font size, line height,
+  content width) and embeds Inter, Noto Sans SC, JetBrains
   Mono, and Noto Emoji (selectable, searchable text), with warnings when images,
   raw HTML or footnotes cannot be fully rendered; on Windows, it can also print
   through the system PDF handler.
@@ -116,8 +117,8 @@ passes. Dependabot opens weekly dependency-update pull requests, and
 `.github/workflows/audit.yml` runs a RustSec audit every day.
 
 GFM conformance is locked down by tests: block-tree round-trip is 672/672
-(100%), and GFM HTML export passes 664/672 (98.81%) with an assertion floor
-of 664. Neither baseline may decrease.
+(100%), and GFM HTML export passes 672/672 (100%) with an assertion floor
+of 672. Neither baseline may decrease.
 
 ## Workspace
 

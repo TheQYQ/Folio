@@ -34,8 +34,8 @@
   字节模型。行区间不含行尾，`TableBlock.range` 含最后一行行尾；单元格
   `range` 含两侧填充，`content` 是裁剪后的有效字符边界区间；分隔行不是
   可编辑单元格；围栏/缩进代码中的管道不是表格。
-- **GridState（分段视图状态）**：按 `edit_id(tab.id)` 存在 egui 临时内存。
-  `segmented` 表示当前走分段视图；`selection`/`pending.range`/`active_range`
+- **EditorState（块视图/表格共享状态）**：按 `edit_id(tab.id)` 存在 egui 临时内存（实现类在 `editor/table_grid.rs`）。
+  `segmented` 表示当前走块视图；`selection`/`pending.range`/`active_range`
   是**文档字符**偏移；`active_cell`/`active_segment` 记录当前焦点控件；
   `epoch` 表示控件状态代际；`tracked` 是本代渲染过的控件 Id；`history` 是
   当前控件撤销历史的锚点。
@@ -56,7 +56,7 @@
 
 | 单位 | 使用者 |
 |---|---|
-| 文档**字符**偏移 | `Tab` 选区 API（`editor::selection`、`select_chars`、`select_all`）、`GridState` 的 `selection`/`pending`/`active_range`、`commands::*` 的输入输出、`TextEditState` 光标 |
+| 文档**字符**偏移 | `Tab` 选区 API（`editor::selection`、`select_chars`、`select_all`）、`EditorState` 的 `selection`/`pending`/`active_range`、`commands::*` 的输入输出、`TextEditState` 光标 |
 | 文档**字节**偏移 | `markdown::Span`/`Link`/`Image`、`TableBlock` 及其单元格、`Page.found.matches`、`Jump::Range`、`Page.jump` 的字节侧、`decorations` 的区间 |
 | 控件**本地字符**偏移 | 分段/单元格 `TextEditState` 光标、`CellMap` 的转义/解码映射；分段内 `local_spans` 使用**片段本地字节** |
 

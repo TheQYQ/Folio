@@ -96,7 +96,7 @@ python scripts/bench/Summarize-Bench.py "$root\results\startup-samples.csv" `
 | `file-1mb` | `files/bench-1mb.md` | 1MB 文档。 |
 | `file-2.5mb` | `files/bench-2.5mb.md` | 2.5MB 文档。 |
 | `file-5mb` | `files/bench-5mb.md` | 5MB 文档（含 GFM 表格）。 |
-| `file-plain-5mb` | `files/bench-plain-5mb.md` | 5MB 纯正文对照文档（无表格块，用于覆盖非分段视图路径）。 |
+| `file-plain-5mb` | `files/bench-plain-5mb.md` | 5MB 纯正文对照文档（无表格块，覆盖纯正文块视图路径）。 |
 | `dir-1000` | `workspace-1000/` | 以 1000 个 `.md` 文件的目录作为工作区启动（只列目录树；不逐个打开文件）。 |
 
 - **启动耗时**：新进程冷启动到主窗口首次可见的 wall-clock。窗口可见由 `EnumWindows` 轮询检测（请求 1 ms 定时器分辨率并 `Thread.Sleep(1)`，分辨率约 1–2 ms）；`Process.Start` 前的 `Stopwatch` 起算包含进程创建开销。源码注释称窗口在首帧后才显示，因此“首次可见”是首帧完成的近似代理，**不是**已证明首帧绘制完成或输入/编辑就绪的精确时刻。
@@ -108,3 +108,19 @@ python scripts/bench/Summarize-Bench.py "$root\results\startup-samples.csv" `
 - 它不是 release 性能，也不是磁盘完全冷缓存下的启动：被测二进制是 debug profile；预热进程已让 OS 文件缓存变热，且未重启/清空 standby list。
 - 它没有进程内埋点，无法把耗时拆分到读文件、编码检测、解析、语法高亮、排版、首帧绘制或关闭释放；也不能给出编辑输入延迟、滚动帧率或 1000 文件全部打开/索引的耗时。
 - 它只在一台机器、一个桌面会话、固定 7 个顺序样本上测得；桌面调度、电源状态、GPU/驱动与同时运行的其他进程都会带来噪声。详细限制和待补埋点以基线报告为准。
+
+## 编辑/滚动帧基准（CPU 侧代理）
+
+`crates/app/src/bin/sodamd/editor/view.rs` 的忽略型测试 `bench_plain_editing_frames` 用真实块编辑器、内嵌字体和固定 1000×800 逻辑视口，测量纯正文 1 MB / 5 MB 文档的：
+
+- 首帧打开耗时；
+- 连续 15 帧输入 `x` 的每帧耗时（输入前先建立选区并聚焦）；
+- 连续 15 帧滚轮事件的每帧耗时。
+
+运行（release profile，便于与同机历史对比；不要与编译、其他 GUI 基准并行）：
+
+```sh
+cargo test --release -p sodamd-app bench_plain_editing_frames -- --ignored --nocapture
+```
+
+测试打印每项的中位数与 p95。比较时固定：同一机器与桌面负载、同一 release 二进制（记录 SHA-256）、同一字号/主题与窗口逻辑尺寸、同一语料；只比较相同方法产生的中位数/p95，并把桌面调度与首帧缓存抖动当作噪声。该基准测的是 CPU 侧帧构建（解析/扫描/缓存失效/排版/widget 重建），**不是** GPU 合成、屏幕显示延迟或硬件输入延迟；真实窗口输入延迟没有可靠的离屏自动化替代，暂作为手工验证边界，也不在 CI 设置墙钟耗时门槛（共享 runner 的噪声会让门槛失真）。CI 仍用单元测试守护缓存复用与线性换算等结构性回归。
