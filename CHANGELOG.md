@@ -25,7 +25,8 @@ and this project adheres to
   with 7 unit tests. It is not wired into the editor surface yet.
 - Release builds also publish `SodaMD-<version>-portable.zip` with `SodaMD.exe`,
   a `SodaMD.cmd` launcher that keeps config beside the executable and a
-  `README.txt`; `SHA256SUMS.txt` covers both the installer and the portable zip.
+  `README.txt`; `SHA256SUMS.txt` covers both the installer and the portable zip
+  with LF line endings so standard `sha256sum -c` verification works.
 - Optional Windows code signing in the release workflow using
   `WINDOWS_CERTIFICATE_BASE64` / `WINDOWS_CERTIFICATE_PASSWORD` secrets
   (`signtool` sign + verify); skipped with a notice when unconfigured.

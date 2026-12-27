@@ -175,7 +175,8 @@ jobs:
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
             "$hash  $($file.Name)"
           }
-          $lines | Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding ascii
+          $checksumPath = Join-Path (Resolve-Path dist).Path 'SHA256SUMS.txt'
+          [IO.File]::WriteAllText($checksumPath, (($lines -join "`n") + "`n"), [Text.Encoding]::ASCII)
           Get-Content dist\SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
