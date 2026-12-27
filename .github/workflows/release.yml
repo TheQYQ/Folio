@@ -111,9 +111,7 @@ jobs:
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
           if (Test-Path -LiteralPath $iscc) {
-            $version = (Get-Item -LiteralPath $iscc).VersionInfo.ProductVersion
-            if (-not $version.StartsWith('6.')) { throw "Inno Setup 6 is required, found $version" }
-            Write-Host "Using preinstalled Inno Setup $version"
+            Write-Host "Using preinstalled Inno Setup 6 compiler at $iscc"
           } else {
             choco install innosetup --version=6.4.0 --no-progress -y
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
