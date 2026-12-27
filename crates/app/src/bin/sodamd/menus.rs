@@ -744,12 +744,6 @@ impl Shell {
         {
             self.run_command(Command::HorizontalRule, ui.ctx());
         }
-        if ui
-            .add_enabled(active, menu_item(s.item_toc, "").marker("TOC"))
-            .clicked()
-        {
-            self.run_command(Command::TableOfContents, ui.ctx());
-        }
         menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
@@ -771,12 +765,9 @@ impl Shell {
         let items = [
             (s.item_bold, "Ctrl+B", "B", Command::Bold),
             (s.item_italic, "Ctrl+I", "I", Command::Italic),
-            (s.item_underline, "", "U", Command::Underline),
             (s.item_strikethrough, "", "S", Command::Strikethrough),
             (s.item_inline_code, "", "</>", Command::InlineCode),
             (s.item_inline_math, "", "$$", Command::InlineMath),
-            (s.item_superscript, "", "x²", Command::Superscript),
-            (s.item_subscript, "", "x₂", Command::Subscript),
             (s.item_link, "Ctrl+K", "→", Command::Link),
         ];
         for (label, shortcut, marker, command) in items {
@@ -792,13 +783,6 @@ impl Shell {
             .clicked()
         {
             self.insert_image(ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_comment, ""))
-            .clicked()
-        {
-            self.run_command(Command::Comment, ui.ctx());
         }
         menu_separator(ui);
         if ui
@@ -1047,12 +1031,6 @@ impl Shell {
                                 {
                                     action = Some(EditorMenuAction::Cmd(Command::HorizontalRule));
                                 }
-                                if ui
-                                    .add(menu_item(s.item_toc, "").marker("TOC").keep_open())
-                                    .clicked()
-                                {
-                                    action = Some(EditorMenuAction::Cmd(Command::TableOfContents));
-                                }
                                 menu_separator(ui);
                                 for level in 1..=3u8 {
                                     let label = s.heading(level);
@@ -1088,7 +1066,6 @@ impl Shell {
                                     (s.item_italic, "Ctrl+I", "I", Command::Italic),
                                     (s.item_inline_code, "", "</>", Command::InlineCode),
                                     (s.item_strikethrough, "", "S", Command::Strikethrough),
-                                    (s.item_underline, "", "U", Command::Underline),
                                     (s.item_inline_math, "", "$$", Command::InlineMath),
                                     (s.item_link, "Ctrl+K", "→", Command::Link),
                                 ] {

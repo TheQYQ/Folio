@@ -47,7 +47,7 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 | `document` | Markdown 块树（`Block`，只供 GFM 一致性语料）、版本历史（磁盘快照）、大纲（heading 提取）；**不是**编辑器的运行时模型 |
 | `markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性语料 |
 | `fs` | 编码检测、原子写、文件监听（notify）、目录树操作 |
-| `theme` | 设计 token `Tokens`（亮暗两套基础外观，界面所有颜色/字号/间距的来源）；`Theme` 是各预设的编辑器调色板，由 build.rs 从 `assets/themes/*.theme.css` 生成 65 个，并经 `Theme::tokens()` 派生对应的 `Tokens` |
+| `theme` | 设计 token `Tokens`（亮暗两套基础外观，界面所有颜色/字号/间距的来源）；`Theme` 是各预设的编辑器调色板，由 build.rs 从含 `--editorBgColor:` 的 32 个 `assets/themes/*.theme.css` 生成，并经 `Theme::tokens()` 派生对应的 `Tokens`；31 个 Prism 语法主题与 2 个导出样式保留为源文件，不进入主题菜单 |
 | `config` | 设置持久化（`%APPDATA%\sodamd\preferences.json`） |
 
 - 依赖方向保持单向：`app` → 其余全部；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
@@ -137,7 +137,7 @@ cargo test --workspace
 - **下拉不挤压正文**：菜单/对话框叠在正文之上；下拉项有自己的内边距，自动化点击要落在按钮中心而不是菜单边框上。
 - **丢数据路径**：关标签、关窗口、删除文件、重载被外部修改的标签都必须过未保存对话框（`Pending` 统一处理）；打开文件会新开或切到已有标签，不替换当前标签。
 - **配置目录**：Rust 版是 `%APPDATA%\sodamd`；`%APPDATA%\colamd` 属于原版 Electron 应用，绝不能覆盖。
-- **主题数量**：65 个预设由 `build.rs` 从 `assets/themes/` 生成（另有手写 Light/Dark）；移动/删除该目录会让生成的预设减少或归零，普通构建只发 `cargo:warning`，但 `cargo test` 会因 65 个预设的断言失败。
+- **主题数量**：32 个编辑器主题预设由 `build.rs` 从 `assets/themes/` 中含 `--editorBgColor:` 的文件生成（另有手写 Light/Dark，共 34 个）；31 个 Prism 语法主题与 2 个导出样式只保留为源文件。移动/删除 `assets/themes/` 会让生成的预设减少或归零，普通构建只发 `cargo:warning`，但 `cargo test` 会因 32 个编辑器预设的断言失败。
 - **GUI 自动化（本机）**：窗口坐标每次启动都变（先 `GetWindowRect`）；中文 IME 激活时 `SendKeys` 输入不可靠（用剪贴板粘贴）；截图用 Pillow `ImageGrab` 按窗口矩形；bash 单行命令里的 `$` 会被吞，PowerShell 脚本要写成 `.ps1` 文件执行。
 - **构建前关程序**：见第 4 节，Windows 会锁住 exe。
 - **行尾假阳性**：本机 `core.autocrlf=true`（检出为 CRLF），而 `.editorconfig` 要求 LF；被工具以 LF 重写的文件会被 `git status` 标成已修改，但 `git diff` 为空（索引按文件大小判断，LF 比 CRLF 每行少 1 字节）。`git diff` 确认为空后，对该路径 `git add` 只刷新索引里的缓存大小，不会暂存任何内容。

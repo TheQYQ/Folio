@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Theme presets now come only from the 32 editor stylesheets containing
+  `--editorBgColor:`. The 31 Prism syntax themes and 2 export stylesheets stay
+  as source files but are no longer offered as editor themes; old stored
+  preference names such as `"Dracula (Prism)"`, `"Academic"` or `"Liber"`
+  migrate to a valid editor preset on load.
+- The command palette and menus no longer expose the five commands that did
+  not render as WYSIWYG: Table of Contents (`[TOC]` placeholder only),
+  Underline, Superscript, Subscript and Comment (raw HTML source only).
+  The command count is 70. Raw HTML remains supported in source mode and in
+  HTML export.
+
 ## [0.4.1] - 2026-12-26
 
 ### Added

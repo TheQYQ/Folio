@@ -1,14 +1,19 @@
 # SodaMD Rust 重写 — 交接文档
 
-> **日期**：2026-12-26
+> **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（657 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（669 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：产品表面清理（主题过滤与失效命令移除）。**
+  - **主题**：`crates/theme/build.rs` 只把含 `--editorBgColor:` 的 32 个编辑器主题生成预设；31 个 Prism 语法主题和 2 个导出样式保留为源文件，不再出现在主题菜单（生成 32 + 手写 Light/Dark = 34）。`canonical_theme_name` 迁移旧偏好：`"Dracula (Prism)"` → `"Dracula"`、`"Dark (Prism)"` → `"Dark"`，`"Academic"`/`"Liber"`/未知值 → `"Light"`；`Shell::blank` 写回迁移后的名字。
+  - **命令**：移除 `TableOfContents`（只插 `[TOC]` 字面量，无渲染/导出支持）、`Underline`、`Superscript`、`Subscript`、`Comment`（只插 HTML 源码，编辑器不呈现、PDF 丢弃标签）五条命令及其菜单/右键/文案/测试；命令面板 75 → 70 条。源码模式手写 HTML 与 HTML 导出支持不变。
+  - **验证**：`cargo test -p sodamd-theme` 18 passed；workspace 测试 669 passed / 6 ignored（app 467、config 12、document 54、fs 60、markdown 55、conformance 3、theme 18）。历史条目中的 65/75 是当时事实，当前以本节为准。
 
 - **2026-12-27：选区浮动格式条修复与列表转换打磨。**
   - **交互修复**：`selection_toolbar` 不再在鼠标按下时整体隐藏（此前点击工具栏会穿透到正文并折叠选区）；按压工具栏时保留上一帧位置并继续布局，点击后由 `editor::refocus` 把焦点交还当前文本控件（含分段/表格），选区和撤销保持连续。`edit_cursor_rects` 修复多行整行选区（首尾光标都落在行首）包围盒宽度为 0 导致工具栏不出现的问题，现按首尾行范围补全选区矩形。
@@ -273,7 +278,7 @@
 | 运行时 | Electron（Chromium + Node） | egui 0.29 + eframe |
 | 编辑引擎 | muya（~30k 行 TS） | sodamd-app 的 egui 编辑器（Rust） |
 | Markdown 解析 | forked marked | pulldown-cmark 0.13 |
-| 主题 | 65 个主题 CSS | 65 个生成预设（build.rs 自动解析 CSS）+ 手写 Light/Dark 兜底 |
+| 主题 | 65 个主题 CSS | 32 个编辑器主题生成预设（另有保留的 Prism/导出样式源文件）+ 手写 Light/Dark 兜底 |
 | 协议 | MIT | MITNC-1.0（MIT + NO CLAUDE 排除条款） |
 
 ---
@@ -294,7 +299,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（608 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（669 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
@@ -317,13 +322,13 @@ SodaMD/
 ├── assets/
 │   ├── fonts/           # 内嵌字体（OFL；清单与许可见 README.md）
 │   ├── icons/           # 应用与 Markdown 文档图标（app.svg / icon.ico / icon.png / document.*）
-│   └── themes/          # 65 个 *.theme.css（32 编辑器主题 + 31 Prism 语法主题 + 2 导出样式；build.rs 解析）
+│   └── themes/          # 32 个编辑器 *.theme.css（另有保留的 31 Prism 语法主题 + 2 导出样式源文件；build.rs 只解析编辑器主题）
 ├── crates/
 │   ├── app/             # 二进制 sodamd：egui 外壳 + 编辑器（菜单/侧栏/标签/设置/主题/PDF 导出）
 │   ├── document/        # 块树模型（Block 枚举 + ListItem）
 │   ├── markdown/        # pulldown-cmark 解析 + 序列化 + HTML 导出
 │   ├── fs/              # 编码探测 + 原子写 + 文件监听
-│   ├── theme/           # 设计 token Tokens + 主题模型 + build.rs 从主题 CSS 自动生成 65 个预设
+│   ├── theme/           # 设计 token Tokens + 主题模型 + build.rs 只从编辑器主题 CSS 生成 32 个预设
 │   └── config/          # 设置持久化
 ├── docs/                # README.md（索引）+ HANDOFF.md（本文件）+ HANDOFF_PROMPT.md + plans/（CI/CD 设计/实施计划）+ samples/
 └── .github/             # CI、issue 表单、PR 模板
@@ -378,11 +383,11 @@ SodaMD/
   行首 `/` 斜杠快捷插入块（标题/列表/任务/引用/代码块/公式块/表格/分隔线/图片）
 - ✅ 标签页（多文件 + 切换 + 关闭 + 脏标记；关到空显示空状态）；可拖动排序，右键菜单提供关闭其他 / 关闭已保存 / 复制路径
 - ✅ 侧栏文件树与大纲（整行可点；打开文件夹、点击打开文件、Open File 按钮）
-- ✅ 命令面板（Ctrl+Shift+P，75 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
+- ✅ 命令面板（Ctrl+Shift+P，70 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
 - ✅ 可点击状态栏（换行符徽章切换 LF/CRLF、缩放徽章恢复 100%）、链接悬停地址提示、光标离开视口时大纲高亮跟随滚动、可滚过文末
 - ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\sodamd\preferences.json`）
 - ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
-- ✅ 主题系统（build.rs 解析 `assets/themes/**/*.theme.css` 生成 65 个预设，主题菜单可切换并记忆；手写 Light/Dark 兜底）
+- ✅ 主题系统（build.rs 只解析含 `--editorBgColor:` 的 `assets/themes/**/*.theme.css`，生成 32 个编辑器预设 + 手写 Light/Dark；Prism 语法与导出样式源文件保留但不进入主题菜单；主题菜单可切换并记忆）
 - ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；Windows 上经 Win32 非客户区子类获得原生缩放边框、标题栏（Aero Snap）与 DWM 阴影（`chrome.rs`）；窗口大小与会话恢复
 - ✅ 窗口图标 + Windows 可执行文件图标嵌入（winresource）；独立 Markdown 文档图标与安装包可选文件关联
 - ✅ 版本历史（每文档保留最近 50 份快照）、外部修改保护、崩溃恢复（未保存缓冲区每 5 秒原子写入 `recovery/` 的单一快照，兼容旧格式；空备份清理目录；快照损坏或不可读时提示并保留原文件）、拖放打开、最近文件、编码与换行符保真、LF/CRLF 切换
@@ -436,7 +441,7 @@ SodaMD/
 
 | 路径 | 用途 |
 |---|---|
-| `assets/themes/**/*.theme.css` | 65 个主题 CSS（32 个编辑器主题 + 31 个 Prism 语法主题 + 2 个导出样式；build.rs 解析生成 65 个预设；已从原版复制进来） |
+| `assets/themes/**/*.theme.css` | 65 个主题 CSS：32 个编辑器主题（build.rs 生成 32 个预设）+ 31 个 Prism 语法主题 + 2 个导出样式（后两者仅保留为源文件，不生成预设；已从原版复制进来） |
 | `crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json` | GFM 一致性语料（已从原版复制进来） |
 | `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\expected-failures.json` | 原版 muya 的回归锁清单 |
 | `D:\code\VibeCoding_Self\tmp\acrhive\packages\desktop\static\` | 图标、locale、preference.json |

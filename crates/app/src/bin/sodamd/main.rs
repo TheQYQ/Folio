@@ -357,22 +357,17 @@ enum Command {
     MathBlock,
     Table,
     HorizontalRule,
-    TableOfContents,
     Indent,
     Outdent,
     // Format menu
     Bold,
     Italic,
-    Underline,
     Strikethrough,
     InlineCode,
     InlineMath,
-    Superscript,
-    Subscript,
     Link,
     Image,
     CleanupAssets,
-    Comment,
     // Edit menu
     Cut,
     Copy,
@@ -386,7 +381,7 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 75] = [
+    const ALL: [Command; 70] = [
         Command::Undo,
         Command::Redo,
         Command::New,
@@ -439,21 +434,16 @@ impl Command {
         Command::MathBlock,
         Command::Table,
         Command::HorizontalRule,
-        Command::TableOfContents,
         Command::Indent,
         Command::Outdent,
         Command::Bold,
         Command::Italic,
-        Command::Underline,
         Command::Strikethrough,
         Command::InlineCode,
         Command::InlineMath,
-        Command::Superscript,
-        Command::Subscript,
         Command::Link,
         Command::Image,
         Command::CleanupAssets,
-        Command::Comment,
         Command::Cut,
         Command::Copy,
         Command::SelectAll,
@@ -491,19 +481,14 @@ impl Command {
             Command::MathBlock => TextCommand::InsertBlock("$$\n\n$$", 3),
             Command::Table => TextCommand::Table,
             Command::HorizontalRule => TextCommand::InsertBlock("---", 3),
-            Command::TableOfContents => TextCommand::InsertBlock("[TOC]", 5),
             Command::Indent => TextCommand::Indent,
             Command::Outdent => TextCommand::Outdent,
             Command::Bold => TextCommand::Wrap("**", "**"),
             Command::Italic => TextCommand::Wrap("*", "*"),
-            Command::Underline => TextCommand::Wrap("<u>", "</u>"),
             Command::Strikethrough => TextCommand::Wrap("~~", "~~"),
             Command::InlineCode => TextCommand::Wrap("`", "`"),
             Command::InlineMath => TextCommand::Wrap("$", "$"),
-            Command::Superscript => TextCommand::Wrap("<sup>", "</sup>"),
-            Command::Subscript => TextCommand::Wrap("<sub>", "</sub>"),
             Command::Link => TextCommand::Link,
-            Command::Comment => TextCommand::Wrap("<!-- ", " -->"),
             Command::MoveLineUp => TextCommand::MoveLines(true),
             Command::MoveLineDown => TextCommand::MoveLines(false),
             Command::DeleteLine => TextCommand::DeleteLine,
@@ -562,21 +547,16 @@ impl Command {
             Command::MathBlock => s.item_math_block.into(),
             Command::Table => s.item_table.into(),
             Command::HorizontalRule => s.item_horizontal_rule.into(),
-            Command::TableOfContents => s.item_toc.into(),
             Command::Indent => s.item_indent.into(),
             Command::Outdent => s.item_outdent.into(),
             Command::Bold => s.item_bold.into(),
             Command::Italic => s.item_italic.into(),
-            Command::Underline => s.item_underline.into(),
             Command::Strikethrough => s.item_strikethrough.into(),
             Command::InlineCode => s.item_inline_code.into(),
             Command::InlineMath => s.item_inline_math.into(),
-            Command::Superscript => s.item_superscript.into(),
-            Command::Subscript => s.item_subscript.into(),
             Command::Link => s.item_link.into(),
             Command::Image => s.item_image.into(),
             Command::CleanupAssets => s.item_cleanup_assets.into(),
-            Command::Comment => s.item_comment.into(),
             Command::Cut => s.item_cut.into(),
             Command::Copy => s.item_copy.into(),
             Command::SelectAll => s.item_select_all.into(),
@@ -860,7 +840,9 @@ impl Shell {
         prefs.font_size = clamp_font_size(prefs.font_size);
         prefs.line_height = clamp_pref_line_height(prefs.line_height);
         prefs.content_width = clamp_pref_content_width(prefs.content_width);
-        let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
+        let theme_name = sodamd_theme::canonical_theme_name(&prefs.theme);
+        prefs.theme = theme_name.to_owned();
+        let tokens = Tokens::preset(theme_name).unwrap_or_else(Tokens::light);
         let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
@@ -5069,13 +5051,9 @@ mod tests {
 
         assert_eq!(wrap(Command::Bold), ("**", "**"));
         assert_eq!(wrap(Command::Italic), ("*", "*"));
-        assert_eq!(wrap(Command::Underline), ("<u>", "</u>"));
         assert_eq!(wrap(Command::Strikethrough), ("~~", "~~"));
         assert_eq!(wrap(Command::InlineCode), ("`", "`"));
         assert_eq!(wrap(Command::InlineMath), ("$", "$"));
-        assert_eq!(wrap(Command::Superscript), ("<sup>", "</sup>"));
-        assert_eq!(wrap(Command::Subscript), ("<sub>", "</sub>"));
-        assert_eq!(wrap(Command::Comment), ("<!-- ", " -->"));
         assert_eq!(wrap(Command::CodeBlock), ("```\n", "\n```"));
         assert_eq!(line_prefix(Command::BulletList), "- ");
         assert_eq!(line_prefix(Command::OrderedList), "1. ");
@@ -5083,7 +5061,6 @@ mod tests {
         assert_eq!(line_prefix(Command::BlockQuote), "> ");
         assert_eq!(insert_block(Command::MathBlock), ("$$\n\n$$", 3));
         assert_eq!(insert_block(Command::HorizontalRule), ("---", 3));
-        assert_eq!(insert_block(Command::TableOfContents), ("[TOC]", 5));
 
         assert!(matches!(
             Command::Heading(2).text_command(),
@@ -7847,6 +7824,19 @@ mod tests {
 
         find.query = "bar".to_owned();
         assert_eq!(find.matches_for(&tab).len(), 1);
+    }
+
+    #[test]
+    fn legacy_theme_names_are_normalized_when_the_shell_starts() {
+        for (stored, expected) in [("Dracula (Prism)", "Dracula"), ("Academic", "Light")] {
+            let prefs = sodamd_config::Preferences {
+                theme: stored.to_owned(),
+                ..Default::default()
+            };
+            let shell = Shell::blank(prefs);
+            assert_eq!(shell.prefs.theme, expected);
+            assert_eq!(shell.tokens.name, expected);
+        }
     }
 
     #[test]

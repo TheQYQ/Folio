@@ -26,7 +26,7 @@ no GPL dependencies.
   a `/` quick-insert popup at the start of a line, and delimiters that wrap
   the selection as you type them.
 - **Workspaces and navigation**: drag-to-reorder tabs, multiple windows, a file
-  tree, a document outline that follows scrolling, command palette (75
+  tree, a document outline that follows scrolling, command palette (70
   commands), folder search, version history, recent files, and drag-and-drop
   opening.
 - **Export and printing**: GFM HTML export with local images inlined as data
@@ -37,7 +37,7 @@ no GPL dependencies.
   encoding-preserving writes, LF/CRLF switching, atomic saves, file watching
   with external-change detection, unsaved-changes prompts, optional autosave,
   and crash recovery.
-- **Themes and language**: 65 generated CSS color presets plus Light and Dark
+- **Themes and language**: 32 generated editor theme presets plus Light and Dark
   base appearances; zoom the whole interface to 50%–200% with Ctrl+wheel or
   keyboard shortcuts; clickable status bar badges switch the line ending and
   reset the zoom; and the UI switches between English and Chinese with the
@@ -129,7 +129,7 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 
 ```text
 .
-├── assets/        # embedded fonts (OFL licenses + checksums), icons, 65 themes
+├── assets/        # embedded fonts (OFL licenses + checksums), icons, theme CSS (32 editor themes plus Prism/export stylesheets)
 ├── crates/        # the six Cargo workspace members
 ├── docs/          # handoff notes, docs index, design/implementation plans, benchmarks, samples
 ├── packaging/     # Inno Setup script for the Windows installer
