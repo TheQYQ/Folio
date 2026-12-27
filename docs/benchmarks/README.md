@@ -11,6 +11,7 @@
 | 2026-12-24 | [视口虚拟化后的 P1 启动重绘复核](2026-12-24-p1-recheck.md) | 0.3.1 / `perf/next-round`（基于 `52a351c`，临时 trace release，仅用于帧结构）/ release | [逐帧 CSV](data/2026-12-24-p1-recheck-frames.csv) |
 | 2026-12-27 | [纯正文 5MB 启动基线与表格对照](2026-12-27-plain-editor-baseline.md) | 0.4.1 / `develop@5fd9e80` / release | [startup CSV](data/2026-12-27-plain-editor-startup-samples.csv) · [summary JSON](data/2026-12-27-plain-editor-summary.json) · [summary MD](data/2026-12-27-plain-editor-summary.md) |
 | 2026-12-27 | [全文档块视图后的 5MB 启动/内存/关闭基线](2026-12-27-block-view-migration.md) | 0.4.1 / `develop@50f0358` + Phase 3 块视图 | [startup CSV](data/2026-12-27-block-view-startup-samples.csv) · [summary JSON](data/2026-12-27-block-view-summary.json) · [summary MD](data/2026-12-27-block-view-summary.md) |
+| 2026-12-27 | [块视图关闭延迟修复与 5MB gate 复测](2026-12-27-block-view-close-fix.md) | 0.4.1 / `develop@3bf0e58` + widget_ranges 线性化 | [startup CSV](data/2026-12-27-block-view-close-fix-startup-samples.csv) · [summary JSON](data/2026-12-27-block-view-close-fix-summary.json) · [summary MD](data/2026-12-27-block-view-close-fix-summary.md) |
 
 ## 约定
 

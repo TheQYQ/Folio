@@ -81,6 +81,11 @@ and this project adheres to
 
 ### Fixed
 
+- `widget_ranges()` now converts all block/cell byte ranges to character ranges
+  in one linear pass instead of calling `char_index` per block (quadratic on
+  5 MB / 31k-block documents). This was the root cause of the 4–6 s close delay
+  when `editor::focus` ran on the first focused frame; close is now ~95–112 ms
+  and the 5 MB startup/memory/close performance gate passes.
 - Enter on a list, task or blockquote line now continues the marker inside
   segmented documents (documents with tables) through the shared external edit
   path, instead of falling back to a plain newline.

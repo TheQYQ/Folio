@@ -10,6 +10,11 @@
 
 ## 近期变更（2026-12-20 → 2026-12-27）
 
+- **2026-12-27：关闭延迟根因修复与 5MB 性能 gate 通过。**
+  - **根因**：release 插桩定位到 `widget_ranges()` 对 31,700 个块逐个调用线性 `char_index`（O(块数×文档长度)）；窗口首次获得焦点时 `editor::focus` 调用它，造成一次 ~5.2 s 的 frame 3，WM_CLOSE 被消息循环阻塞，表现为退出 4–6 s。`on_exit`/Shell 字段释放均 <1 ms，与销毁缓存无关。
+  - **修复**：`editor/view.rs::widget_ranges` 把块与表格单元格字节区间排序后用单次字符游标换算；行为不变。没有新增测试数量变化。
+  - **复测**（release，SHA-256 `f51a687e…`，n=7）：`file-plain-5mb` 启动 961.9 ms、settle 119.2 MiB、关闭 112 ms；`file-5mb` 942.3 ms / 120.1 MiB / 104 ms；全部 49 样本有效、0 强杀。首轮 gate 目标（≤1.2 s / ≤150 MiB / ≤200 ms）全部达标。报告见 `docs/benchmarks/2026-12-27-block-view-close-fix.md`，上一轮失败基线保留在 `2026-12-27-block-view-migration.md`。
+
 - **2026-12-27：移除 EditMode 测试缝（Phase 3 收尾）。**
   - 删除 `EditMode` 与 `Page.mode`，生产所有非 source 文档固定走块视图；source 模式保留整页纯文本 `TextEdit`。golden 测试改为只测块视图（去掉 page 对照与 mode seam 测试）；`document_scan_and_render_caches_reuse_until_revision_changes` 改为只验证 `DocumentScan` 缓存复用。
   - 旧整页 WYSIWYG 的 `if !source` 分支仍物理留在 `text_view` 中但生产不可达，待后续死代码清理；workspace 测试 695 passed / 6 ignored（app 492、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）。

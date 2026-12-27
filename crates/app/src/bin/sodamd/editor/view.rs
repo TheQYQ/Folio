@@ -789,18 +789,31 @@ fn segments_without_tables(
 
 /// Character ranges of every editable widget in a segmented document:
 /// segments between tables and table cell contents, in document order.
+///
+/// Converting each block's byte range with a fresh `char_index` scan is
+/// quadratic on block-level documents (31k blocks × 5 MB text took seconds
+/// when `editor::focus` ran); walk the sorted byte ranges once instead.
 fn widget_ranges(text: &str, tables: &[table_model::TableBlock]) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = block_segments(text, tables)
-        .into_iter()
-        .map(|range| char_index(text, range.start)..char_index(text, range.end))
-        .collect();
+    let mut ranges = block_segments(text, tables);
     for table in tables {
         for (_, _, cell) in table.editable_cells() {
-            ranges.push(char_index(text, cell.content.start)..char_index(text, cell.content.end));
+            ranges.push(cell.content.clone());
         }
     }
-    ranges.sort_by_key(|range| range.start);
-    ranges
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let mut out = Vec::with_capacity(ranges.len());
+    let mut byte_cursor = 0;
+    let mut char_cursor = 0;
+    for range in ranges {
+        let start = range.start.clamp(byte_cursor, text.len());
+        let end = range.end.clamp(start, text.len());
+        char_cursor += text[byte_cursor..start].chars().count();
+        let char_start = char_cursor;
+        char_cursor += text[start..end].chars().count();
+        out.push(char_start..char_cursor);
+        byte_cursor = end;
+    }
+    out
 }
 
 /// The editable cell a table byte position belongs to, snapping positions on
