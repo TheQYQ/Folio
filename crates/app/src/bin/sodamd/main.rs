@@ -2839,7 +2839,12 @@ impl Shell {
             return;
         };
         let id = editor::edit_id(tab.id);
-        if editor::is_segmented(ctx, id) || !ctx.memory(|memory| memory.has_focus(id)) {
+        let focused = if editor::is_segmented(ctx, id) {
+            editor::has_text_focus(ctx, id)
+        } else {
+            ctx.memory(|memory| memory.has_focus(id))
+        };
+        if !focused {
             return;
         }
         // `consume_key` ignores extra Shift/Alt, so require plain Enter and no

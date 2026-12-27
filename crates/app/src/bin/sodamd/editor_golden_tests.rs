@@ -217,6 +217,25 @@ fn external_edit_helper_bumps_revision_once_and_sets_selection() {
 }
 
 #[test]
+fn enter_continues_a_list_in_a_segmented_document() {
+    let text = "| A | B |\n| - | - |\n| 1 | 2 |\n\n- item";
+    let mut harness = Harness::new(351, text, PageSpec::segmented());
+    let end = harness.shell.tabs[0].text.chars().count();
+    harness.select(end..end, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    assert!(harness.is_segmented());
+    harness.frame(vec![Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert_eq!(harness.shell.tabs[0].text, format!("{text}\n- "));
+}
+
+#[test]
 fn leaving_segmented_view_drops_stale_document_history() {
     let mut harness = Harness::new(341, "alpha\n\nbeta", PageSpec::segmented());
     let end = harness.shell.tabs[0].text.chars().count();

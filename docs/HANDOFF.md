@@ -3,12 +3,16 @@
 > **日期**：2026-12-27
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（690 项测试通过、6 项忽略）。
+> workspace 版本 0.4.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（691 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-27）
+
+- **2026-12-27：分段文档的 Enter 列表续写修复。**
+  - `handle_enter` 不再一律拒绝分段模式：分段文本段聚焦时通过 `has_text_focus` 判断，并用 `commands::continue_block` + `commit_external_edit` 续写列表/任务/引用标记（表格单元格不触发）；新增 golden 测试 `enter_continues_a_list_in_a_segmented_document`。
+  - workspace 测试 691 passed / 6 ignored（app 488、config 12、document 54、fs 60、markdown 56、conformance 3、theme 18）。
 
 - **2026-12-27：块切分原型（Phase 3 spike 产物）。**
   - 新增 `crates/app/src/bin/sodamd/editor/blocks.rs` 的 `blocks(text)`：用 pulldown-cmark 顶层区间、front matter 扫描、`table_model::tables` 与多行 `$$` 块保护，合并重叠区间并把段间空行并入前一块，输出有序、无间隙、无重叠的顶层块字节区间。
@@ -339,7 +343,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（690 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（691 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security

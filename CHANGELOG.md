@@ -67,6 +67,9 @@ and this project adheres to
 
 ### Fixed
 
+- Enter on a list, task or blockquote line now continues the marker inside
+  segmented documents (documents with tables) through the shared external edit
+  path, instead of falling back to a plain newline.
 - Restoring a saved version now writes the current buffer as a snapshot first
   and aborts without changing the text when that snapshot cannot be recorded.
 - Reloading a tab that conflicts with disk changes now preserves the local
