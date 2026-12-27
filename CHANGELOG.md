@@ -86,6 +86,10 @@ and this project adheres to
 
 ### Fixed
 
+- Cross-block selection now handles the platform clipboard events that
+  `egui-winit` emits (`Event::Copy`, `Event::Cut`, `Event::Paste`) instead of
+  synthetic `Ctrl+C/X/V` key events, so copying, cutting and pasting a
+  multi-block selection works in the native window.
 - `widget_ranges()` now converts all block/cell byte ranges to character ranges
   in one linear pass instead of calling `char_index` per block (quadratic on
   5 MB / 31k-block documents). This was the root cause of the 4–6 s close delay

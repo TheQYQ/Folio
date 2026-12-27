@@ -1428,6 +1428,18 @@ impl Shell {
 
     /// Pastes clipboard text (or an image when there is no text) into the
     /// active editor selection, recording an undo step.
+    fn paste_text_at(&mut self, ctx: &egui::Context, selection: Range<usize>, normalized: &str) {
+        let link_urls = !self.source;
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let outcome = link_urls
+            .then(|| paste_url_as_link(&tab.text, selection.clone(), normalized))
+            .flatten()
+            .unwrap_or_else(|| insert_at(&tab.text, selection, normalized));
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+    }
+
     pub(crate) fn paste_clipboard(&mut self, ctx: &egui::Context) {
         if self.readonly {
             return;
@@ -1446,14 +1458,7 @@ impl Shell {
         {
             let normalized = raw_text.replace("\r\n", "\n");
             let selection = editor::selection(ctx, id);
-            let source_mode = self.source;
-            if let Some(tab) = self.active_tab_mut() {
-                let outcome = (!source_mode)
-                    .then(|| paste_url_as_link(&tab.text, selection.clone(), &normalized))
-                    .flatten()
-                    .unwrap_or_else(|| insert_at(&tab.text, selection.clone(), &normalized));
-                editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
-            }
+            self.paste_text_at(ctx, selection, &normalized);
             return;
         }
         if self.can_insert_image()
@@ -2631,19 +2636,45 @@ impl Shell {
         let Some(selected) = editor::cross_selection(ctx, id) else {
             return;
         };
-        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::C)) {
+        let copy = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Copy))?;
+            input.events.remove(pos);
+            Some(())
+        });
+        if copy.is_some() {
             self.copy_selection(ctx, false);
             return;
         }
         if self.readonly {
             return;
         }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::X)) {
+        let cut = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Cut))?;
+            input.events.remove(pos);
+            Some(())
+        });
+        if cut.is_some() {
             self.copy_selection(ctx, true);
             return;
         }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::V)) {
-            self.paste_clipboard(ctx);
+        let pasted = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Paste(_)))?;
+            match input.events.remove(pos) {
+                Event::Paste(text) => Some(text),
+                _ => None,
+            }
+        });
+        if let Some(pasted) = pasted {
+            self.paste_text_at(ctx, selected, &pasted.replace("\r\n", "\n"));
             return;
         }
         let delete = ctx.input_mut(|input| {

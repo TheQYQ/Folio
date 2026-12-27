@@ -228,8 +228,24 @@ fn deleting_or_cutting_a_cross_block_selection_removes_all_of_it() {
     harness.frame(vec![]);
     harness.frame(vec![]);
     harness.frame(vec![ctrl(Key::A)]);
-    harness.frame(vec![ctrl(Key::X)]);
+    harness.frame(vec![Event::Cut]);
     assert_eq!(harness.shell.tabs[0].text, "");
+}
+
+#[test]
+fn cross_block_selection_copy_and_paste_use_platform_events() {
+    let mut harness = Harness::new(418, "alpha\n\nbeta", PageSpec::segmented());
+    harness.select(0..0, true);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    harness.frame(vec![ctrl(Key::A)]);
+    let output = harness.frame(vec![Event::Copy]);
+    assert_eq!(output.platform_output.copied_text, "alpha\n\nbeta");
+    assert!(editor::cross_selection(&harness.ctx, harness.id).is_some());
+
+    harness.frame(vec![Event::Paste("gamma".into())]);
+    assert_eq!(harness.shell.tabs[0].text, "gamma");
+    assert!(editor::cross_selection(&harness.ctx, harness.id).is_none());
 }
 
 #[test]
