@@ -25,15 +25,14 @@ pub fn outline(text: &str) -> Vec<Heading> {
     let mut fence: Option<Fence> = None;
     let mut html: Option<HtmlBlock> = None;
     let mut in_table = false;
-    let mut paragraph_start: Option<usize> = None;
+    let mut paragraph: Option<ParagraphState> = None;
     let mut i = front_matter_end(&lines);
 
     while i < lines.len() {
         let raw = lines[i];
         // Container prefixes (`>`, list markers) hide the block start from the
         // line scanner, so heading, fence, HTML and table checks run on the
-        // content after them. Paragraph/setext tracking stays on the raw line
-        // so `- item\n---` is still not a setext heading.
+        // content after them.
         let line = strip_container_prefix(raw);
 
         if let Some(open) = fence {
@@ -63,7 +62,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
         }
         if let Some(open) = opening_fence(line) {
             fence = Some(open);
-            paragraph_start = None;
+            paragraph = None;
             i += 1;
             continue;
         }
@@ -76,12 +75,12 @@ pub fn outline(text: &str) -> Vec<Heading> {
             if !closed {
                 html = Some(block);
             }
-            paragraph_start = None;
+            paragraph = None;
             i += 1;
             continue;
         }
         if line.trim().is_empty() {
-            paragraph_start = None;
+            paragraph = None;
             i += 1;
             continue;
         }
@@ -91,11 +90,11 @@ pub fn outline(text: &str) -> Vec<Heading> {
                 title,
                 line: i,
             });
-            paragraph_start = None;
+            paragraph = None;
             i += 1;
             continue;
         }
-        if paragraph_start.is_none()
+        if paragraph.is_none()
             && is_table_row(raw)
             && lines.get(i + 1).is_some_and(|next| {
                 is_table_delimiter(next) && table_cells(next).len() == table_cells(raw).len()
@@ -104,32 +103,42 @@ pub fn outline(text: &str) -> Vec<Heading> {
             // A GFM table starts at its header row, which cannot interrupt a
             // paragraph and must have as many cells as the delimiter row. The
             // rows run until a line without a pipe.
-            paragraph_start = None;
+            paragraph = None;
             in_table = true;
             i += 2;
             continue;
         }
-        if ends_paragraph(raw, paragraph_start.is_some()) {
-            paragraph_start = None;
+        if ends_paragraph(raw, paragraph.is_some()) {
+            paragraph = None;
             i += 1;
             continue;
         }
-        if can_be_setext_text(raw) {
-            let start = paragraph_start.unwrap_or(i);
-            if let Some((level, title)) = setext_heading(&lines, start, i) {
-                headings.push(Heading {
-                    level,
-                    title,
-                    line: start,
-                });
-                paragraph_start = None;
-                // The underline line is part of the heading.
-                i += 2;
+
+        let shape = measure_line(raw);
+        if let Some(open) = paragraph.as_mut() {
+            if let Some(level) = setext_underline(&shape, open) {
+                let title = strip_inline(&open.texts.join(" "));
+                let line = open.start;
+                headings.push(Heading { level, title, line });
+                paragraph = None;
+                i += 1;
                 continue;
             }
-            paragraph_start = Some(start);
-        } else {
-            paragraph_start = None;
+            if continues_setext_paragraph(&shape, open) {
+                open.texts.push(shape.text.trim().to_owned());
+                i += 1;
+                continue;
+            }
+            paragraph = None;
+        }
+        if can_start_setext_line(&shape) {
+            paragraph = Some(ParagraphState {
+                start: i,
+                quote_depth: shape.quote_depth,
+                content_col: shape.content_col,
+                has_list_marker: shape.has_list_marker,
+                texts: vec![shape.text.trim().to_owned()],
+            });
         }
         i += 1;
     }
@@ -406,25 +415,114 @@ fn trim_closing_hashes(content: &str) -> &str {
     }
 }
 
-/// Parses a setext heading: the paragraph lines `start..=i` underlined by `=`
-/// (level 1) or `-` (level 2). Every paragraph line is part of the title.
-fn setext_heading(lines: &[&str], start: usize, i: usize) -> Option<(u8, String)> {
-    let level = setext_underline_level(lines.get(i + 1)?)?;
-    let text = lines[start..=i]
-        .iter()
-        .map(|line| line.trim())
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some((level, strip_inline(&text)))
+/// A line with its container prefixes measured.
+struct MeasuredLine<'a> {
+    quote_depth: usize,
+    /// Byte offset in the raw line where the content starts.
+    content_col: usize,
+    has_list_marker: bool,
+    /// Spaces between the last container marker and the content.
+    extra_indent: usize,
+    text: &'a str,
 }
 
-/// Level of a setext underline line (`===` is 1, `---` is 2), if it is one.
-fn setext_underline_level(line: &str) -> Option<u8> {
-    let indent = indent_width(line);
-    if indent > 3 {
+/// Setext paragraph tracked across lines, including its container context.
+struct ParagraphState {
+    start: usize,
+    quote_depth: usize,
+    content_col: usize,
+    has_list_marker: bool,
+    texts: Vec<String>,
+}
+
+/// Measures leading blockquote and list-item container markers.
+fn measure_line(raw: &str) -> MeasuredLine<'_> {
+    let mut offset = 0usize;
+    let mut quote_depth = 0usize;
+    let mut has_list_marker = false;
+
+    loop {
+        let rest = &raw[offset..];
+        let spaces = rest.bytes().take_while(|b| *b == b' ').count();
+        if spaces > 3 {
+            break;
+        }
+        let at = offset + spaces;
+        if raw[at..].starts_with('>') {
+            quote_depth += 1;
+            offset = at + 1;
+            if raw[offset..].starts_with([' ', '\t']) {
+                offset += 1;
+            }
+        } else {
+            break;
+        }
+    }
+
+    loop {
+        let rest = &raw[offset..];
+        let spaces = rest.bytes().take_while(|b| *b == b' ').count();
+        if spaces > 3 {
+            break;
+        }
+        let at = offset + spaces;
+        if let Some(after_marker) = strip_list_marker(&raw[at..]) {
+            has_list_marker = true;
+            offset = raw.len() - after_marker.len();
+        } else {
+            break;
+        }
+    }
+
+    let extra_indent = raw[offset..].bytes().take_while(|b| *b == b' ').count();
+    offset += extra_indent;
+    MeasuredLine {
+        quote_depth,
+        content_col: offset,
+        has_list_marker,
+        extra_indent,
+        text: &raw[offset..],
+    }
+}
+
+fn can_start_setext_line(shape: &MeasuredLine) -> bool {
+    if shape.text.starts_with('\t') || (shape.extra_indent > 3 && !shape.has_list_marker) {
+        return false;
+    }
+    let text = shape.text.trim();
+    !text.is_empty() && !is_thematic_break(text)
+}
+
+fn continues_setext_paragraph(shape: &MeasuredLine, paragraph: &ParagraphState) -> bool {
+    if shape.quote_depth != paragraph.quote_depth || shape.has_list_marker {
+        return false;
+    }
+    let text = shape.text.trim();
+    if text.is_empty() || is_thematic_break(text) {
+        return false;
+    }
+    if paragraph.has_list_marker {
+        shape.content_col == paragraph.content_col
+    } else {
+        shape.extra_indent <= 3
+    }
+}
+
+/// Level of a setext underline line for `paragraph`, if it matches.
+fn setext_underline(shape: &MeasuredLine, paragraph: &ParagraphState) -> Option<u8> {
+    if shape.quote_depth != paragraph.quote_depth || shape.has_list_marker {
         return None;
     }
-    let rest = line[indent..].trim_end();
+    if paragraph.has_list_marker {
+        if shape.content_col < paragraph.content_col
+            || shape.content_col - paragraph.content_col > 3
+        {
+            return None;
+        }
+    } else if shape.extra_indent > 3 {
+        return None;
+    }
+    let rest = shape.text.trim_end();
     if rest.is_empty() {
         return None;
     }
@@ -480,21 +578,6 @@ fn strip_list_marker(rest: &str) -> Option<&str> {
         .strip_prefix(' ')
         .or_else(|| after.strip_prefix('\t'))?;
     Some(after)
-}
-
-/// Whether a line can be the text of a setext heading. List items,
-/// blockquotes, indented code and thematic breaks cannot: the `---` after
-/// them starts a new block instead of underlining the line.
-fn can_be_setext_text(line: &str) -> bool {
-    if line.starts_with('\t') {
-        return false;
-    }
-    let indent = indent_width(line);
-    if indent > 3 {
-        return false;
-    }
-    let rest = &line[indent..];
-    !rest.starts_with('>') && !is_list_item(rest) && !is_thematic_break(rest)
 }
 
 /// A bullet or ordered list marker followed by whitespace or the end of the
@@ -946,6 +1029,45 @@ mod tests {
         assert_eq!(
             outline(text),
             vec![heading(1, "Title", 0), heading(2, "Sub", 3)]
+        );
+    }
+
+    #[test]
+    fn setext_headings_inside_containers_are_found() {
+        let text = concat!(
+            "> Quoted\n",
+            "> =====\n",
+            "\n",
+            "> Quoted sub\n",
+            "> ---\n",
+            "\n",
+            "- Listed\n",
+            "  =====\n",
+            "\n",
+            "1. Ordered\n",
+            "   =====\n",
+            "\n",
+            "> - Nested\n",
+            ">   =====\n",
+            "\n",
+            "- Multi\n",
+            "  line\n",
+            "  =====\n",
+            "\n",
+            "- Dashed\n",
+            "  ---\n"
+        );
+        assert_eq!(
+            outline(text),
+            vec![
+                heading(1, "Quoted", 0),
+                heading(2, "Quoted sub", 3),
+                heading(1, "Listed", 6),
+                heading(1, "Ordered", 9),
+                heading(1, "Nested", 12),
+                heading(1, "Multi line", 15),
+                heading(2, "Dashed", 19),
+            ]
         );
     }
 

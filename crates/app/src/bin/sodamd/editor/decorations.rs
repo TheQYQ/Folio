@@ -10,7 +10,6 @@ use eframe::egui::text::CCursor;
 use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
 use sodamd_theme::Tokens;
 
-use super::layout::TableColumns;
 use super::markdown::{Span, Style};
 use crate::style;
 
@@ -35,7 +34,6 @@ pub enum Kind {
     InlineCode,
     ThematicBreak,
     TableHeader,
-    TableColumn,
     ListBullet,
     /// A task list item's checkbox, checked or not.
     TaskBox {
@@ -53,15 +51,7 @@ pub struct Band {
 /// The bands for the block spans in `spans`, in galley space: the text origin
 /// is (0, 0). Code and quote bands use the left gutter beside the text, so
 /// their rects may begin left of 0; they stay inside the page padding.
-/// `tables` is the column geometry [`super::layout::align_tables`] laid out for
-/// the same text: the table lines come from it, not from the drawn glyphs.
-pub fn bands(
-    galley: &Galley,
-    spans: &[Span],
-    width: f32,
-    tokens: &Tokens,
-    tables: &[TableColumns],
-) -> Vec<Band> {
+pub fn bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
     let mut bands = front_matter_bands(galley, spans, width, tokens);
     bands.extend(code_bands(galley, spans, width, tokens));
     bands.extend(quote_bands(galley, spans, width, tokens));
@@ -87,7 +77,7 @@ pub fn bands(
         }
     }
     bands.extend(heading_rule_bands(galley, spans, width));
-    bands.extend(table(galley, spans, width, tables));
+    bands.extend(table(galley, spans, width));
     bands.extend(inline_code_bands(galley, spans));
     bands
 }
@@ -469,9 +459,9 @@ struct TableRow {
     cells: Vec<Range<usize>>,
 }
 
-/// A table's chrome: the background of its header, the lines between its
-/// columns, and the inline code inside its cells.
-fn table(galley: &Galley, spans: &[Span], width: f32, tables: &[TableColumns]) -> Vec<Band> {
+/// A table's chrome: the background of its header and the inline code
+/// inside its cells.
+fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
     let text = galley.text();
     let mut cursor = ByteCursor::new(text);
     let mut line_byte = 0usize;
@@ -538,28 +528,17 @@ fn table(galley: &Galley, spans: &[Span], width: f32, tables: &[TableColumns]) -
         if let Some(last) = group.last()
             && row.rect.top() > last.rect.bottom() + 0.5
         {
-            bands.extend(table_chrome(&group, table_columns(tables, &group)));
+            bands.extend(table_chrome(&group));
             group.clear();
         }
         group.push(row);
     }
-    bands.extend(table_chrome(&group, table_columns(tables, &group)));
+    bands.extend(table_chrome(&group));
     bands
 }
 
-/// The geometry of the table a group of rows belongs to: the one whose cell
-/// lines overlap the group's.
-fn table_columns<'a>(tables: &'a [TableColumns], rows: &[&TableRow]) -> Option<&'a TableColumns> {
-    let first = rows.first()?.line;
-    let last = rows.last()?.line;
-    tables
-        .iter()
-        .find(|table| table.first_line <= last && first <= table.last_line)
-}
-
-/// One table's chrome: the background of its header and the lines between
-/// its columns, each at the x the column geometry gives it.
-fn table_chrome(rows: &[&TableRow], columns: Option<&TableColumns>) -> Vec<Band> {
+/// One table's chrome: the background of its header row.
+fn table_chrome(rows: &[&TableRow]) -> Vec<Band> {
     if rows.is_empty() {
         return Vec::new();
     }
@@ -572,34 +551,6 @@ fn table_chrome(rows: &[&TableRow], columns: Option<&TableColumns>) -> Vec<Band>
             kind: Kind::TableHeader,
             rect: row.rect,
         });
-    }
-    // The lines sit between the column boxes, not between the glyphs: each
-    // column has a definite x range, so the line exists even when a column is
-    // empty or the window squeezes the cells together. A wrapped row breaks
-    // the run, because its continuation belongs to no column.
-    if let Some(columns) = columns {
-        let mut runs: Vec<(f32, f32)> = Vec::new();
-        let mut run: Option<(f32, f32)> = None;
-        for row in rows {
-            if row.wrapped {
-                runs.extend(run.take());
-            } else {
-                let start = run.map_or(row.rect.top(), |run| run.0);
-                run = Some((start, row.rect.bottom()));
-            }
-        }
-        runs.extend(run);
-        for (run_top, run_bottom) in runs {
-            for column in 0..columns.starts.len().saturating_sub(1) {
-                let Some(x) = columns.separator(column) else {
-                    continue;
-                };
-                bands.push(Band {
-                    kind: Kind::TableColumn,
-                    rect: Rect::from_min_max(Pos2::new(x, run_top), Pos2::new(x, run_bottom)),
-                });
-            }
-        }
     }
     bands
 }
@@ -784,10 +735,6 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                         tint(style::color(colors.border)),
                     ),
                 );
-            }
-            Kind::TableColumn => {
-                // Horizontal-only table aesthetic: column bands remain in
-                // `bands()` for alignment geometry tests without heavy grids.
             }
             Kind::ListBullet => {
                 // The layout reserves `space_lg` for the marker's room; the
@@ -1368,47 +1315,10 @@ mod tests {
         }
     }
 
-    /// Each character's laid-out horizontal extent, parallel to `text.chars()`;
-    /// line breaks have no glyph. Test-only now: the table lines come from the
-    /// column geometry, and this is how a test checks they clear the glyphs.
-    fn glyph_bounds(galley: &Galley) -> Vec<Option<(f32, f32)>> {
-        let mut glyphs = galley.rows.iter().flat_map(|row| row.glyphs.iter());
-        galley
-            .text()
-            .chars()
-            .map(|chr| {
-                if chr == '\n' {
-                    None
-                } else {
-                    glyphs
-                        .next()
-                        .map(|glyph| (glyph.pos.x, glyph.pos.x + glyph.advance_width))
-                }
-            })
-            .collect()
-    }
-
-    /// The horizontal extent of the laid-out glyphs of `range`.
-    fn cell_bounds(
-        text: &str,
-        glyphs: &[Option<(f32, f32)>],
-        range: &Range<usize>,
-    ) -> Option<(f32, f32)> {
-        let start = text.get(..range.start)?.chars().count();
-        let end = text.get(..range.end)?.chars().count();
-        let mut left = f32::INFINITY;
-        let mut right = f32::NEG_INFINITY;
-        for (x0, x1) in glyphs.get(start..end)?.iter().flatten() {
-            left = left.min(*x0);
-            right = right.max(*x1);
-        }
-        (left <= right).then_some((left, right))
-    }
-
     #[test]
     fn no_block_spans_no_bands() {
         let text = "plain words\n";
-        assert!(bands(&galley(text), &[], WIDTH, &tokens(), &[]).is_empty());
+        assert!(bands(&galley(text), &[], WIDTH, &tokens()).is_empty());
         let inline = Style {
             strong: true,
             ..Style::default()
@@ -1419,7 +1329,6 @@ mod tests {
                 &[span(text, "words", inline)],
                 WIDTH,
                 &tokens(),
-                &[]
             )
             .is_empty()
         );
@@ -1435,7 +1344,6 @@ mod tests {
             &[span(text, block, code_block())],
             WIDTH,
             &tokens(),
-            &[],
         );
         assert_eq!(bands.len(), 1);
         let band = &bands[0];
@@ -1463,7 +1371,7 @@ mod tests {
             span(text, "let y = 2;\n```\n", code_block()),
         ];
         let galley = galley(text);
-        let bands = bands(&galley, &spans, WIDTH, &tokens(), &[]);
+        let bands = bands(&galley, &spans, WIDTH, &tokens());
         let code: Vec<&Band> = bands
             .iter()
             .filter(|band| band.kind == Kind::CodeBlock)
@@ -1498,7 +1406,6 @@ mod tests {
             &[span(text, "first\n", code_block())],
             WIDTH,
             &tokens(),
-            &[],
         );
         let expected = row_height(&galley);
         assert!((bands[0].rect.height() - expected).abs() < 0.5);
@@ -1513,7 +1420,6 @@ mod tests {
             &[span(text, "中文一行", code_block())],
             WIDTH,
             &tokens(),
-            &[],
         );
         let expected = row_height(&galley);
         assert!((bands[0].rect.height() - expected).abs() < 0.5);
@@ -1531,7 +1437,7 @@ mod tests {
                 ..Style::default()
             },
         );
-        let bands = bands(&galley(text), &[quote], WIDTH, &tokens(), &[]);
+        let bands = bands(&galley(text), &[quote], WIDTH, &tokens());
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
         assert_eq!(kinds, [Kind::CodeBlock, Kind::BlockQuote]);
     }
@@ -1558,7 +1464,7 @@ mod tests {
         ];
         let galley = galley(text);
         let tokens = tokens();
-        let quotes: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens, &[])
+        let quotes: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens)
             .into_iter()
             .filter(|band| band.kind == Kind::BlockQuote)
             .collect();
@@ -1579,59 +1485,6 @@ mod tests {
         assert_eq!(quotes[0].rect.bottom(), galley.rows[2].rect.bottom());
         assert_eq!(quotes[1].rect.top(), galley.rows[1].rect.top());
         assert_eq!(quotes[1].rect.bottom(), galley.rows[1].rect.bottom());
-    }
-
-    #[test]
-    fn table_columns_sit_between_the_aligned_cells() {
-        let text = "| 名称 | 说明 | 状态 |\n| :--- | ---: | :---: |\n| 正文 | 舒展的行距与清晰段落 | 完成 |\n| 表格 | 表头 | 检查中 |\n";
-        let tokens = tokens();
-        let spans = super::super::markdown::spans(text);
-        let mut job = super::super::layout::job_revealing(
-            text,
-            &spans,
-            &tokens,
-            tokens.typography.body,
-            WIDTH,
-            &(0..0),
-        );
-        let context = Context::default();
-        // Table headers are bold, which the app's embedded families provide.
-        crate::fonts::install(&context);
-        // Fonts only exist after the context has run once.
-        let _ = context.run(Default::default(), |_| {});
-        let tables =
-            super::super::layout::align_tables(&mut job, &spans, &tokens, &|piece, format| {
-                context.fonts(|fonts| {
-                    fonts
-                        .layout_no_wrap(piece.to_owned(), format.font_id.clone(), format.color)
-                        .size()
-                        .x
-                })
-            });
-        let galley = context.fonts(|fonts| fonts.layout_job(job));
-        let bands = bands(&galley, &spans, WIDTH, &tokens, &tables);
-        let columns: Vec<f32> = bands
-            .iter()
-            .filter(|band| band.kind == Kind::TableColumn)
-            .map(|band| band.rect.left())
-            .collect();
-        assert_eq!(columns.len(), 2, "three columns have two inner lines");
-        let glyphs = glyph_bounds(&galley);
-        let mut cells = 0;
-        for span in spans.iter().filter(|span| span.style.table_cell) {
-            let Some((left, right)) = cell_bounds(galley.text(), &glyphs, &span.range) else {
-                continue;
-            };
-            cells += 1;
-            for &x in &columns {
-                assert!(
-                    right <= x || x <= left,
-                    "column line at {x} crosses cell {:?} at {left}..{right}",
-                    span.range
-                );
-            }
-        }
-        assert!(cells >= 9, "the fixture lays out its cells");
     }
 
     #[test]
@@ -1661,7 +1514,7 @@ mod tests {
     fn break_and_table_header_get_their_own_bands() {
         let text = "---\n\n| a | b |\n|---|---|\n";
         let spans = super::super::markdown::spans(text);
-        let bands = bands(&galley(text), &spans, WIDTH, &tokens(), &[]);
+        let bands = bands(&galley(text), &spans, WIDTH, &tokens());
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
         // The table draws no rule of its own: the header is a band of the
         // table, not a box on top of it.
@@ -1673,7 +1526,7 @@ mod tests {
         let text = "| a | b |\n|---|---|\n| c | d |\n";
         let spans = super::super::markdown::spans(text);
         let galley = galley(text);
-        let bands = bands(&galley, &spans, WIDTH, &tokens(), &[]);
+        let bands = bands(&galley, &spans, WIDTH, &tokens());
         let header: Vec<&Band> = bands
             .iter()
             .filter(|band| band.kind == Kind::TableHeader)
@@ -1698,7 +1551,7 @@ mod tests {
         let bullet = span(text, "- ", marker);
         let number = span(text, "1. ", marker);
         let galley = galley(text);
-        let bands = bands(&galley, &[bullet, number], WIDTH, &tokens(), &[]);
+        let bands = bands(&galley, &[bullet, number], WIDTH, &tokens());
         assert_eq!(bands.len(), 1);
         assert_eq!(bands[0].kind, Kind::ListBullet);
     }
@@ -1711,12 +1564,12 @@ mod tests {
             range: 2..2,
             style: code_block(),
         };
-        assert!(bands(&galley, &[empty], WIDTH, &tokens(), &[]).is_empty());
+        assert!(bands(&galley, &[empty], WIDTH, &tokens()).is_empty());
         let past_the_end = Span {
             range: 0..99,
             style: code_block(),
         };
-        assert!(bands(&galley, &[past_the_end], WIDTH, &tokens(), &[]).is_empty());
+        assert!(bands(&galley, &[past_the_end], WIDTH, &tokens()).is_empty());
     }
 
     #[test]
@@ -1736,7 +1589,7 @@ mod tests {
         let text = "use `foo` here\n";
         let spans = super::super::markdown::spans(text);
         let laid_out = layout(text);
-        let found: Vec<Band> = bands(&laid_out, &spans, WIDTH, &tokens(), &[])
+        let found: Vec<Band> = bands(&laid_out, &spans, WIDTH, &tokens())
             .into_iter()
             .filter(|band| band.kind == Kind::InlineCode)
             .collect();
@@ -1746,7 +1599,7 @@ mod tests {
         let table_text = "| col |\n| --- |\n| `foo` |\n";
         let table_spans = super::super::markdown::spans(table_text);
         let table_galley = layout(table_text);
-        let in_table = bands(&table_galley, &table_spans, WIDTH, &tokens(), &[])
+        let in_table = bands(&table_galley, &table_spans, WIDTH, &tokens())
             .into_iter()
             .any(|band| band.kind == Kind::InlineCode);
         assert!(!in_table, "table cells omit inline-code pill bands");
@@ -1769,7 +1622,7 @@ mod tests {
             &(text.len()..text.len()),
         );
         let laid_out = context.fonts(|fonts| fonts.layout_job(job));
-        let pills: Vec<Band> = bands(&laid_out, &spans, WIDTH, &theme, &[])
+        let pills: Vec<Band> = bands(&laid_out, &spans, WIDTH, &theme)
             .into_iter()
             .filter(|band| band.kind == Kind::InlineCode)
             .collect();
@@ -1824,7 +1677,7 @@ mod tests {
         let alert_text = "> [!WARNING]\n> Watch out\n";
         let alert_spans = super::super::markdown::spans(alert_text);
         let alert_galley = galley(alert_text);
-        let found = bands(&alert_galley, &alert_spans, WIDTH, &tokens(), &[]);
+        let found = bands(&alert_galley, &alert_spans, WIDTH, &tokens());
         assert!(
             found
                 .iter()
@@ -1835,7 +1688,7 @@ mod tests {
         let plain_text = "> Just a quote\n";
         let plain_spans = super::super::markdown::spans(plain_text);
         let plain_galley = galley(plain_text);
-        let found = bands(&plain_galley, &plain_spans, WIDTH, &tokens(), &[]);
+        let found = bands(&plain_galley, &plain_spans, WIDTH, &tokens());
         assert!(found.iter().any(|band| band.kind == Kind::BlockQuote));
         assert!(
             !found.iter().any(|band| matches!(band.kind, Kind::Alert(_))),
@@ -1866,7 +1719,7 @@ mod tests {
         let text = "---\ntitle: SodaMD\nauthor: Dev\n---\n\n# Body\n";
         let spans = super::super::markdown::spans(text);
         let galley = galley(text);
-        let cards: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+        let cards: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens())
             .into_iter()
             .filter(|band| band.kind == Kind::FrontMatter)
             .collect();
@@ -1880,7 +1733,7 @@ mod tests {
         for text in ["```\n\n```", "```\ncode\n\n```\n"] {
             let spans = super::super::markdown::spans(text);
             let galley = galley(text);
-            let code: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+            let code: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens())
                 .into_iter()
                 .filter(|band| band.kind == Kind::CodeBlock)
                 .collect();
@@ -1900,7 +1753,7 @@ mod tests {
         let text = "```\n\n```\n- 项目目录\n";
         let spans = super::super::markdown::spans(text);
         let galley = galley(text);
-        let code: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+        let code: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens())
             .into_iter()
             .filter(|band| band.kind == Kind::CodeBlock)
             .collect();
@@ -1919,7 +1772,7 @@ mod tests {
         let text = "# Title\n\n## Subtitle\n";
         let spans = super::super::markdown::spans(text);
         let galley = galley(text);
-        let rules: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+        let rules: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens())
             .into_iter()
             .filter(|band| band.kind == Kind::HeadingRule)
             .collect();
@@ -1941,12 +1794,12 @@ mod tests {
         let galley = galley(&text);
         let tokens = tokens();
         // Warm up
-        let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens, &[]));
-        let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens, &[]));
+        let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens));
+        let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens));
         let mut samples_us = Vec::with_capacity(7);
         for _ in 0..7 {
             let start = std::time::Instant::now();
-            let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens, &[]));
+            let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens));
             samples_us.push(start.elapsed().as_micros());
         }
         samples_us.sort_unstable();

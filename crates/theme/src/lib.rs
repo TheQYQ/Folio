@@ -172,6 +172,20 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated_themes.rs"));
 }
 
+/// Maps a stored theme name onto a preset the picker still offers.
+///
+/// Earlier builds also exposed the Prism syntax themes and export styles as
+/// editor presets. `X (Prism)` resolves to the editor theme `X` (or the
+/// hand-crafted `Dark`), and export-only or unknown names fall back to
+/// `Light`, so an old `preferences.json` keeps opening on a valid theme.
+pub fn canonical_theme_name(name: &str) -> &'static str {
+    let base = name.strip_suffix(" (Prism)").unwrap_or(name);
+    Theme::presets()
+        .into_iter()
+        .find(|theme| theme.name == base)
+        .map_or("Light", |theme| theme.name)
+}
+
 // ── Design tokens ──────────────────────────────────────────────────────
 
 /// sRGB color with straight alpha, the unit of every token color. UI crates
@@ -702,13 +716,14 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    /// Every `*.theme.css` under `assets/themes/` must become a preset:
-    /// 32 editor themes, 31 Prism syntax themes and 2 export/print styles.
-    /// Update this number when a theme file is added or removed.
+    /// Every editor `*.theme.css` under `assets/themes/` becomes a preset.
+    /// The Prism syntax and export stylesheets are not editor themes and are
+    /// not offered in the picker. Update this number when an editor theme is
+    /// added or removed.
     #[test]
-    fn every_original_theme_file_becomes_a_preset() {
-        assert_eq!(generated::GENERATED_THEME_COUNT, 65);
-        assert_eq!(generated::all_themes().len(), 65);
+    fn every_editor_theme_file_becomes_a_preset() {
+        assert_eq!(generated::GENERATED_THEME_COUNT, 32);
+        assert_eq!(generated::all_themes().len(), 32);
     }
 
     #[test]
@@ -730,16 +745,25 @@ mod tests {
         );
     }
 
-    /// Existing presets must keep their position: new themes may only be
-    /// appended after them.
+    /// Existing editor themes must keep their position: new themes may only
+    /// be appended after them.
     #[test]
     fn legacy_preset_indices_are_stable() {
         let themes = generated::all_themes();
         assert_eq!(themes[0].name, "Ayu Dark");
         assert_eq!(themes[31].name, "Ulysses");
-        assert_eq!(themes[32].name, "Academic");
-        assert_eq!(themes[33].name, "Liber");
-        assert_eq!(themes[34].name, "Ayu Dark (Prism)");
+    }
+
+    #[test]
+    fn removed_theme_names_migrate_to_editor_presets() {
+        assert_eq!(canonical_theme_name("Dracula (Prism)"), "Dracula");
+        assert_eq!(canonical_theme_name("Ayu Dark (Prism)"), "Ayu Dark");
+        assert_eq!(canonical_theme_name("Dark (Prism)"), "Dark");
+        assert_eq!(canonical_theme_name("Academic"), "Light");
+        assert_eq!(canonical_theme_name("Liber"), "Light");
+        assert_eq!(canonical_theme_name("No Such Theme"), "Light");
+        assert_eq!(canonical_theme_name("One Dark"), "One Dark");
+        assert_eq!(canonical_theme_name("Dark (SodaMD)"), "Dark (SodaMD)");
     }
 
     /// A CSS preset carries its own palette, but text must still be readable

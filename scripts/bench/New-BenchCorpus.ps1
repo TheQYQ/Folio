@@ -113,10 +113,11 @@ $$
 '@
 
     $specs = @(
-        @{ Name = 'bench-100kb.md'; Label = '100KB'; TargetBytes = 102400 },
-        @{ Name = 'bench-1mb.md';   Label = '1MB';   TargetBytes = 1048576 },
-        @{ Name = 'bench-2.5mb.md'; Label = '2.5MB'; TargetBytes = 2621440 },
-        @{ Name = 'bench-5mb.md';   Label = '5MB';   TargetBytes = 5242880 }
+        @{ Name = 'bench-100kb.md';       Label = '100KB'; TargetBytes = 102400 },
+        @{ Name = 'bench-1mb.md';         Label = '1MB';   TargetBytes = 1048576 },
+        @{ Name = 'bench-2.5mb.md';       Label = '2.5MB'; TargetBytes = 2621440 },
+        @{ Name = 'bench-5mb.md';         Label = '5MB';   TargetBytes = 5242880 },
+        @{ Name = 'bench-plain-5mb.md';   Label = '5MB plain'; TargetBytes = 5242880; Plain = $true }
     )
 
     $manifestPath = Join-Path $root 'manifest.csv'
@@ -152,7 +153,8 @@ $$
             $vc = (($n * 71 + $Seed) % 900) + 100
             $enNote = 'The quick brown fox jumps over the lazy dog while the editor lays out wrapped lines.'
             $tableBlock = ''
-            if (($n % 4) -eq 0) {
+            $plain = $spec.ContainsKey('Plain') -and $spec.Plain
+            if (-not $plain -and (($n % 4) -eq 0)) {
                 $tableBlock = $tableTemplate.Replace('{{N}}', "$n").Replace('{{VA}}', "$va").Replace('{{VB}}', "$vb").Replace('{{LABEL}}', $label) + "`n"
             }
             $section = $sectionTemplate.Replace('{{N}}', "$n").Replace('{{VA}}', "$va").Replace('{{VB}}', "$vb").Replace('{{VC}}', "$vc").Replace('{{SEED}}', "$Seed").Replace('{{LABEL}}', $label).Replace('{{EN_NOTE}}', $enNote).Replace('{{TABLE}}', $tableBlock)
@@ -266,7 +268,7 @@ fn note_{{IDX}}() -> usize {
 
     [IO.File]::WriteAllText($manifestPath, $manifest.ToString(), $Utf8NoBom)
     Write-Host ("  {0}: {1} .md files, total_bytes={2} (per-file manifest: manifest.csv)" -f $workspaceName, $mdCount, $diskBytes)
-    Write-Host ("OK: 4 exact-size Markdown files + {0}-file directory generated at {1}" -f $WorkspaceFiles, $root)
+    Write-Host ("OK: {0} exact-size Markdown files + {1}-file directory generated at {2}" -f $specs.Count, $WorkspaceFiles, $root)
     exit 0
 } finally {
     $sha128.Dispose()

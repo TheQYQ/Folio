@@ -19,7 +19,7 @@ use eframe::egui::{
 use sodamd_theme::Tokens;
 
 use super::images::Images;
-use super::table_grid::{self, GridState};
+use super::table_grid::{self, EditorState};
 use super::{decorations, layout, markdown, math, syntax};
 use crate::commands::table_model;
 use crate::style;
@@ -112,7 +112,8 @@ pub fn page_padding(available: Vec2, tokens: &Tokens) -> Margin {
         available.x,
         layout.content_max_width * 0.5..=layout.content_max_width,
         control.space_xl..=layout.content_pad_x,
-    );
+    )
+    .min((available.x - 2.0).max(0.0) / 2.0);
     let line = tokens.typography.body * tokens.typography.line_height_body;
     let rest = layout.content_pad_top + layout.content_pad_bottom;
     let air = egui::remap_clamp(
@@ -140,7 +141,6 @@ fn parse_spans(text: &str, source_mode: bool) -> Vec<markdown::Span> {
 struct CachedSpans {
     revision: u64,
     source_mode: bool,
-    text: Arc<str>,
     spans: Arc<Vec<markdown::Span>>,
     links: Arc<Vec<markdown::Link>>,
 }
@@ -164,7 +164,6 @@ fn document_spans(
     let parsed = Arc::new(CachedSpans {
         revision: tab.revision,
         source_mode,
-        text: Arc::from(tab.text.as_str()),
         spans: Arc::new(parse_spans(&tab.text, source_mode)),
         links: Arc::new(markdown::links(&tab.text)),
     });
@@ -190,7 +189,7 @@ fn document_scan(ctx: &egui::Context, id: egui::Id, tab: &Tab) -> Arc<DocumentSc
         return cached;
     }
     let tables = table_model::tables(&tab.text);
-    let ranges = segments_without_tables(tab.text.len(), &tables);
+    let ranges = block_segments(&tab.text, &tables);
     let items = virtual_items(&tab.text, &ranges, &tables);
     let scan = Arc::new(DocumentScan {
         revision: tab.revision,
@@ -199,26 +198,6 @@ fn document_scan(ctx: &egui::Context, id: egui::Id, tab: &Tab) -> Arc<DocumentSc
     });
     ctx.data_mut(|data| data.insert_temp(cache_id, scan.clone()));
     scan
-}
-
-/// Stores already-parsed spans produced by `TextEdit`'s layouter during a
-/// keystroke frame so `parse_spans` and `syntax::highlight` do not run twice.
-fn store_reparsed_spans(
-    ctx: &egui::Context,
-    id: egui::Id,
-    tab: &Tab,
-    source_mode: bool,
-    spans: Vec<markdown::Span>,
-) -> Arc<CachedSpans> {
-    let parsed = Arc::new(CachedSpans {
-        revision: tab.revision,
-        source_mode,
-        text: Arc::from(tab.text.as_str()),
-        spans: Arc::new(spans),
-        links: Arc::new(markdown::links(&tab.text)),
-    });
-    ctx.data_mut(|data| data.insert_temp(id.with("markdown-spans"), parsed.clone()));
-    parsed
 }
 
 /// The openable link for a click at `char_index` in a widget's buffer.
@@ -434,7 +413,7 @@ fn text_view(
         }
     }
     let scan = document_scan(ui.ctx(), id, tab);
-    if !page.source && !scan.tables.is_empty() {
+    if !page.source {
         if !grid.segmented {
             // A selection requested before the first segmented frame, or the
             // whole-text caret, moves onto the segment or cell widget that
@@ -466,6 +445,7 @@ fn text_view(
             store_page_cursor(ui.ctx(), id, range.start.min(chars)..range.end.min(chars));
         }
         table_grid::invalidate(ui.ctx(), id, None);
+        table_grid::clear_document_history(ui.ctx(), id);
         grid = table_grid::load_state(ui.ctx(), id);
         // A pending pick from the segmented widgets must not outrank the
         // caret in the plain page after a source-mode round trip.
@@ -473,108 +453,17 @@ fn text_view(
     }
     grid.segmented = false;
     table_grid::store_state(ui.ctx(), id, grid);
-    let origin = ui.cursor().min;
-    // Source mode is the plain text: no spans, so nothing is hidden and no
-    // image stands in for its source.
-    let source = page.source;
-    let spans = document_spans(ui.ctx(), id, tab, source);
-    let pictures = if source {
-        Pictures::default()
-    } else {
-        pictures_cached(
-            ui.ctx(),
-            &tab.text,
-            tab.path.as_deref(),
-            &image_cache(ui.ctx(), id, tab, &spans.spans),
-            width,
-            tokens,
-            images,
-            &reveal,
-        )
-    };
-    let formulas = if source {
-        Formulas::default()
-    } else {
-        formulas_cached(
-            &formula_cache(ui, id, tab, &spans.spans, tokens, font_size),
-            &reveal,
-        )
-    };
+    // Source mode is a plain text buffer: no spans, media or block chrome;
+    // all styled WYSIWYG documents use the block editor above.
     let focus = page.focus;
-    let mut reserved = pictures.rows.clone();
-    reserved.extend(formulas.rows.iter().cloned());
-    // Chrome and the widget must measure the same rows, so both hang the same
-    // way: a hung row wraps at the width left beside its indent.
-    let mut tables = None;
-    let galley = layout::hang_fitted(width, &spans.spans, |wrap| {
-        let mut job: LayoutJob =
-            layout::job_revealing(&tab.text, &spans.spans, tokens, font_size, wrap, &reveal);
-        tables = Some(layout::align_tables(
-            &mut job,
-            &spans.spans,
-            tokens,
-            &|piece, format| measure(ui, piece, format),
-        ));
-        layout::align_markers(&mut job, &spans.spans, &|piece, format| {
-            measure(ui, piece, format)
-        });
-        layout::image_rows(&mut job, &reserved);
-        ui.fonts(|fonts| fonts.layout_job(job))
-    });
-    let tables = tables.unwrap_or_default();
-    // In focus mode the chrome off the caret's line fades with the text.
-    let focus_line = focus.then(|| {
-        let from = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.start)));
-        let to = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.end)));
-        from.union(to)
-    });
-    decorations::paint(
-        ui,
-        origin,
-        &decorations::bands(&galley, &spans.spans, width, tokens, &tables),
-        tokens,
-        focus_line,
-    );
-    if let Some(found) = &page.found {
-        paint_matches(ui, origin, &galley, found, tokens);
-    }
-
-    let rows = reserved;
-    let layouter_spans = spans.clone();
-    let mut reparsed: Option<(String, Vec<markdown::Span>)> = None;
+    let mut spans = document_spans(ui.ctx(), id, tab, true);
     let mut layouter = |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let edited = text != &*layouter_spans.text;
-        let spans = if edited {
-            // TextEdit applies input before reporting `changed`; save the
-            // reparsed spans so the caller reuses them after `show`.
-            let parsed = parse_spans(text, source);
-            reparsed = Some((text.to_owned(), parsed));
-            reparsed
-                .as_ref()
-                .map_or(&[][..], |(_, spans)| spans.as_slice())
-        } else {
-            layouter_spans.spans.as_slice()
-        };
-        layout::hang_fitted(width, spans, |wrap| {
-            let mut job: LayoutJob =
-                layout::job_revealing(text, spans, tokens, font_size, wrap, &reveal);
-            layout::align_tables(&mut job, spans, tokens, &|piece, format| {
-                measure(ui, piece, format)
-            });
-            layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
-            // Reserved image rows refer to byte offsets of the text they were
-            // measured from, so they cannot be placed over a just-edited buffer.
-            if !edited {
-                layout::image_rows(&mut job, &rows);
-            }
-            if focus {
-                layout::dim_outside(&mut job, &reveal, tokens);
-            }
-            ui.fonts(|fonts| fonts.layout_job(job))
-        })
+        let mut job = layout::job_revealing(text, &[], tokens, font_size, width, &reveal);
+        if focus {
+            layout::dim_outside(&mut job, &reveal, tokens);
+        }
+        ui.fonts(|fonts| fonts.layout_job(job))
     };
-    // A read-only page hands egui an immutable `&str` buffer: the widget stays
-    // clickable (so text can be selected and copied) but every edit is a no-op.
     let mut readonly_text = tab.text.as_str();
     let text: &mut dyn TextBuffer = if page.readonly {
         &mut readonly_text
@@ -591,18 +480,10 @@ fn text_view(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
-    drop(layouter);
     let changed = !page.readonly && view.response.changed();
-    let mut spans = spans;
     if changed {
         tab.edited();
-        // Reuse the spans the layouter already computed on this keystroke frame.
-        spans = match reparsed {
-            Some((text, parsed)) if text == tab.text => {
-                store_reparsed_spans(ui.ctx(), id, tab, source, parsed)
-            }
-            _ => document_spans(ui.ctx(), id, tab, source),
-        };
+        spans = document_spans(ui.ctx(), id, tab, true);
     }
     // Ctrl/Cmd+click opens the link under the pointer, including on read-only
     // pages. Clicks without the command modifier keep placing the caret.
@@ -630,59 +511,8 @@ fn text_view(
     } else {
         ui.data_mut(|data| data.remove::<usize>(seen));
     }
-    if !changed {
-        draw_pictures(
-            ui,
-            &view.galley,
-            view.galley_pos,
-            &pictures.drawn,
-            width,
-            tokens,
-            images,
-        );
-        draw_formulas(
-            ui,
-            &view.galley,
-            view.galley_pos,
-            &formulas.drawn,
-            width,
-            tokens,
-            font_size,
-        );
-        if !source {
-            let s = crate::strings(page.lang);
-            if let Some((block_start, new_lang)) = decorations::code_block_controls(
-                ui,
-                id,
-                view.galley_pos,
-                &view.galley,
-                &spans.spans,
-                width,
-                tokens,
-                s.copy_code,
-                s.copied_code,
-                s.code_language_plain,
-                s.code_language_hint,
-                page.readonly,
-            ) && let Some(rewrite) =
-                decorations::rewrite_fence_language(&tab.text, block_start, &new_lang)
-            {
-                let old_line = char_index(&tab.text, rewrite.line.start)
-                    ..char_index(&tab.text, rewrite.line.end);
-                let selection = char_selection(ui.ctx(), id);
-                let adjusted = adjust_range_for_rewrite(
-                    selection.clone(),
-                    old_line,
-                    rewrite.old_chars,
-                    rewrite.new_chars,
-                );
-                let before_text = tab.text.clone();
-                tab.text = rewrite.text;
-                tab.edited();
-                store_page_cursor(ui.ctx(), id, adjusted.clone());
-                feed_undo(ui.ctx(), id, &before_text, selection, &tab.text, adjusted);
-            }
-        }
+    if !changed && let Some(found) = &page.found {
+        paint_matches(ui, view.galley_pos, &view.galley, found, tokens);
     }
     let clip = ui.clip_rect();
     let (caret, selection, _) = edit_cursor_rects(
@@ -745,7 +575,27 @@ fn text_view(
 
 /// Non-table byte ranges in source order, including their original newlines.
 pub(crate) fn segments(text: &str) -> Vec<Range<usize>> {
-    segments_without_tables(text.len(), &table_model::tables(text))
+    block_segments(text, &table_model::tables(text))
+}
+
+/// Non-table text is split at top-level block boundaries so each block gets
+/// its own editable widget and can be virtualized independently.
+fn block_segments(text: &str, tables: &[table_model::TableBlock]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    for region in segments_without_tables(text.len(), tables) {
+        let slice = &text[region.clone()];
+        let local = super::blocks::blocks(slice);
+        if local.is_empty() {
+            if !region.is_empty() {
+                out.push(region);
+            }
+        } else {
+            for range in local {
+                out.push(region.start + range.start..region.start + range.end);
+            }
+        }
+    }
+    out
 }
 
 fn segments_without_tables(
@@ -768,18 +618,31 @@ fn segments_without_tables(
 
 /// Character ranges of every editable widget in a segmented document:
 /// segments between tables and table cell contents, in document order.
+///
+/// Converting each block's byte range with a fresh `char_index` scan is
+/// quadratic on block-level documents (31k blocks × 5 MB text took seconds
+/// when `editor::focus` ran); walk the sorted byte ranges once instead.
 fn widget_ranges(text: &str, tables: &[table_model::TableBlock]) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = segments_without_tables(text.len(), tables)
-        .into_iter()
-        .map(|range| char_index(text, range.start)..char_index(text, range.end))
-        .collect();
+    let mut ranges = block_segments(text, tables);
     for table in tables {
         for (_, _, cell) in table.editable_cells() {
-            ranges.push(char_index(text, cell.content.start)..char_index(text, cell.content.end));
+            ranges.push(cell.content.clone());
         }
     }
-    ranges.sort_by_key(|range| range.start);
-    ranges
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let mut out = Vec::with_capacity(ranges.len());
+    let mut byte_cursor = 0;
+    let mut char_cursor = 0;
+    for range in ranges {
+        let start = range.start.clamp(byte_cursor, text.len());
+        let end = range.end.clamp(start, text.len());
+        char_cursor += text[byte_cursor..start].chars().count();
+        let char_start = char_cursor;
+        char_cursor += text[start..end].chars().count();
+        out.push(char_start..char_cursor);
+        byte_cursor = end;
+    }
+    out
 }
 
 /// The editable cell a table byte position belongs to, snapping positions on
@@ -861,28 +724,6 @@ fn snap_segmented_range(
         })
 }
 
-/// The widget a focus/select-all request should target in segmented mode.
-fn segmented_target_widget(
-    text: &str,
-    tables: &[table_model::TableBlock],
-    state: &table_grid::GridState,
-) -> Option<Range<usize>> {
-    let widgets = widget_ranges(text, tables);
-    let anchor = state
-        .active_range
-        .as_ref()
-        .map(|range| range.start)
-        .or_else(|| state.selection.as_ref().map(|range| range.start));
-    anchor
-        .and_then(|anchor| {
-            widgets
-                .iter()
-                .find(|widget| widget.start <= anchor && anchor <= widget.end)
-                .cloned()
-        })
-        .or_else(|| widgets.first().cloned())
-}
-
 /// Adjusts a document-char range across a rewrite of `old_line` (chars) that
 /// changes its character length from `old_chars` to `new_chars`.
 fn adjust_range_for_rewrite(
@@ -902,6 +743,72 @@ fn adjust_range_for_rewrite(
         }
     };
     adjust(range.start)..adjust(range.end)
+}
+
+/// Paints a document-level selection slice over one segment galley.
+fn paint_selection(
+    ui: &Ui,
+    galley: &Galley,
+    galley_pos: Pos2,
+    range: Range<usize>,
+    tokens: &Tokens,
+) -> Option<Rect> {
+    if range.start >= range.end || galley.rows.is_empty() {
+        return None;
+    }
+    let start = galley.pos_from_ccursor(CCursor::new(range.start));
+    let end = galley.pos_from_ccursor(CCursor::new(range.end));
+    let (start_x, end_x) = (start.left(), end.left());
+    let row_at = |y: f32| {
+        galley
+            .rows
+            .iter()
+            .position(|row| y >= row.rect.top() && y < row.rect.bottom())
+            .unwrap_or(galley.rows.len().saturating_sub(1))
+    };
+    let first = row_at(start.top());
+    let last = row_at(end.top());
+    let offset = galley_pos.to_vec2();
+    let mut rects = Vec::new();
+    if first == last {
+        let row = &galley.rows[first];
+        let left = start_x.min(end_x);
+        let right = start_x.max(end_x);
+        if right > left {
+            rects.push(Rect::from_min_max(
+                Pos2::new(left, row.rect.top()),
+                Pos2::new(right, row.rect.bottom()),
+            ));
+        }
+    } else {
+        if let Some(row) = galley.rows.get(first)
+            && row.rect.right() > start_x
+        {
+            rects.push(Rect::from_min_max(
+                Pos2::new(start_x, row.rect.top()),
+                Pos2::new(row.rect.right(), row.rect.bottom()),
+            ));
+        }
+        for row in galley.rows.iter().take(last).skip(first + 1) {
+            rects.push(row.rect);
+        }
+        if let Some(row) = galley.rows.get(last)
+            && end_x > row.rect.left()
+        {
+            rects.push(Rect::from_min_max(
+                Pos2::new(row.rect.left(), row.rect.top()),
+                Pos2::new(end_x, row.rect.bottom()),
+            ));
+        }
+    }
+    let mut bounds: Option<Rect> = None;
+    for rect in rects {
+        let rect = rect.translate(offset);
+        ui.painter()
+            .rect_filled(rect, 0.0, style::color(tokens.colors.selection));
+        bounds = Some(bounds.map_or(rect, |old| old.union(rect)));
+    }
+    bounds
 }
 
 /// Caret and clipped selection rectangles of a focused `TextEdit`, and the
@@ -1296,13 +1203,107 @@ fn virtual_item_visible(
     } else if let Some(height) = measured {
         top + height >= above
     } else if top >= above {
-        // Anything unmeasured below (or beside) the viewport is mounted, so an
-        // underestimated offset cannot skip past a real block.
-        true
+        // Mount unmeasured items inside the margin (or just below it), not
+        // every unmeasured block to the end of the document: block-level
+        // documents have thousands of paragraphs and mounting them all on the
+        // first frame defeats both startup and clean close.
+        top <= below + estimate * 2.0 + 64.0
     } else {
         // For an unmeasured block above, leave twice its estimate as a safety
         // margin before trusting an estimate to skip it.
         top + estimate * 2.0 + 64.0 >= above
+    }
+}
+
+/// Screen geometry of one visible text block, used to map a pointer drag
+/// across block boundaries back to document characters.
+struct DragGeom {
+    global_chars: Range<usize>,
+    galley: Arc<Galley>,
+    galley_pos: Pos2,
+    rect: Rect,
+}
+
+fn char_at_pointer(geoms: &[DragGeom], pos: Pos2) -> Option<usize> {
+    for geom in geoms {
+        if geom.rect.contains(pos) {
+            let local = geom.galley.cursor_from_pos(pos - geom.galley_pos);
+            let chars = geom.galley.text().chars().count();
+            return Some(geom.global_chars.start + local.ccursor.index.min(chars));
+        }
+    }
+    let nearest = geoms.iter().min_by(|a, b| {
+        let da = if pos.y < a.rect.top() {
+            a.rect.top() - pos.y
+        } else if pos.y > a.rect.bottom() {
+            pos.y - a.rect.bottom()
+        } else {
+            0.0
+        };
+        let db = if pos.y < b.rect.top() {
+            b.rect.top() - pos.y
+        } else if pos.y > b.rect.bottom() {
+            pos.y - b.rect.bottom()
+        } else {
+            0.0
+        };
+        da.total_cmp(&db)
+    })?;
+    let local = if pos.y < nearest.rect.top() {
+        0
+    } else if pos.y > nearest.rect.bottom() {
+        nearest
+            .global_chars
+            .end
+            .saturating_sub(nearest.global_chars.start)
+    } else {
+        let local = nearest.galley.cursor_from_pos(pos - nearest.galley_pos);
+        local.ccursor.index.min(
+            nearest
+                .global_chars
+                .end
+                .saturating_sub(nearest.global_chars.start),
+        )
+    };
+    Some(nearest.global_chars.start + local)
+}
+
+fn handle_pointer_drag(
+    ui: &Ui,
+    grid: &mut EditorState,
+    geoms: &[DragGeom],
+    selection_rect: &mut Option<Rect>,
+) {
+    let (pressed, down, pos) = ui.input(|input| {
+        (
+            input.pointer.primary_pressed(),
+            input.pointer.primary_down(),
+            input.pointer.interact_pos(),
+        )
+    });
+    if pressed {
+        grid.cross_selection = false;
+        grid.selection_anchor = None;
+        grid.drag_anchor = pos.and_then(|pos| char_at_pointer(geoms, pos));
+    }
+    if !down {
+        grid.drag_anchor = None;
+        return;
+    }
+    let Some(anchor) = grid.drag_anchor else {
+        return;
+    };
+    let Some(pos) = pos else {
+        return;
+    };
+    let Some(current) = char_at_pointer(geoms, pos) else {
+        return;
+    };
+    if current != anchor || grid.cross_selection {
+        grid.selection = Some(anchor.min(current)..anchor.max(current));
+        grid.cross_selection = true;
+        grid.selection_anchor = Some(anchor);
+        let _ = selection_rect;
     }
 }
 
@@ -1318,7 +1319,7 @@ fn segmented_view(
     images: &mut Images,
     width: f32,
     scan: Arc<DocumentScan>,
-    mut grid: GridState,
+    mut grid: EditorState,
 ) {
     let id = edit_id(tab.id);
     let spans = document_spans(ui.ctx(), id, tab, false);
@@ -1404,6 +1405,7 @@ fn segmented_view(
     let mut selection_rect: Option<Rect> = None;
     let mut caret_rect: Option<Rect> = None;
     let mut caret_char: Option<usize> = None;
+    let mut drag_geoms = Vec::new();
     let selection_before = grid.selection.clone().unwrap_or(0..0);
     let render_key = id.with("segment-render-caches");
     let mut render_caches = ui
@@ -1468,8 +1470,8 @@ fn segmented_view(
                     &mut selection_rect,
                     &mut caret_rect,
                     &mut caret_char,
-                    revision,
                     &mut render_caches,
+                    &mut drag_geoms,
                 ) {
                     target_rect = Some(rect);
                 }
@@ -1523,6 +1525,9 @@ fn segmented_view(
     }
 
     let edited = !replacements.is_empty();
+    if !page.readonly && !page.source {
+        handle_pointer_drag(ui, &mut grid, &drag_geoms, &mut selection_rect);
+    }
     if edited {
         let after_selection = grid
             .selection
@@ -1657,13 +1662,13 @@ fn segment_editor(
     font_size: f32,
     width: f32,
     page: &Page,
-    grid: &mut GridState,
+    grid: &mut EditorState,
     replacements: &mut Vec<(Range<usize>, String)>,
     selection_rect: &mut Option<Rect>,
     caret_rect: &mut Option<Rect>,
     caret_char: &mut Option<usize>,
-    revision: u64,
     render_caches: &mut SegmentRenderCaches,
+    drag_geoms: &mut Vec<DragGeom>,
 ) -> Option<Rect> {
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
@@ -1690,8 +1695,10 @@ fn segment_editor(
         }
         grid.active_segment = Some(index);
         grid.active_cell = None;
-        grid.selection =
-            Some((global_start + range.primary.index)..(global_start + range.primary.index));
+        if !grid.cross_selection {
+            grid.selection =
+                Some((global_start + range.primary.index)..(global_start + range.primary.index));
+        }
     } else if state.cursor.char_range().is_none() {
         state
             .cursor
@@ -1732,14 +1739,12 @@ fn segment_editor(
     let image_cache_entry = render_caches
         .images
         .entry(segment_key)
-        .or_insert_with(|| Arc::new(build_image_cache(original, &local_spans, revision)))
+        .or_insert_with(|| Arc::new(build_image_cache(original, &local_spans)))
         .clone();
     let tokens_hash = render_token_hash(tokens);
     let formula_cache_entry = match render_caches.formulas.get(&segment_key) {
         Some(cached)
-            if cached.revision == revision
-                && cached.font_size == font_size.to_bits()
-                && cached.tokens_hash == tokens_hash =>
+            if cached.font_size == font_size.to_bits() && cached.tokens_hash == tokens_hash =>
         {
             cached.clone()
         }
@@ -1750,7 +1755,6 @@ fn segment_editor(
                 &local_spans,
                 tokens,
                 font_size,
-                revision,
             ));
             render_caches.formulas.insert(segment_key, built.clone());
             built
@@ -1803,7 +1807,7 @@ fn segment_editor(
     decorations::paint(
         ui,
         origin,
-        &decorations::bands(&galley, &local_spans, width, tokens, &[]),
+        &decorations::bands(&galley, &local_spans, width, tokens),
         tokens,
         focus_line,
     );
@@ -1843,6 +1847,13 @@ fn segment_editor(
         .layouter(&mut layouter)
         .show(ui);
     let edited = !page.readonly && output.response.changed();
+    if grid.cross_selection
+        && (edited || output.response.clicked() || output.response.double_clicked())
+    {
+        grid.cross_selection = false;
+        grid.selection_anchor = None;
+        grid.drag_anchor = None;
+    }
     // A segment widget counts characters in its own text: map the clicked
     // character back into the document before resolving the link there.
     if !edited {
@@ -1946,11 +1957,28 @@ fn segment_editor(
     if let Some(caret) = caret {
         *caret_rect = Some(caret);
     }
-    if let Some(selection) = selection {
+    if let Some(selection) = selection
+        && !grid.cross_selection
+    {
         *selection_rect = Some(selection);
     }
     if let Some(local_cursor) = cursor_index {
         *caret_char = Some(global_start + local_cursor);
+    }
+    if grid.cross_selection
+        && let Some(selected) = grid.selection.clone()
+    {
+        let local_len = local.chars().count();
+        let start = selected.start.saturating_sub(global_start).min(local_len);
+        let end = selected.end.saturating_sub(global_start).min(local_len);
+        if start < end
+            && selected.end > global_start
+            && selected.start < global_start + local_len
+            && let Some(rect) =
+                paint_selection(ui, &output.galley, output.galley_pos, start..end, tokens)
+        {
+            *selection_rect = Some(selection_rect.map_or(rect, |old| old.union(rect)));
+        }
     }
     if output.response.has_focus() {
         grid.active_segment = Some(index);
@@ -1963,9 +1991,10 @@ fn segment_editor(
                 range: global_start..end_char,
                 text: local.clone(),
             });
-            if let Some(range) = output
-                .cursor_range
-                .map(|cursor| cursor.as_sorted_char_range())
+            if !grid.cross_selection
+                && let Some(range) = output
+                    .cursor_range
+                    .map(|cursor| cursor.as_sorted_char_range())
             {
                 grid.selection = Some(global_start + range.start..global_start + range.end);
             }
@@ -1994,6 +2023,12 @@ fn segment_editor(
         let local_found = Found { matches, current };
         paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
     }
+    drag_geoms.push(DragGeom {
+        global_chars: global_start..global_start + local.chars().count(),
+        galley: output.galley.clone(),
+        galley_pos: output.galley_pos,
+        rect: output.response.rect,
+    });
     target.as_ref().map(|range| {
         let caret = range.start;
         let rect = output
@@ -2199,20 +2234,203 @@ pub fn focus(ctx: &egui::Context, tab: &Tab) {
     }
 }
 
-/// Selects the whole active widget in segmented mode, or the whole document
-/// otherwise.
+/// Whether the segmented editor currently holds a selection spanning blocks.
+pub fn cross_selection(ctx: &egui::Context, id: egui::Id) -> Option<Range<usize>> {
+    let state = table_grid::load_state(ctx, id);
+    (state.cross_selection && state.segmented).then(|| state.selection.clone().unwrap_or(0..0))
+}
+
+fn set_cross_selection(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &str,
+    anchor: usize,
+    caret: usize,
+    focus_range: Option<Range<usize>>,
+) {
+    let chars = text.chars().count();
+    let anchor = anchor.min(chars);
+    let caret = caret.min(chars);
+    let range = anchor.min(caret)..anchor.max(caret);
+    let tables = table_model::tables(text);
+    let widgets = widget_ranges(text, &tables);
+    let mut state = table_grid::load_state(ctx, id);
+    state.segmented = true;
+    state.selection = Some(range);
+    state.cross_selection = true;
+    state.selection_anchor = Some(anchor);
+    let target = focus_range
+        .and_then(|range| widgets.iter().find(|widget| **widget == range))
+        .or_else(|| {
+            widgets
+                .iter()
+                .find(|widget| widget.start <= caret && caret <= widget.end)
+        })
+        .or_else(|| widgets.last());
+    state.pending = target.map(|widget| table_grid::PendingSelection {
+        range: caret.clamp(widget.start, widget.end)..caret.clamp(widget.start, widget.end),
+        focus: true,
+    });
+    table_grid::store_state(ctx, id, state);
+}
+
+/// Selects the whole document in segmented mode and marks the selection as
+/// spanning widgets, focusing the block holding the final caret.
 pub fn select_all(ctx: &egui::Context, tab: &Tab) {
     let id = edit_id(tab.id);
     let state = table_grid::load_state(ctx, id);
     if state.segmented {
-        let tables = table_model::tables(&tab.text);
-        if let Some(range) = segmented_target_widget(&tab.text, &tables, &state) {
-            table_grid::request_selection(ctx, id, range, true);
+        let chars = tab.text.chars().count();
+        if chars == 0 {
+            return;
         }
+        set_cross_selection(ctx, id, &tab.text, 0, chars, None);
         return;
     }
     let chars = tab.text.chars().count();
     select_chars(ctx, id, 0..chars, true);
+}
+
+/// Handles arrow keys that cross an editable block boundary in segmented
+/// mode, extending a document-level selection for Shift+arrows. Returns true
+/// when the key was consumed; arrows inside one block stay with `TextEdit`.
+pub fn handle_block_navigation(ctx: &egui::Context, text: &str, id: egui::Id) -> bool {
+    let state = table_grid::load_state(ctx, id);
+    if !state.segmented || state.active_cell.is_some() {
+        return false;
+    }
+    let Some(index) = state.active_segment else {
+        return false;
+    };
+    let ranges = segments(text);
+    let Some(byte_range) = ranges.get(index).cloned() else {
+        return false;
+    };
+    let widget_start = char_index(text, byte_range.start);
+    let widget_id = table_grid::segment_id(id, state.epoch, index);
+    if !ctx.memory(|memory| memory.has_focus(widget_id)) {
+        return false;
+    }
+    let Some(cursor) =
+        TextEditState::load(ctx, widget_id).and_then(|state| state.cursor.char_range())
+    else {
+        return false;
+    };
+    let local = text.get(byte_range.clone()).unwrap_or_default();
+    let local_len = local.chars().count();
+    let caret_local = cursor.primary.index.min(local_len);
+    let anchor_local = cursor.secondary.index.min(local_len);
+    let line_of = |index: usize| local.chars().take(index).filter(|c| *c == '\n').count();
+    let last_line = local.chars().filter(|c| *c == '\n').count();
+    let caret = widget_start + caret_local;
+    let anchor = widget_start + anchor_local;
+    let prev = index
+        .checked_sub(1)
+        .and_then(|index| ranges.get(index))
+        .map(|range| char_index(text, range.end));
+    let next = ranges
+        .get(index + 1)
+        .map(|range| char_index(text, range.start));
+
+    let arrow = ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if matches!(
+                key,
+                egui::Key::ArrowLeft
+                    | egui::Key::ArrowRight
+                    | egui::Key::ArrowUp
+                    | egui::Key::ArrowDown
+            ) && !modifiers.ctrl
+                && !modifiers.alt =>
+            {
+                Some((*key, modifiers.shift))
+            }
+            _ => None,
+        })
+    });
+    let Some((key, shift)) = arrow else {
+        return false;
+    };
+    let crossing = match key {
+        egui::Key::ArrowLeft => caret_local == 0,
+        egui::Key::ArrowRight => caret_local == local_len,
+        egui::Key::ArrowUp => line_of(caret_local) == 0,
+        egui::Key::ArrowDown => line_of(caret_local) == last_line,
+        _ => false,
+    };
+    let cross_active = state.cross_selection;
+    if !cross_active && (!shift || !crossing) {
+        return false;
+    }
+    if !shift {
+        let target = if matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowUp) {
+            state.selection.as_ref().map_or(caret, |range| range.start)
+        } else {
+            state.selection.as_ref().map_or(caret, |range| range.end)
+        };
+        let consumed = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+        if consumed {
+            table_grid::request_selection(ctx, id, target..target, true);
+        }
+        return consumed;
+    }
+    let target = match key {
+        egui::Key::ArrowLeft | egui::Key::ArrowUp => {
+            if crossing {
+                prev
+            } else {
+                Some(caret.saturating_sub(1))
+            }
+        }
+        egui::Key::ArrowRight | egui::Key::ArrowDown => {
+            if crossing {
+                next
+            } else {
+                Some((caret + 1).min(text.chars().count()))
+            }
+        }
+        _ => None,
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    if !ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, key)) {
+        return false;
+    }
+    let fixed = if cross_active {
+        state.selection_anchor.unwrap_or_else(|| {
+            state.selection.as_ref().map_or(anchor, |range| {
+                if caret == range.start {
+                    range.end
+                } else {
+                    range.start
+                }
+            })
+        })
+    } else {
+        anchor
+    };
+    let focus_range = if crossing {
+        let focus_index = match key {
+            egui::Key::ArrowLeft | egui::Key::ArrowUp => index.checked_sub(1),
+            egui::Key::ArrowRight | egui::Key::ArrowDown => {
+                Some(index + 1).filter(|index| *index < ranges.len())
+            }
+            _ => None,
+        };
+        focus_index
+            .and_then(|index| ranges.get(index))
+            .map(|range| char_index(text, range.start)..char_index(text, range.end))
+    } else {
+        None
+    };
+    set_cross_selection(ctx, id, text, fixed, target, focus_range);
+    true
 }
 
 /// Invalidates per-cell cursor state after a whole-text replacement.
@@ -2220,6 +2438,68 @@ pub fn text_replaced(ctx: &egui::Context, id: egui::Id, selection: Option<Range<
     if table_grid::load_state(ctx, id).segmented {
         table_grid::invalidate(ctx, id, selection);
     }
+}
+
+/// Applies a selection after an edit: inside one widget it becomes the widget
+/// cursor, while a range spanning blocks becomes a cross-block selection with
+/// its caret on the final block.
+fn select_document_range(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &str,
+    range: Range<usize>,
+    focus: bool,
+) {
+    if !table_grid::load_state(ctx, id).segmented {
+        select_chars(ctx, id, range, focus);
+        return;
+    }
+    let widgets = widget_ranges(text, &table_model::tables(text));
+    if widgets
+        .iter()
+        .any(|widget| widget.start <= range.start && range.end <= widget.end)
+    {
+        table_grid::request_selection(ctx, id, range, focus);
+    } else {
+        set_cross_selection(ctx, id, text, range.start, range.end, None);
+        if !focus {
+            let mut state = table_grid::load_state(ctx, id);
+            if let Some(pending) = state.pending.as_mut() {
+                pending.focus = false;
+            }
+            table_grid::store_state(ctx, id, state);
+        }
+    }
+}
+
+/// Applies a whole-document rewrite made outside egui's `TextEdit` and keeps
+/// the caret/selection, segmented widget state, revision and undo history in
+/// sync. Callers that change only part of the buffer still pass the new whole
+/// document; the helper replaces the old one without an extra clone.
+pub fn commit_external_edit(
+    ctx: &egui::Context,
+    tab: &mut Tab,
+    next_text: String,
+    after_selection: Range<usize>,
+) {
+    let id = edit_id(tab.id);
+    let before_selection = selection(ctx, id);
+    let before_text = std::mem::replace(&mut tab.text, next_text);
+    if before_text == tab.text {
+        select_document_range(ctx, id, &tab.text, after_selection, true);
+        return;
+    }
+    tab.edited();
+    text_replaced(ctx, id, None);
+    select_document_range(ctx, id, &tab.text, after_selection.clone(), true);
+    feed_undo(
+        ctx,
+        id,
+        &before_text,
+        before_selection,
+        &tab.text,
+        after_selection,
+    );
 }
 
 pub fn reset_state(ctx: &egui::Context, id: egui::Id) {
@@ -2439,11 +2719,8 @@ pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool
 pub fn history_step(ctx: &egui::Context, id: egui::Id, text: &mut String, redo: bool) -> bool {
     let grid = table_grid::load_state(ctx, id);
     if grid.segmented {
-        let available = if redo {
-            !grid.redo.is_empty()
-        } else {
-            !grid.undo.is_empty()
-        };
+        let (undo, redo_available) = grid.document_history.available();
+        let available = if redo { redo_available } else { undo };
         if available {
             let Some(selection) = table_grid::step_document_history(ctx, id, text, redo) else {
                 return false;
@@ -2668,11 +2945,10 @@ struct CachedImage {
 }
 
 struct ImageCache {
-    revision: u64,
     images: Vec<CachedImage>,
 }
 
-fn build_image_cache(text: &str, spans: &[markdown::Span], revision: u64) -> ImageCache {
+fn build_image_cache(text: &str, spans: &[markdown::Span]) -> ImageCache {
     let mut images = Vec::new();
     for image in markdown::images(text) {
         let line = line_at(text, char_index(text, image.source.start));
@@ -2692,24 +2968,7 @@ fn build_image_cache(text: &str, spans: &[markdown::Span], revision: u64) -> Ima
             centered,
         });
     }
-    ImageCache { revision, images }
-}
-
-fn image_cache(
-    ctx: &egui::Context,
-    id: egui::Id,
-    tab: &Tab,
-    spans: &[markdown::Span],
-) -> Arc<ImageCache> {
-    let cache_id = id.with("image-cache");
-    if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<ImageCache>>(cache_id))
-        && cached.revision == tab.revision
-    {
-        return cached;
-    }
-    let cache = Arc::new(build_image_cache(&tab.text, spans, tab.revision));
-    ctx.data_mut(|data| data.insert_temp(cache_id, cache.clone()));
-    cache
+    ImageCache { images }
 }
 
 /// Draws the cached images that are not on the caret line. A file that cannot
@@ -2859,7 +3118,6 @@ struct PreparedFormula {
 }
 
 struct FormulaCache {
-    revision: u64,
     font_size: u32,
     tokens_hash: u64,
     formulas: Vec<PreparedFormula>,
@@ -2884,7 +3142,6 @@ fn build_formula_cache(
     spans: &[markdown::Span],
     tokens: &Tokens,
     font_size: f32,
-    revision: u64,
 ) -> FormulaCache {
     let margin = tokens.control.space_md;
     let color = style::color(tokens.colors.text);
@@ -3005,43 +3262,10 @@ fn build_formula_cache(
         });
     }
     FormulaCache {
-        revision,
         font_size: font_size.to_bits(),
         tokens_hash: render_token_hash(tokens),
         formulas,
     }
-}
-
-fn formula_cache(
-    ui: &Ui,
-    id: egui::Id,
-    tab: &Tab,
-    spans: &[markdown::Span],
-    tokens: &Tokens,
-    font_size: f32,
-) -> Arc<FormulaCache> {
-    let cache_id = id.with("formula-cache");
-    let tokens_hash = render_token_hash(tokens);
-    if let Some(cached) = ui
-        .ctx()
-        .data(|data| data.get_temp::<Arc<FormulaCache>>(cache_id))
-        && cached.revision == tab.revision
-        && cached.font_size == font_size.to_bits()
-        && cached.tokens_hash == tokens_hash
-    {
-        return cached;
-    }
-    let cache = Arc::new(build_formula_cache(
-        ui,
-        &tab.text,
-        spans,
-        tokens,
-        font_size,
-        tab.revision,
-    ));
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(cache_id, cache.clone()));
-    cache
 }
 
 /// Applies the caret line's reveal rule to cached formulas.
@@ -3067,7 +3291,7 @@ fn formulas(
     font_size: f32,
     reveal: &Range<usize>,
 ) -> Formulas {
-    let cache = build_formula_cache(ui, text, spans, tokens, font_size, 0);
+    let cache = build_formula_cache(ui, text, spans, tokens, font_size);
     formulas_cached(&cache, reveal)
 }
 
@@ -3296,6 +3520,12 @@ mod tests {
             short.bottom >= tokens.control.space_xl * 2.0
                 && short.bottom < layout.content_pad_bottom
         );
+        // A page narrower than its own padding never gets negative content:
+        // the side padding yields instead.
+        for width in [0.0, 8.0, 24.0, 64.0] {
+            let tiny = page_padding(Vec2::new(width, 100.0), &tokens);
+            assert!(tiny.left + tiny.right <= width.max(0.0) + 0.01, "{width}");
+        }
     }
 
     #[test]
@@ -3496,7 +3726,7 @@ mod tests {
         let local = text[global.clone()].to_owned();
         let start = char_index(&text, global.start);
         let widget = table_grid::segment_id(id, 4, index);
-        let grid = table_grid::GridState {
+        let grid = table_grid::EditorState {
             segmented: true,
             epoch: 4,
             active_segment: Some(index),
@@ -3513,7 +3743,7 @@ mod tests {
         let mut undoer = state.undoer();
         undoer.add_undo(&(
             CCursorRange::one(CCursor::new(1)),
-            "beta gamma\n".to_owned(),
+            "\nbeta gamma".to_owned(),
         ));
         undoer.add_undo(&(
             CCursorRange::one(CCursor::new(local.chars().count())),
@@ -3527,7 +3757,7 @@ mod tests {
 
         assert_eq!(history_available(&ctx, id, &text), (true, false));
         assert!(history_step(&ctx, id, &mut text, false));
-        assert_eq!(text, format!("{}beta gamma\n", &text0[..global.start]));
+        assert_eq!(text, format!("{}\nbeta gamma", &text0[..global.start]));
         assert_eq!(super::selection(&ctx, id), start + 1..start + 1);
         // Two states only: this undo reached the oldest one.
         assert_eq!(history_available(&ctx, id, &text), (false, true));
@@ -3546,7 +3776,7 @@ mod tests {
             col: 0,
         };
         let widget = table_grid::cell_id(id, 1, location);
-        let grid = table_grid::GridState {
+        let grid = table_grid::EditorState {
             segmented: true,
             epoch: 1,
             active_cell: Some(location),
@@ -3935,18 +4165,16 @@ mod tests {
 
         let mut tab = crate::tabs::Tab::new(79);
         tab.text = text.clone();
-        let before = run(None, &mut tab, 0.0, &mut images).expect("the target segment is painted");
-        assert!(
-            before.y > 800.0,
-            "target starts below the viewport: {before:?}"
-        );
+        // With block-level virtualization the target heading is its own
+        // off-screen item, so it is not painted before the jump.
+        let _ = run(None, &mut tab, 0.0, &mut images);
         let _ = run(Some(Jump::Line(line)), &mut tab, 0.02, &mut images);
         assert_eq!(
             super::selection(&ctx, edit_id(tab.id)),
             expected_char..expected_char
         );
         let mut at = 0.04;
-        let mut seen = Some(before);
+        let mut seen = None;
         for _ in 0..40 {
             at += 0.02;
             if let Some(pos) = run(None, &mut tab, at, &mut images) {
@@ -5019,7 +5247,7 @@ mod tests {
         TextEditState::default().store(&ctx, id);
         TextEditState::default().store(&ctx, seg_id);
         TextEditState::default().store(&ctx, cell_id);
-        let mut grid = table_grid::GridState::default();
+        let mut grid = table_grid::EditorState::default();
         table_grid::track_widget(&mut grid, seg_id);
         table_grid::track_widget(&mut grid, cell_id);
         table_grid::store_state(&ctx, id, grid);
@@ -5029,7 +5257,6 @@ mod tests {
                 std::sync::Arc::new(super::CachedSpans {
                     revision: 1,
                     source_mode: false,
-                    text: std::sync::Arc::from("x"),
                     spans: std::sync::Arc::new(Vec::new()),
                     links: std::sync::Arc::new(Vec::new()),
                 }),
@@ -5064,7 +5291,7 @@ mod tests {
         let id = edit_id(100);
         let seg_id = table_grid::segment_id(id, 0, 1);
         TextEditState::default().store(&ctx, seg_id);
-        let mut grid = table_grid::GridState::default();
+        let mut grid = table_grid::EditorState::default();
         table_grid::track_widget(&mut grid, seg_id);
         table_grid::store_state(&ctx, id, grid);
 
@@ -5129,6 +5356,19 @@ mod tests {
                 );
             });
         });
+        // Block editing re-parses the whole document on the following frame.
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::show(
+                    ui,
+                    &mut tab,
+                    &tokens,
+                    tokens.typography.body,
+                    &page,
+                    &mut images,
+                );
+            });
+        });
         assert!(tab.revision > before_rev);
         let cached = ctx
             .data(|data| {
@@ -5138,7 +5378,6 @@ mod tests {
             })
             .expect("cached spans published");
         assert_eq!(cached.revision, tab.revision);
-        assert_eq!(&*cached.text, tab.text.as_str());
         assert_eq!(cached.links.len(), 1);
     }
 
@@ -5342,7 +5581,7 @@ mod tests {
     }
 
     #[test]
-    fn select_all_in_segmented_view_targets_one_widget() {
+    fn select_all_in_segmented_view_selects_the_whole_document() {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx);
         let tokens = Tokens::light();
@@ -5354,26 +5593,20 @@ mod tests {
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
         assert!(super::is_segmented(&ctx, id));
 
-        // With a focused cell, Select All selects that cell's content.
-        let d = tab.text.find('d').unwrap();
-        let d_char = char_index(&tab.text, d);
-        table_grid::request_selection(&ctx, id, d_char..d_char, true);
-        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        let chars = tab.text.chars().count();
         super::select_all(&ctx, &tab);
-        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.04, vec![]);
-        assert_eq!(super::selection(&ctx, id), d_char..d_char + 1);
-        assert!(super::has_editor_focus(&ctx, id));
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        assert_eq!(super::selection(&ctx, id), 0..chars);
+        assert!(super::cross_selection(&ctx, id).is_some());
 
-        // Without any focus, Select All picks the first editable cell.
         let mut fresh = crate::tabs::Tab::new(135);
         fresh.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
         let fresh_id = edit_id(fresh.id);
+        let fresh_chars = fresh.text.chars().count();
         let _ = virtual_run(&ctx, &mut fresh, &tokens, &mut images, &page, 0.06, vec![]);
-        let a = char_index(&fresh.text, fresh.text.find('a').unwrap());
         super::select_all(&ctx, &fresh);
         let _ = virtual_run(&ctx, &mut fresh, &tokens, &mut images, &page, 0.08, vec![]);
-        assert_eq!(super::selection(&ctx, fresh_id), a..a + 1);
-        assert!(super::has_editor_focus(&ctx, fresh_id));
+        assert_eq!(super::selection(&ctx, fresh_id), 0..fresh_chars);
     }
 
     #[test]
@@ -5646,17 +5879,7 @@ mod tests {
                 data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
             })
             .expect("scan cached");
-        let image = ctx
-            .data(|data| data.get_temp::<std::sync::Arc<super::ImageCache>>(id.with("image-cache")))
-            .expect("image cache");
-        let formula = ctx
-            .data(|data| {
-                data.get_temp::<std::sync::Arc<super::FormulaCache>>(id.with("formula-cache"))
-            })
-            .expect("formula cache");
         assert_eq!(scan.revision, tab.revision);
-        assert_eq!(image.images.len(), 1);
-        assert_eq!(formula.formulas.len(), 1);
 
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
         let scan2 = ctx
@@ -5664,17 +5887,7 @@ mod tests {
                 data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
             })
             .expect("scan cached");
-        let image2 = ctx
-            .data(|data| data.get_temp::<std::sync::Arc<super::ImageCache>>(id.with("image-cache")))
-            .expect("image cache");
-        let formula2 = ctx
-            .data(|data| {
-                data.get_temp::<std::sync::Arc<super::FormulaCache>>(id.with("formula-cache"))
-            })
-            .expect("formula cache");
         assert!(std::sync::Arc::ptr_eq(&scan, &scan2));
-        assert!(std::sync::Arc::ptr_eq(&image, &image2));
-        assert!(std::sync::Arc::ptr_eq(&formula, &formula2));
 
         tab.text.push_str("more\n");
         tab.edited();
@@ -5756,5 +5969,137 @@ mod tests {
             samples_us[0],
             samples_us[6]
         );
+    }
+
+    /// Plain-text typing and scrolling proxy for the manual release benchmark.
+    ///
+    /// Runs the real block editor headlessly with the embedded fonts at a
+    /// fixed 1000x800 logical viewport. It measures CPU-side frame construction
+    /// (parse/scan/cache invalidation/layout and widget rebuild), not GPU
+    /// swap or hardware input latency; use the same machine and release
+    /// binary for comparisons.
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_plain_editing_frames() {
+        fn plain_text(target: usize) -> String {
+            let block = "The quick brown fox jumps over the lazy dog while the editor keeps typing responsive.\n\n";
+            let mut text = String::with_capacity(target + block.len());
+            while text.len() < target {
+                text.push_str(block);
+            }
+            text
+        }
+
+        fn stats(samples: &[std::time::Duration]) -> (f64, f64) {
+            let mut ms: Vec<f64> = samples.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+            ms.sort_by(f64::total_cmp);
+            let median = ms[ms.len() / 2];
+            let p95 = ms[((ms.len() as f64 * 0.95).ceil() as usize)
+                .saturating_sub(1)
+                .min(ms.len() - 1)];
+            (median, p95)
+        }
+
+        for size in [1_000_000usize, 5_000_000] {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx);
+            let tokens = Tokens::light();
+            let mut images = Images::default();
+            let mut tab = crate::tabs::Tab::new(900 + size as u64);
+            tab.text = plain_text(size);
+            let page = Page {
+                virtualize: true,
+                ..Page::default()
+            };
+            let open_start = std::time::Instant::now();
+            let _ = std::hint::black_box(virtual_run(
+                &ctx,
+                &mut tab,
+                &tokens,
+                &mut images,
+                &page,
+                0.0,
+                vec![],
+            ));
+            let open_ms = open_start.elapsed().as_secs_f64() * 1000.0;
+            for frame in 1..=4 {
+                let _ = virtual_run(
+                    &ctx,
+                    &mut tab,
+                    &tokens,
+                    &mut images,
+                    &page,
+                    f64::from(frame) * 0.016,
+                    vec![],
+                );
+            }
+
+            let id = edit_id(tab.id);
+            table_grid::request_selection(&ctx, id, 0..0, true);
+            let _ = virtual_run(
+                &ctx,
+                &mut tab,
+                &tokens,
+                &mut images,
+                &page,
+                0.1,
+                vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))],
+            );
+            let before_typing = tab.text.len();
+            let mut type_samples = Vec::with_capacity(15);
+            for sample in 0..15 {
+                let start = std::time::Instant::now();
+                let _ = std::hint::black_box(virtual_run(
+                    &ctx,
+                    &mut tab,
+                    &tokens,
+                    &mut images,
+                    &page,
+                    0.2 + f64::from(sample) * 0.016,
+                    vec![egui::Event::Text("x".into())],
+                ));
+                type_samples.push(start.elapsed());
+            }
+            assert!(
+                tab.text.len() > before_typing + 10,
+                "typing events must reach the editor"
+            );
+
+            let mut scroll_samples = Vec::with_capacity(15);
+            for sample in 0..15 {
+                let start = std::time::Instant::now();
+                let _ = std::hint::black_box(virtual_run(
+                    &ctx,
+                    &mut tab,
+                    &tokens,
+                    &mut images,
+                    &page,
+                    0.5 + f64::from(sample) * 0.016,
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(500.0, 400.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: egui::vec2(0.0, -5.0),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                ));
+                scroll_samples.push(start.elapsed());
+            }
+            let (type_median, type_p95) = stats(&type_samples);
+            let (scroll_median, scroll_p95) = stats(&scroll_samples);
+            println!(
+                "plain_edit_frames (bytes={size}, state={}): open={open_ms:.1} ms; \
+                 typing median={type_median:.2} ms p95={type_p95:.2} ms (ifps={:.1}); \
+                 scroll median={scroll_median:.2} ms p95={scroll_p95:.2} ms (fps={:.1})",
+                if super::is_segmented(&ctx, id) {
+                    "block"
+                } else {
+                    "page"
+                },
+                1000.0 / type_median,
+                1000.0 / scroll_median,
+            );
+        }
     }
 }

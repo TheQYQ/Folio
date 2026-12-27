@@ -122,30 +122,21 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
             continue;
         }
 
-        let Some(meta) = parse_row_meta(text, line) else {
+        let Some(meta) = parse_row_meta(text, line, 0, true) else {
             paragraph_open = true;
             index += 1;
             continue;
         };
         let (header, heavy, list_header, prefix_len) = meta;
+        let container_indent = if list_header { prefix_len } else { 0 };
         let Some(delimiter_line) = lines.get(index + 1) else {
             paragraph_open = true;
             index += 1;
             continue;
         };
-        let delimiter_source = &text[delimiter_line.start..delimiter_line.end];
-        if list_header {
-            let indent = delimiter_source
-                .bytes()
-                .take_while(|byte| *byte == b' ')
-                .count();
-            if indent < prefix_len {
-                paragraph_open = true;
-                index += 1;
-                continue;
-            }
-        }
-        let Some(delimiter) = parse_row(text, delimiter_line) else {
+        let Some(delimiter) =
+            parse_row_meta(text, delimiter_line, container_indent, true).map(|meta| meta.0)
+        else {
             paragraph_open = true;
             index += 1;
             continue;
@@ -167,14 +158,32 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
         while next < lines.len() {
             let candidate = &lines[next];
             let source = &text[candidate.start..candidate.end];
-            let (candidate_prefix, candidate_list) = row_content_start(source);
-            if fence_marker(&source[candidate_prefix..]).is_some()
-                || starts_block_quote(source)
+            if source.starts_with('\t') {
+                break;
+            }
+            let leading = source.bytes().take_while(|byte| *byte == b' ').count();
+            if leading < container_indent {
+                break;
+            }
+            let inner = &source[container_indent..];
+            let inner_indent = inner.bytes().take_while(|byte| *byte == b' ').count();
+            if inner_indent >= 4 || inner.starts_with('\t') {
+                break;
+            }
+            let (candidate_prefix, candidate_list) = row_content_start(inner);
+            let candidate_content = &inner[candidate_prefix..];
+            if fence_marker(candidate_content).is_some()
+                || starts_block_quote(inner)
                 || candidate_list
+                || atx_heading_row(candidate_content)
+                || thematic_break_row(candidate_content)
+                || candidate_content.trim().is_empty()
             {
                 break;
             }
-            let Some(row) = parse_row(text, candidate) else {
+            let Some(row) =
+                parse_row_meta(text, candidate, container_indent, false).map(|meta| meta.0)
+            else {
                 break;
             };
             body.push(row);
@@ -322,14 +331,47 @@ fn atx_heading_row(content: &str) -> bool {
             .is_none_or(|byte| matches!(byte, b' ' | b'\t'))
 }
 
-fn parse_row_meta(text: &str, line: &SourceLine) -> Option<(TableRow, bool, bool, usize)> {
+fn thematic_break_row(content: &str) -> bool {
+    let trimmed = content.trim_end();
+    for marker in ['*', '-', '_'] {
+        let mut count = 0usize;
+        let mut only_marker = true;
+        for ch in trimmed.chars() {
+            if ch == marker {
+                count += 1;
+            } else if !matches!(ch, ' ' | '\t') {
+                only_marker = false;
+                break;
+            }
+        }
+        if only_marker && count >= 3 {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_row_meta(
+    text: &str,
+    line: &SourceLine,
+    container_indent: usize,
+    require_pipe: bool,
+) -> Option<(TableRow, bool, bool, usize)> {
     let source = &text[line.start..line.end];
-    let indent = source.bytes().take_while(|byte| *byte == b' ').count();
-    if indent >= 4 || source.starts_with('\t') {
+    if source.starts_with('\t') {
         return None;
     }
-    let (prefix, list_marker) = row_content_start(source);
-    let content = &source[prefix..];
+    let leading = source.bytes().take_while(|byte| *byte == b' ').count();
+    if leading < container_indent {
+        return None;
+    }
+    let inner = &source[container_indent..];
+    let inner_indent = inner.bytes().take_while(|byte| *byte == b' ').count();
+    if inner_indent >= 4 || inner.starts_with('\t') {
+        return None;
+    }
+    let (prefix, list_marker) = row_content_start(inner);
+    let content = &inner[prefix..];
     if atx_heading_row(content) {
         return None;
     }
@@ -338,8 +380,20 @@ fn parse_row_meta(text: &str, line: &SourceLine) -> Option<(TableRow, bool, bool
         .filter(|(index, ch)| *ch == '|' && !pipe_is_escaped(content, *index))
         .map(|(index, _)| index)
         .collect();
+    let base = line.start + container_indent + prefix;
     if pipes.is_empty() {
-        return None;
+        if require_pipe || content.trim().is_empty() {
+            return None;
+        }
+        return Some((
+            TableRow {
+                range: line.start..line.end,
+                cells: vec![cell_at(text, base, line.end)],
+            },
+            false,
+            list_marker,
+            container_indent + prefix,
+        ));
     }
     let heavy = content.trim_start().starts_with('|');
     let leading_outer = pipes
@@ -358,7 +412,6 @@ fn parse_row_meta(text: &str, line: &SourceLine) -> Option<(TableRow, bool, bool
         pipes.len()
     };
 
-    let base = line.start + prefix;
     let mut cells = Vec::new();
     let mut content_start = if leading_outer {
         base + pipes[0] + 1
@@ -384,12 +437,8 @@ fn parse_row_meta(text: &str, line: &SourceLine) -> Option<(TableRow, bool, bool
         },
         heavy,
         list_marker,
-        prefix,
+        container_indent + prefix,
     ))
-}
-
-fn parse_row(text: &str, line: &SourceLine) -> Option<TableRow> {
-    parse_row_meta(text, line).map(|(row, _, _, _)| row)
 }
 
 fn cell_at(text: &str, start: usize, end: usize) -> TableCell {
@@ -480,8 +529,7 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         let block = &blocks[0];
         let start = text.find('|').unwrap();
-        let end = text.find("after").unwrap();
-        assert_eq!(block.range, start..end);
+        assert_eq!(block.range, start..text.len());
         assert!(text[block.range.clone()].ends_with('\n'));
         assert_eq!(block.column_count(), 2);
         assert_eq!(
@@ -490,6 +538,7 @@ mod tests {
         );
         assert_eq!(cell_values(text, &block.header), ["姓名", "年龄"]);
         assert_eq!(cell_values(text, &block.body[0]), ["张三", "20"]);
+        assert_eq!(cell_values(text, &block.body[1]), ["after"]);
 
         let name = &block.header.cells[0];
         let name_start = text.find("姓名").unwrap();
@@ -500,7 +549,7 @@ mod tests {
             .editable_cells()
             .map(|(row, col, _)| (row, col))
             .collect();
-        assert_eq!(locations, [(0, 0), (0, 1), (2, 0), (2, 1)]);
+        assert_eq!(locations, [(0, 0), (0, 1), (2, 0), (2, 1), (3, 0)]);
     }
 
     #[test]
@@ -625,6 +674,27 @@ mod tests {
         assert_eq!(cell_values(text, &block.body[0]), ["1", "2"]);
         assert_eq!(&text[block.header.cells[0].range.clone()], "a ");
         assert!(block.header.cells[0].content.start >= "- ".len());
+    }
+
+    #[test]
+    fn pipe_free_body_rows_are_single_cell_rows() {
+        let text = "| a | b |\n| --- | --- |\nplain row\n| e | f |\n";
+        let blocks = tables(text);
+        assert_eq!(blocks.len(), 1);
+        let block = &blocks[0];
+        assert_eq!(cell_values(text, &block.body[0]), ["plain row"]);
+        assert_eq!(cell_values(text, &block.body[1]), ["e", "f"]);
+    }
+
+    #[test]
+    fn list_item_table_accepts_deeper_body_indentation() {
+        let text = "- | a | b | c | d |\n  | --- | --- | --- | --- |\n  | 1 | 2 | 3 | 4 |\n    | 5 | 6 | 7 | 8 |\n";
+        let blocks = tables(text);
+        assert_eq!(blocks.len(), 1);
+        let block = &blocks[0];
+        assert_eq!(block.header.cells.len(), 4);
+        assert_eq!(block.body.len(), 2);
+        assert_eq!(cell_values(text, &block.body[1]), ["5", "6", "7", "8"]);
     }
 
     #[test]

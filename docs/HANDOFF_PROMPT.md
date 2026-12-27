@@ -11,7 +11,7 @@
 
 **然后按这个顺序干活**：
 
-1. 依次跑四道门禁确认基线（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；当前 608 项测试通过、6 项忽略，编译零错误；6 项忽略都是手工 release 基准）
+1. 依次跑四道门禁确认基线（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；当前 698 项测试通过、7 项忽略，编译零错误；忽略项均为手工 release 基准）
 2. 读 `docs/HANDOFF.md` 第八节的下一步建议，挑一项开工
 3. 改完跑四道门禁：`cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` + `cargo build --workspace`
 
@@ -30,7 +30,7 @@
 **硬约束**（不能违反）：
 - 不引入 Chromium / Electron（纯 Rust GUI，用 egui）
 - 不引入 GPL 依赖（第三方依赖许可必须在 `deny.toml` 允许列表内）
-- GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 664/672（98.81%）
+- GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 672/672（100%）
 - 四道门禁必须全绿才能交付
 
 **改代码的规矩**：

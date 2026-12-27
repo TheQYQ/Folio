@@ -16,9 +16,12 @@ use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 
 const PAGE_WIDTH: f32 = 595.276;
 const PAGE_HEIGHT: f32 = 841.89;
-const MARGIN: f32 = 52.0;
-const CONTENT_BOTTOM: f32 = 782.0;
-const CONTENT_WIDTH: f32 = PAGE_WIDTH - MARGIN * 2.0;
+const DEFAULT_MARGIN: f32 = 52.0;
+const DEFAULT_BODY_SIZE: f32 = 10.8;
+const DEFAULT_BODY_LEADING: f32 = 17.2;
+const DEFAULT_FONT_SIZE: f32 = 16.0;
+const DEFAULT_LINE_HEIGHT: f32 = 1.75;
+const DEFAULT_CONTENT_WIDTH: f32 = 820.0;
 
 const INTER_REGULAR: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -45,16 +48,155 @@ const EMOJI: &[u8] = include_bytes!(concat!(
     "/../../assets/fonts/NotoEmoji-Regular.ttf"
 ));
 
+/// Colours, page margins and typography for PDF rendering.
+#[derive(Debug, Clone)]
+pub struct PdfStyle {
+    pub background: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub border: Color,
+    pub quote_bar: Color,
+    pub code_bg: Color,
+    pub code_text: Color,
+    pub table_header_bg: Color,
+    pub link: Color,
+    /// Body text size in PDF points.
+    pub body_size: f32,
+    /// Body line leading in PDF points.
+    pub body_leading: f32,
+    /// Left/right page margin in PDF points.
+    pub margin: f32,
+}
+
+impl Default for PdfStyle {
+    fn default() -> Self {
+        Self {
+            background: rgb(1.0, 1.0, 1.0),
+            text: gray(0.12),
+            muted: gray(0.42),
+            border: gray(0.78),
+            quote_bar: gray(0.72),
+            code_bg: gray(0.955),
+            code_text: gray(0.16),
+            table_header_bg: gray(0.955),
+            link: rgb(0.05, 0.32, 0.62),
+            body_size: DEFAULT_BODY_SIZE,
+            body_leading: DEFAULT_BODY_LEADING,
+            margin: DEFAULT_MARGIN,
+        }
+    }
+}
+
+impl PdfStyle {
+    /// Builds a default-layout PDF palette from the active editor tokens.
+    pub fn from_tokens(tokens: &sodamd_theme::Tokens) -> Self {
+        let colors = tokens.colors;
+        Self {
+            background: token_color(colors.bg),
+            text: token_color(colors.text),
+            muted: token_color(colors.text_secondary),
+            border: token_color(colors.border),
+            quote_bar: token_color(colors.border_strong),
+            code_bg: token_color(colors.code_bg),
+            code_text: token_color(colors.text),
+            table_header_bg: token_color(colors.surface_alt),
+            link: token_color(colors.accent_text),
+            ..Self::default()
+        }
+    }
+
+    /// Builds a PDF style from the active tokens and editor typography
+    /// preferences. Values are relative to the default preferences so the
+    /// default export keeps its existing layout.
+    pub fn from_settings(
+        tokens: &sodamd_theme::Tokens,
+        font_size: f32,
+        line_height: f32,
+        content_width: f32,
+    ) -> Self {
+        let mut style = Self::from_tokens(tokens);
+        let font_scale = (font_size / DEFAULT_FONT_SIZE).clamp(0.5, 2.0);
+        style.body_size = DEFAULT_BODY_SIZE * font_scale;
+        let leading_ratio = (line_height
+            * (DEFAULT_BODY_LEADING / DEFAULT_BODY_SIZE / DEFAULT_LINE_HEIGHT))
+            .clamp(1.1, 3.0);
+        style.body_leading = style.body_size * leading_ratio;
+        style.margin =
+            (DEFAULT_MARGIN * (DEFAULT_CONTENT_WIDTH / content_width.max(1.0))).clamp(32.0, 72.0);
+        style
+    }
+
+    fn scale(&self) -> f32 {
+        self.body_size / DEFAULT_BODY_SIZE
+    }
+
+    fn leading_scale(&self) -> f32 {
+        self.body_leading / DEFAULT_BODY_LEADING
+    }
+
+    fn content_width(&self) -> f32 {
+        PAGE_WIDTH - self.margin * 2.0
+    }
+
+    fn content_bottom(&self) -> f32 {
+        PAGE_HEIGHT - self.margin - 8.0
+    }
+}
+
+/// Non-fatal findings from a PDF export.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PdfReport {
+    /// Image destinations that could not be loaded and fell back to alt text.
+    pub missing_images: Vec<String>,
+    /// Raw HTML was present and omitted from the PDF.
+    pub has_raw_html: bool,
+    /// Footnotes were present; the PDF does not render footnote definitions.
+    pub has_footnotes: bool,
+    /// Warnings reported by the PDF writer itself.
+    pub save_warnings: Vec<String>,
+}
+
+impl PdfReport {
+    /// Whether the export produced any warning worth surfacing.
+    pub fn has_warnings(&self) -> bool {
+        !self.missing_images.is_empty()
+            || self.has_raw_html
+            || self.has_footnotes
+            || !self.save_warnings.is_empty()
+    }
+}
+
+fn token_color(color: sodamd_theme::Rgba8) -> Color {
+    rgb(
+        f32::from(color.r) / 255.0,
+        f32::from(color.g) / 255.0,
+        f32::from(color.b) / 255.0,
+    )
+}
+
 /// Renders Markdown to an A4 PDF with selectable, searchable text.
 ///
 /// `source` is the Markdown file when known. Relative image paths are resolved
 /// from its parent; unsaved documents use the PDF destination's directory.
+#[cfg(test)]
 pub fn write_pdf(
     markdown: &str,
     title: &str,
     destination: &Path,
     source: Option<&Path>,
 ) -> Result<(), String> {
+    write_pdf_with_style(markdown, title, destination, source, &PdfStyle::default()).map(|_| ())
+}
+
+/// Renders Markdown to an A4 PDF with the caller's style and returns warnings.
+pub fn write_pdf_with_style(
+    markdown: &str,
+    title: &str,
+    destination: &Path,
+    source: Option<&Path>,
+    style: &PdfStyle,
+) -> Result<PdfReport, String> {
+    let report = scan_report(markdown);
     let mut document = PdfDocument::new(title);
     let fonts = Fonts::new(&mut document)?;
     let options = Options::ENABLE_TABLES
@@ -68,15 +210,19 @@ pub fn write_pdf(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| destination.parent().unwrap_or_else(|| Path::new(".")));
 
+    let margin = style.margin;
     let mut layout = Layout {
         document: &mut document,
         fonts: &fonts,
         base_dir,
+        style,
+        report,
         pages: vec![Vec::new()],
-        y: MARGIN,
+        y: margin,
     };
-    layout.draw_blocks(&blocks, MARGIN, CONTENT_WIDTH);
+    layout.draw_blocks(&blocks, margin, style.content_width());
     layout.finish(title);
+    let mut report = std::mem::take(&mut layout.report);
     let pages = std::mem::take(&mut layout.pages)
         .into_iter()
         .map(|ops| PdfPage::new(Mm(210.0), Mm(297.0), ops))
@@ -85,7 +231,32 @@ pub fn write_pdf(
 
     let mut warnings = Vec::new();
     let bytes = document.save(&PdfSaveOptions::default(), &mut warnings);
-    sodamd_fs::atomic_write(destination, &bytes).map_err(|error| error.to_string())
+    report.save_warnings = warnings
+        .into_iter()
+        .map(|warning| format!("{warning:?}"))
+        .collect();
+    sodamd_fs::atomic_write(destination, &bytes).map_err(|error| error.to_string())?;
+    Ok(report)
+}
+
+/// Scans for constructs the PDF renderer cannot faithfully represent.
+fn scan_report(markdown: &str) -> PdfReport {
+    let mut report = PdfReport::default();
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM
+        | Options::ENABLE_FOOTNOTES;
+    for event in Parser::new_ext(markdown, options) {
+        match event {
+            Event::Html(_) | Event::InlineHtml(_) => report.has_raw_html = true,
+            Event::FootnoteReference(_) | Event::Start(Tag::FootnoteDefinition(_)) => {
+                report.has_footnotes = true;
+            }
+            _ => {}
+        }
+    }
+    report
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,28 +679,52 @@ struct Layout<'a> {
     document: &'a mut PdfDocument,
     fonts: &'a Fonts,
     base_dir: &'a Path,
+    style: &'a PdfStyle,
+    report: PdfReport,
     pages: Vec<Vec<Op>>,
     y: f32,
 }
 
 impl Layout<'_> {
+    fn sx(&self, value: f32) -> f32 {
+        value * self.style.scale()
+    }
+
+    fn ly(&self, value: f32) -> f32 {
+        value * self.style.leading_scale()
+    }
+
     fn finish(&mut self, title: &str) {
-        let title_size = 8.5;
+        let title_size = 8.5 * self.style.scale().clamp(0.8, 1.5);
+        let footer_y = PAGE_HEIGHT - (self.style.margin * 0.654).max(20.0);
         let running_title = title;
+        for ops in &mut self.pages {
+            let mut background = Vec::new();
+            push_fill_rect(
+                &mut background,
+                0.0,
+                0.0,
+                PAGE_WIDTH,
+                PAGE_HEIGHT,
+                self.style.background.clone(),
+            );
+            ops.splice(0..0, background);
+        }
         for (index, ops) in self.pages.iter_mut().enumerate() {
             if index > 0 {
                 append_text(
                     ops,
                     self.fonts,
-                    MARGIN,
-                    PAGE_HEIGHT - 34.0,
+                    self.style.margin,
+                    footer_y,
                     title_size,
                     &[Run {
                         text: running_title.to_string(),
                         role: Role::Regular,
                         link: None,
                     }],
-                    gray(0.42),
+                    self.style.muted.clone(),
+                    &self.style.link,
                 );
             }
             let page_number = (index + 1).to_string();
@@ -541,25 +736,26 @@ impl Layout<'_> {
                 ops,
                 self.fonts,
                 x,
-                PAGE_HEIGHT - 34.0,
+                footer_y,
                 title_size,
                 &[Run {
                     text: page_number,
                     role: Role::Regular,
                     link: None,
                 }],
-                gray(0.42),
+                self.style.muted.clone(),
+                &self.style.link,
             );
         }
     }
 
     fn new_page(&mut self) {
         self.pages.push(Vec::new());
-        self.y = MARGIN;
+        self.y = self.style.margin;
     }
 
     fn ensure(&mut self, height: f32) {
-        if self.y + height > CONTENT_BOTTOM && self.y > MARGIN + 0.5 {
+        if self.y + height > self.style.content_bottom() && self.y > self.style.margin + 0.5 {
             self.new_page();
         }
     }
@@ -573,37 +769,48 @@ impl Layout<'_> {
         for block in blocks {
             match block {
                 Block::Heading { level, content } => {
-                    let size = heading_size(*level);
-                    let before = if self.y <= MARGIN + 1.0 {
+                    let size = self.sx(heading_size(*level));
+                    let before = if self.y <= self.style.margin + 1.0 {
                         0.0
                     } else {
                         match level {
-                            1 => 14.0,
-                            2 => 12.0,
-                            _ => 9.0,
+                            1 => self.ly(14.0),
+                            2 => self.ly(12.0),
+                            _ => self.ly(9.0),
                         }
                     };
                     self.y += before;
                     let lines = self.wrap_inlines(content, width, size);
                     let line_height = size * 1.35;
-                    self.ensure(line_height * lines.len() as f32 + 8.0);
+                    self.ensure(line_height * lines.len() as f32 + self.ly(8.0));
                     for line in &lines {
-                        self.draw_line(line, left, size, line_height, gray(0.1));
+                        self.draw_line(line, left, size, line_height, self.style.text.clone());
                     }
-                    self.y += 7.0;
+                    self.y += self.ly(7.0);
                 }
                 Block::Paragraph(content) => {
-                    self.draw_paragraph(content, left, width, 10.8, 17.2, 7.0);
+                    self.draw_paragraph(
+                        content,
+                        left,
+                        width,
+                        self.style.body_size,
+                        self.style.body_leading,
+                        self.ly(7.0),
+                    );
                 }
                 Block::Code(code) => self.draw_code(code, left, width),
                 Block::Quote(children) => {
                     let start = self.y;
-                    self.draw_blocks(children, left + 16.0, width - 16.0);
-                    let end = self.y - 4.0;
+                    let indent = self.sx(16.0);
+                    self.draw_blocks(children, left + indent, width - indent);
+                    let end = self.y - self.ly(4.0);
                     if end > start {
-                        push_fill_rect(self.ops(), left + 3.0, start, 2.0, end - start, gray(0.72));
+                        let bar = self.style.quote_bar.clone();
+                        let bar_x = left + self.sx(3.0);
+                        let bar_width = self.sx(2.0);
+                        push_fill_rect(self.ops(), bar_x, start, bar_width, end - start, bar);
                     }
-                    self.y += 4.0;
+                    self.y += self.ly(4.0);
                 }
                 Block::List {
                     ordered,
@@ -616,8 +823,8 @@ impl Layout<'_> {
                         } else {
                             "•".to_string()
                         };
-                        let marker_size = 10.5;
-                        self.ensure(18.0);
+                        let marker_size = self.sx(10.5);
+                        self.ensure(self.ly(18.0));
                         let marker_width =
                             self.fonts.text_width(&marker, Role::Regular, marker_size);
                         let marker_line = vec![Run {
@@ -626,27 +833,31 @@ impl Layout<'_> {
                             link: None,
                         }];
                         let marker_top = self.y;
+                        let marker_room = self.sx(14.0);
                         self.draw_text_at(
                             &marker_line,
-                            left + 14.0 - marker_width.min(14.0),
+                            left + marker_room - marker_width.min(marker_room),
                             marker_top,
                             marker_size,
-                            gray(0.25),
+                            self.style.muted.clone(),
                         );
-                        self.draw_blocks(item, left + 18.0, width - 18.0);
-                        self.y += 2.0;
+                        let indent = self.sx(18.0);
+                        self.draw_blocks(item, left + indent, width - indent);
+                        self.y += self.ly(2.0);
                     }
-                    self.y += 5.0;
+                    self.y += self.ly(5.0);
                 }
                 Block::Table { alignments, rows } => {
                     self.draw_table(alignments, rows, left, width);
                 }
                 Block::Rule => {
-                    self.ensure(18.0);
-                    self.y += 7.0;
+                    self.ensure(self.ly(18.0));
+                    self.y += self.ly(7.0);
                     let top = self.y;
-                    push_fill_rect(self.ops(), left, top, width, 0.7, gray(0.78));
-                    self.y += 11.0;
+                    let rule = self.style.border.clone();
+                    let thickness = self.sx(0.7);
+                    push_fill_rect(self.ops(), left, top, width, thickness, rule);
+                    self.y += self.ly(11.0);
                 }
             }
         }
@@ -666,9 +877,12 @@ impl Layout<'_> {
         {
             let natural_width = raw.width.max(1) as f32;
             let natural_height = raw.height.max(1) as f32;
-            let scale = (width / natural_width).min(340.0 / natural_height).min(1.0);
+            let max_height = self.sx(340.0);
+            let scale = (width / natural_width)
+                .min(max_height / natural_height)
+                .min(1.0);
             let image_height = natural_height * scale;
-            self.ensure(image_height + 10.0);
+            self.ensure(image_height + self.ly(10.0));
             let top = self.y;
             let id = self.document.add_image(&raw);
             self.ops().push(Op::UseXobject {
@@ -682,7 +896,7 @@ impl Layout<'_> {
                     ..Default::default()
                 },
             });
-            self.y += image_height + 9.0;
+            self.y += image_height + self.ly(9.0);
             return;
         }
 
@@ -701,12 +915,22 @@ impl Layout<'_> {
         let lines = self.wrap_inlines(content, width, size);
         for line in &lines {
             self.ensure(line_height);
-            self.draw_line(line, left, size, line_height, gray(0.12));
+            self.draw_line(line, left, size, line_height, self.style.text.clone());
         }
         self.y += after;
     }
 
-    fn load_image(&self, source: &str) -> Option<RawImage> {
+    fn load_image(&mut self, source: &str) -> Option<RawImage> {
+        if let Some(image) = self.load_image_inner(source) {
+            return Some(image);
+        }
+        if !self.report.missing_images.iter().any(|seen| seen == source) {
+            self.report.missing_images.push(source.to_string());
+        }
+        None
+    }
+
+    fn load_image_inner(&self, source: &str) -> Option<RawImage> {
         const MAX_PDF_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
         const MAX_PDF_IMAGE_DIM: u32 = 16_384;
         const MAX_PDF_IMAGE_PIXELS: u64 = 33_554_432;
@@ -774,9 +998,9 @@ impl Layout<'_> {
     }
 
     fn draw_code(&mut self, code: &str, left: f32, width: f32) {
-        const SIZE: f32 = 9.0;
-        const LEADING: f32 = 13.5;
-        self.y += 4.0;
+        let size = self.sx(9.0);
+        let leading = self.ly(13.5);
+        self.y += self.ly(4.0);
         for source_line in code.split('\n') {
             let line = vec![Run {
                 text: if source_line.is_empty() {
@@ -787,16 +1011,23 @@ impl Layout<'_> {
                 role: Role::Mono,
                 link: None,
             }];
-            let wrapped = self.wrap_line(&line, width - 20.0, SIZE);
+            let wrapped = self.wrap_line(&line, width - self.sx(20.0), size);
             for visual_line in wrapped {
-                self.ensure(LEADING + 2.0);
+                self.ensure(leading + 2.0);
                 let top = self.y;
-                push_fill_rect(self.ops(), left, top, width, LEADING + 2.0, gray(0.955));
-                self.draw_text_at(&visual_line, left + 10.0, top, SIZE, gray(0.16));
-                self.y += LEADING + 2.0;
+                let background = self.style.code_bg.clone();
+                push_fill_rect(self.ops(), left, top, width, leading + 2.0, background);
+                self.draw_text_at(
+                    &visual_line,
+                    left + self.sx(10.0),
+                    top,
+                    size,
+                    self.style.code_text.clone(),
+                );
+                self.y += leading + 2.0;
             }
         }
-        self.y += 8.0;
+        self.y += self.ly(8.0);
     }
 
     fn draw_table(
@@ -823,18 +1054,18 @@ impl Layout<'_> {
         for (row_index, row) in rows.iter().enumerate() {
             let is_header = row_index == 0;
             let cell_lines = self.table_cell_lines(row, columns, &sizes, is_header);
-            let height = table_row_height(&cell_lines);
-            if self.y + height > CONTENT_BOTTOM && self.y > MARGIN + 1.0 {
+            let height = self.table_row_height(&cell_lines);
+            if self.y + height > self.style.content_bottom() && self.y > self.style.margin + 1.0 {
                 self.new_page();
                 if drawn_header && !is_header {
                     let header_lines = self.table_cell_lines(&rows[0], columns, &sizes, true);
-                    let header_height = table_row_height(&header_lines);
+                    let header_height = self.table_row_height(&header_lines);
                     self.draw_table_row(
                         &header_lines,
                         alignments,
                         &sizes,
                         left,
-                        MARGIN,
+                        self.style.margin,
                         header_height,
                         true,
                     );
@@ -856,7 +1087,12 @@ impl Layout<'_> {
                 drawn_header = true;
             }
         }
-        self.y += 10.0;
+        self.y += self.ly(10.0);
+    }
+
+    fn table_row_height(&self, lines: &[Vec<Line>]) -> f32 {
+        let line_count = lines.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        self.ly(10.0) + line_count as f32 * self.ly(13.4)
     }
 
     fn table_column_widths(
@@ -865,15 +1101,16 @@ impl Layout<'_> {
         columns: usize,
         width: f32,
     ) -> Vec<f32> {
+        let size = self.sx(9.3);
         let mut weights = vec![42.0_f32; columns];
         for row in rows {
             for (column, cell) in row.iter().enumerate() {
                 let text = inline_text(cell);
                 let widest = text
                     .split_whitespace()
-                    .map(|word| self.fonts.text_width(word, Role::Regular, 9.3))
+                    .map(|word| self.fonts.text_width(word, Role::Regular, size))
                     .fold(0.0_f32, f32::max);
-                weights[column] = weights[column].max((widest + 14.0).min(190.0));
+                weights[column] = weights[column].max((widest + self.sx(14.0)).min(self.sx(190.0)));
             }
         }
         let total: f32 = weights.iter().sum();
@@ -890,11 +1127,13 @@ impl Layout<'_> {
         widths: &[f32],
         header: bool,
     ) -> Vec<Vec<Line>> {
+        let size = self.sx(9.3);
         (0..columns)
             .map(|column| {
                 let cell = row.get(column).map(Vec::as_slice).unwrap_or(&[]);
                 let role = if header { Role::Bold } else { Role::Regular };
-                let mut lines = self.wrap_inlines_with_role(cell, widths[column] - 12.0, 9.3, role);
+                let mut lines =
+                    self.wrap_inlines_with_role(cell, widths[column] - self.sx(12.0), size, role);
                 if header {
                     for line in &mut lines {
                         for run in line {
@@ -921,29 +1160,35 @@ impl Layout<'_> {
         header: bool,
     ) {
         if header {
+            let header_background = self.style.table_header_bg.clone();
             push_fill_rect(
                 self.ops(),
                 left,
                 top,
                 widths.iter().sum(),
                 height,
-                gray(0.955),
+                header_background,
             );
         }
         let mut x = left;
+        let size = self.sx(9.3);
+        let cell_pad = self.sx(6.0);
         for (column, lines) in cells.iter().enumerate() {
             let cell_width = widths[column];
-            push_stroke_rect(self.ops(), x, top, cell_width, height, gray(0.78));
+            let border = self.style.border.clone();
+            push_stroke_rect(self.ops(), x, top, cell_width, height, border);
             for (index, line) in lines.iter().enumerate() {
-                let line_width = line_width(line, self.fonts, 9.3);
+                let line_width = line_width(line, self.fonts, size);
                 let alignment = alignments.get(column).unwrap_or(&Alignment::None);
                 let text_x = match alignment {
-                    Alignment::Center => x + 6.0 + (cell_width - 12.0 - line_width) / 2.0,
-                    Alignment::Right => x + cell_width - 6.0 - line_width,
-                    _ => x + 6.0,
+                    Alignment::Center => {
+                        x + cell_pad + (cell_width - cell_pad * 2.0 - line_width) / 2.0
+                    }
+                    Alignment::Right => x + cell_width - cell_pad - line_width,
+                    _ => x + cell_pad,
                 };
-                let line_top = top + 5.0 + index as f32 * 13.4;
-                self.draw_text_at(line, text_x, line_top, 9.3, gray(0.13));
+                let line_top = top + self.ly(5.0) + index as f32 * self.ly(13.4);
+                self.draw_text_at(line, text_x, line_top, size, self.style.text.clone());
             }
             x += cell_width;
         }
@@ -985,6 +1230,7 @@ impl Layout<'_> {
 
     fn draw_text_at(&mut self, line: &Line, left: f32, top: f32, size: f32, color: Color) {
         let fonts = self.fonts;
+        let link = self.style.link.clone();
         let ops = self.ops();
         append_text(
             ops,
@@ -994,6 +1240,7 @@ impl Layout<'_> {
             size,
             line,
             color,
+            &link,
         );
     }
 }
@@ -1147,11 +1394,6 @@ fn inline_text(content: &[Inline]) -> String {
     output
 }
 
-fn table_row_height(lines: &[Vec<Line>]) -> f32 {
-    let line_count = lines.iter().map(Vec::len).max().unwrap_or(1).max(1);
-    10.0 + line_count as f32 * 13.4
-}
-
 fn line_width(line: &Line, fonts: &Fonts, size: f32) -> f32 {
     line.iter()
         .map(|run| fonts.text_width(&run.text, run.role, size))
@@ -1217,6 +1459,9 @@ fn line_tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
+// The renderer passes position, size, line and both colours explicitly; a
+// wrapper struct would only add indirection at every call site.
+#[allow(clippy::too_many_arguments)]
 fn append_text(
     ops: &mut Vec<Op>,
     fonts: &Fonts,
@@ -1225,6 +1470,7 @@ fn append_text(
     size: f32,
     line: &[Run],
     color: Color,
+    link_color: &Color,
 ) {
     let mut cursor_x = x;
     for run in line {
@@ -1255,12 +1501,7 @@ fn append_text(
             });
             ops.push(Op::SetFillColor {
                 col: if run.link.is_some() {
-                    Color::Rgb(Rgb {
-                        r: 0.05,
-                        g: 0.32,
-                        b: 0.62,
-                        icc_profile: None,
-                    })
+                    link_color.clone()
                 } else {
                     color.clone()
                 },
@@ -1291,7 +1532,7 @@ fn append_text(
                         ),
                         Actions::uri(url.clone()),
                         None,
-                        Some(ColorArray::Rgb([0.05, 0.32, 0.62])),
+                        Some(link_array(link_color)),
                         None,
                     ),
                 });
@@ -1307,13 +1548,24 @@ fn is_safe_pdf_uri(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
-fn gray(value: f32) -> Color {
+fn link_array(color: &Color) -> ColorArray {
+    match color {
+        Color::Rgb(rgb) => ColorArray::Rgb([rgb.r, rgb.g, rgb.b]),
+        _ => ColorArray::Rgb([0.05, 0.32, 0.62]),
+    }
+}
+
+fn rgb(r: f32, g: f32, b: f32) -> Color {
     Color::Rgb(Rgb {
-        r: value,
-        g: value,
-        b: value,
+        r,
+        g,
+        b,
         icc_profile: None,
     })
+}
+
+fn gray(value: f32) -> Color {
+    rgb(value, value, value)
 }
 
 fn push_fill_rect(ops: &mut Vec<Op>, left: f32, top: f32, width: f32, height: f32, color: Color) {
@@ -1347,7 +1599,7 @@ fn push_stroke_rect(ops: &mut Vec<Op>, left: f32, top: f32, width: f32, height: 
 
 #[cfg(test)]
 mod tests {
-    use super::{PdfDocument, Role, write_pdf};
+    use super::{PdfDocument, PdfStyle, Role, write_pdf, write_pdf_with_style};
     use std::path::{Path, PathBuf};
 
     fn destination(name: &str) -> PathBuf {
@@ -1464,12 +1716,15 @@ mod tests {
     fn rejects_unc_image_paths_and_unsafe_link_schemes() {
         let mut document = PdfDocument::new("test");
         let fonts = super::Fonts::new(&mut document).expect("fonts");
-        let layout = super::Layout {
+        let style = super::PdfStyle::default();
+        let mut layout = super::Layout {
             document: &mut document,
             fonts: &fonts,
             base_dir: Path::new("."),
+            style: &style,
+            report: super::PdfReport::default(),
             pages: vec![Vec::new()],
-            y: super::MARGIN,
+            y: style.margin,
         };
         for blocked in [
             r"\\attacker\share\a.png",
@@ -1530,6 +1785,97 @@ mod tests {
                 .collect();
             assert!(missing.is_empty(), "{name} missing glyphs: {missing}");
         }
+    }
+
+    #[test]
+    fn report_lists_missing_images_raw_html_and_footnotes() {
+        let path = destination("report");
+        let report = write_pdf_with_style(
+            "# Title\n\n![alt](missing.png)\n\n<u>raw</u>\n\n[^1]\n\n[^1]: note\n",
+            "Report",
+            &path,
+            None,
+            &PdfStyle::default(),
+        )
+        .expect("PDF written");
+        assert_eq!(report.missing_images, vec!["missing.png".to_string()]);
+        assert!(report.has_raw_html);
+        assert!(report.has_footnotes);
+        assert!(report.has_warnings());
+        let _ = std::fs::remove_file(&path);
+
+        let clean = write_pdf_with_style(
+            "# Title\n\nplain text\n",
+            "Clean",
+            &path,
+            None,
+            &PdfStyle::default(),
+        )
+        .expect("clean PDF written");
+        assert!(!clean.has_warnings());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn style_from_tokens_uses_the_active_palette() {
+        let light = PdfStyle::from_tokens(&sodamd_theme::Tokens::light());
+        let dark = PdfStyle::from_tokens(&sodamd_theme::Tokens::dark());
+        assert_ne!(
+            format!("{:?}", light.background),
+            format!("{:?}", dark.background)
+        );
+        assert_ne!(format!("{:?}", light.text), format!("{:?}", dark.text));
+    }
+
+    #[test]
+    fn style_from_settings_scales_typography_and_margins() {
+        let tokens = sodamd_theme::Tokens::light();
+        let defaults = PdfStyle::from_tokens(&tokens);
+        let same = PdfStyle::from_settings(&tokens, 16.0, 1.75, 820.0);
+        assert!((same.body_size - defaults.body_size).abs() < 0.001);
+        assert!((same.body_leading - defaults.body_leading).abs() < 0.001);
+        assert!((same.margin - defaults.margin).abs() < 0.001);
+
+        let large = PdfStyle::from_settings(&tokens, 24.0, 2.2, 500.0);
+        assert!(large.body_size > defaults.body_size);
+        assert!(large.body_leading > defaults.body_leading);
+        assert!(large.margin > defaults.margin);
+        let wide = PdfStyle::from_settings(&tokens, 16.0, 1.75, 1600.0);
+        assert!(wide.margin < defaults.margin);
+    }
+
+    #[test]
+    fn larger_typography_wraps_to_more_pages() {
+        let markdown = (0..180)
+            .map(|i| format!("第 {i} 段 Chinese paragraph with enough words to wrap.\n\n"))
+            .collect::<String>();
+        let default_path = destination("typography-default");
+        let large_path = destination("typography-large");
+        let tokens = sodamd_theme::Tokens::light();
+        write_pdf_with_style(
+            &markdown,
+            "typography",
+            &default_path,
+            None,
+            &PdfStyle::from_settings(&tokens, 16.0, 1.75, 820.0),
+        )
+        .expect("default PDF written");
+        write_pdf_with_style(
+            &markdown,
+            "typography",
+            &large_path,
+            None,
+            &PdfStyle::from_settings(&tokens, 28.0, 2.4, 500.0),
+        )
+        .expect("large PDF written");
+        let default_pages = read_pdf(&default_path).pages.len();
+        let large_pages = read_pdf(&large_path).pages.len();
+        assert!(
+            large_pages > default_pages,
+            "large typography should use more pages: {large_pages} <= {default_pages}"
+        );
+        let _ = std::fs::remove_file(default_path);
+        let _ = std::fs::remove_file(large_path);
     }
 
     struct FontsForTest(super::Fonts);

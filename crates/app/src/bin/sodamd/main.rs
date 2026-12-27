@@ -12,6 +12,8 @@ mod chrome;
 mod commands;
 mod dialogs;
 mod editor;
+#[cfg(test)]
+mod editor_golden_tests;
 mod fonts;
 #[path = "../../i18n.rs"]
 mod i18n;
@@ -357,22 +359,17 @@ enum Command {
     MathBlock,
     Table,
     HorizontalRule,
-    TableOfContents,
     Indent,
     Outdent,
     // Format menu
     Bold,
     Italic,
-    Underline,
     Strikethrough,
     InlineCode,
     InlineMath,
-    Superscript,
-    Subscript,
     Link,
     Image,
     CleanupAssets,
-    Comment,
     // Edit menu
     Cut,
     Copy,
@@ -386,7 +383,7 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 75] = [
+    const ALL: [Command; 70] = [
         Command::Undo,
         Command::Redo,
         Command::New,
@@ -439,21 +436,16 @@ impl Command {
         Command::MathBlock,
         Command::Table,
         Command::HorizontalRule,
-        Command::TableOfContents,
         Command::Indent,
         Command::Outdent,
         Command::Bold,
         Command::Italic,
-        Command::Underline,
         Command::Strikethrough,
         Command::InlineCode,
         Command::InlineMath,
-        Command::Superscript,
-        Command::Subscript,
         Command::Link,
         Command::Image,
         Command::CleanupAssets,
-        Command::Comment,
         Command::Cut,
         Command::Copy,
         Command::SelectAll,
@@ -491,19 +483,14 @@ impl Command {
             Command::MathBlock => TextCommand::InsertBlock("$$\n\n$$", 3),
             Command::Table => TextCommand::Table,
             Command::HorizontalRule => TextCommand::InsertBlock("---", 3),
-            Command::TableOfContents => TextCommand::InsertBlock("[TOC]", 5),
             Command::Indent => TextCommand::Indent,
             Command::Outdent => TextCommand::Outdent,
             Command::Bold => TextCommand::Wrap("**", "**"),
             Command::Italic => TextCommand::Wrap("*", "*"),
-            Command::Underline => TextCommand::Wrap("<u>", "</u>"),
             Command::Strikethrough => TextCommand::Wrap("~~", "~~"),
             Command::InlineCode => TextCommand::Wrap("`", "`"),
             Command::InlineMath => TextCommand::Wrap("$", "$"),
-            Command::Superscript => TextCommand::Wrap("<sup>", "</sup>"),
-            Command::Subscript => TextCommand::Wrap("<sub>", "</sub>"),
             Command::Link => TextCommand::Link,
-            Command::Comment => TextCommand::Wrap("<!-- ", " -->"),
             Command::MoveLineUp => TextCommand::MoveLines(true),
             Command::MoveLineDown => TextCommand::MoveLines(false),
             Command::DeleteLine => TextCommand::DeleteLine,
@@ -562,21 +549,16 @@ impl Command {
             Command::MathBlock => s.item_math_block.into(),
             Command::Table => s.item_table.into(),
             Command::HorizontalRule => s.item_horizontal_rule.into(),
-            Command::TableOfContents => s.item_toc.into(),
             Command::Indent => s.item_indent.into(),
             Command::Outdent => s.item_outdent.into(),
             Command::Bold => s.item_bold.into(),
             Command::Italic => s.item_italic.into(),
-            Command::Underline => s.item_underline.into(),
             Command::Strikethrough => s.item_strikethrough.into(),
             Command::InlineCode => s.item_inline_code.into(),
             Command::InlineMath => s.item_inline_math.into(),
-            Command::Superscript => s.item_superscript.into(),
-            Command::Subscript => s.item_subscript.into(),
             Command::Link => s.item_link.into(),
             Command::Image => s.item_image.into(),
             Command::CleanupAssets => s.item_cleanup_assets.into(),
-            Command::Comment => s.item_comment.into(),
             Command::Cut => s.item_cut.into(),
             Command::Copy => s.item_copy.into(),
             Command::SelectAll => s.item_select_all.into(),
@@ -679,11 +661,11 @@ enum BackgroundResult {
     },
     PdfExport {
         path: PathBuf,
-        result: Result<(), String>,
+        result: Result<pdf_export::PdfReport, String>,
     },
     PrintPdf {
         path: PathBuf,
-        result: Result<(), String>,
+        result: Result<pdf_export::PdfReport, String>,
     },
 }
 
@@ -763,6 +745,9 @@ struct Shell {
     titled: Option<u64>,
     /// Decoded images, kept for the life of the app.
     images: editor::images::Images,
+    /// Images inserted by this session, so undoing the insert can remove the
+    /// copied asset (and redo can restore it).
+    inserted_assets: Vec<InsertedAsset>,
     /// The find bar.
     find: Find,
     /// The folder-wide search window.
@@ -795,6 +780,10 @@ struct Shell {
     recovery_unreadable: bool,
     /// When the unsaved buffers were last written to the recovery folder.
     backup_at: std::time::Instant,
+    /// Outcome of the latest recovery snapshot attempt.
+    backup_state: BackupState,
+    /// Latest failure while recording a saved-version snapshot, if any.
+    history_error: Option<String>,
     /// When autosave last looked at the tabs.
     autosave_at: std::time::Instant,
     /// Tab id and revision of a failed autosave; the tab is not retried until
@@ -823,6 +812,25 @@ struct Shell {
     asset_scan_gen: u64,
     /// True while an unused-image scan is running in the background.
     asset_scanning: bool,
+}
+
+/// An image copied into a document by this session.
+#[derive(Clone, Debug)]
+struct InsertedAsset {
+    tab_id: u64,
+    document: PathBuf,
+    path: PathBuf,
+    snippet: String,
+    quarantined: Option<PathBuf>,
+}
+
+/// Outcome of the latest recovery snapshot attempt.
+#[derive(Clone, Debug, Default)]
+enum BackupState {
+    #[default]
+    Idle,
+    Ok,
+    Failed(String),
 }
 
 impl Shell {
@@ -860,7 +868,9 @@ impl Shell {
         prefs.font_size = clamp_font_size(prefs.font_size);
         prefs.line_height = clamp_pref_line_height(prefs.line_height);
         prefs.content_width = clamp_pref_content_width(prefs.content_width);
-        let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
+        let theme_name = sodamd_theme::canonical_theme_name(&prefs.theme);
+        prefs.theme = theme_name.to_owned();
+        let tokens = Tokens::preset(theme_name).unwrap_or_else(Tokens::light);
         let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
@@ -908,6 +918,7 @@ impl Shell {
             settings: false,
             titled: None,
             images: editor::images::Images::default(),
+            inserted_assets: Vec::new(),
             find: Find::default(),
             search: FolderSearch::default(),
             palette: Palette::default(),
@@ -929,6 +940,8 @@ impl Shell {
             ),
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
+            backup_state: BackupState::default(),
+            history_error: None,
             autosave_at: std::time::Instant::now(),
             autosave_failed: std::collections::HashMap::new(),
             window_size,
@@ -998,8 +1011,18 @@ impl Shell {
                     }
                 }
                 BackgroundResult::PdfExport { path, result } => match result {
-                    Ok(()) => {
+                    Ok(report) => {
                         self.export_status = Some(format!("PDF: {}", path.display()));
+                        if report.has_warnings()
+                            && let Some(message) = strings(self.lang).pdf_export_warnings(
+                                &report.missing_images,
+                                report.has_raw_html,
+                                report.has_footnotes,
+                                &report.save_warnings,
+                            )
+                        {
+                            self.error = Some((path, message));
+                        }
                     }
                     Err(error) => {
                         self.export_status = None;
@@ -1007,7 +1030,7 @@ impl Shell {
                     }
                 },
                 BackgroundResult::PrintPdf { path, result } => match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.export_status = None;
                         if chrome::print_pdf(&path).is_err() {
                             let message = strings(self.lang).print_failed.to_string();
@@ -1117,39 +1140,19 @@ impl Shell {
             TextCommand::DeleteLine => Some(commands::delete_lines(&tab.text, selection)),
             TextCommand::TaskStatus => Some(commands::toggle_task(&tab.text, selection)),
         };
-        self.apply_outcome(ctx, id, outcome);
+        self.apply_outcome(ctx, outcome);
     }
 
     /// Writes a text command's outcome into the active tab and tells the
     /// editor and its undo history about the edit made outside the TextEdit.
-    fn apply_outcome(
-        &mut self,
-        ctx: &egui::Context,
-        id: egui::Id,
-        outcome: Option<commands::Outcome>,
-    ) {
+    fn apply_outcome(&mut self, ctx: &egui::Context, outcome: Option<commands::Outcome>) {
         let Some(outcome) = outcome else {
             return;
         };
-        let before_selection = editor::selection(ctx, id);
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
-        let before_text = tab.text.clone();
-        let selection = outcome.selection;
-        tab.text = outcome.text;
-        tab.edited();
-        editor::select_chars(ctx, id, selection.clone(), true);
-        editor::text_replaced(ctx, id, None);
-        // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(
-            ctx,
-            id,
-            &before_text,
-            before_selection,
-            &tab.text,
-            selection,
-        );
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
     }
 
     /// Whether an image may be inserted into the active editor right now.
@@ -1285,13 +1288,21 @@ impl Shell {
         let Some(tab) = self.active_tab() else {
             return;
         };
-        if editor::edit_id(tab.id) != id {
+        let tab_id = tab.id;
+        if editor::edit_id(tab_id) != id {
             return;
         }
         let markdown = image_markdown(Some(document), saved);
         let selection = editor::selection(ctx, id);
         let outcome = insert_at(&tab.text, selection, &markdown);
-        self.apply_outcome(ctx, id, Some(outcome));
+        self.apply_outcome(ctx, Some(outcome));
+        self.inserted_assets.push(InsertedAsset {
+            tab_id,
+            document: document.to_path_buf(),
+            path: saved.to_path_buf(),
+            snippet: markdown,
+            quarantined: None,
+        });
     }
 
     /// Ctrl+V with an image-only clipboard saves a PNG beside the document and
@@ -1301,15 +1312,21 @@ impl Shell {
     /// `Event::Paste(text)`, but drops it entirely when the clipboard has no
     /// text. Image-only clipboard paste therefore only leaves the V keyup.
     fn is_image_paste_release(event: &Event) -> bool {
-        matches!(
-            event,
+        match event {
             Event::Key {
                 key: Key::V,
                 pressed: false,
                 modifiers,
                 ..
-            } if modifiers.command && !modifiers.shift && !modifiers.alt
-        )
+            } => modifiers.command && !modifiers.shift && !modifiers.alt,
+            Event::Key {
+                key: Key::Insert,
+                pressed: false,
+                modifiers,
+                ..
+            } => modifiers.shift && !modifiers.ctrl && !modifiers.command && !modifiers.alt,
+            _ => false,
+        }
     }
 
     /// Wraps non-empty selections on delimiter typing or web URL paste.
@@ -1364,13 +1381,7 @@ impl Shell {
         if let Some(outcome) = outcome
             && let Some(tab) = self.active_tab_mut()
         {
-            let before_text = tab.text.clone();
-            let after_selection = outcome.selection;
-            tab.text = outcome.text;
-            tab.edited();
-            editor::select_chars(ctx, id, after_selection.clone(), true);
-            editor::text_replaced(ctx, id, None);
-            editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
+            editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
         }
     }
 
@@ -1445,6 +1456,18 @@ impl Shell {
 
     /// Pastes clipboard text (or an image when there is no text) into the
     /// active editor selection, recording an undo step.
+    fn paste_text_at(&mut self, ctx: &egui::Context, selection: Range<usize>, normalized: &str) {
+        let link_urls = !self.source;
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let outcome = link_urls
+            .then(|| paste_url_as_link(&tab.text, selection.clone(), normalized))
+            .flatten()
+            .unwrap_or_else(|| insert_at(&tab.text, selection, normalized));
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+    }
+
     pub(crate) fn paste_clipboard(&mut self, ctx: &egui::Context) {
         if self.readonly {
             return;
@@ -1463,20 +1486,7 @@ impl Shell {
         {
             let normalized = raw_text.replace("\r\n", "\n");
             let selection = editor::selection(ctx, id);
-            let source_mode = self.source;
-            if let Some(tab) = self.active_tab_mut() {
-                let before_text = tab.text.clone();
-                let outcome = (!source_mode)
-                    .then(|| paste_url_as_link(&tab.text, selection.clone(), &normalized))
-                    .flatten()
-                    .unwrap_or_else(|| insert_at(&tab.text, selection.clone(), &normalized));
-                let after_selection = outcome.selection;
-                tab.text = outcome.text;
-                tab.edited();
-                editor::select_chars(ctx, id, after_selection.clone(), true);
-                editor::text_replaced(ctx, id, None);
-                editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
-            }
+            self.paste_text_at(ctx, selection, &normalized);
             return;
         }
         if self.can_insert_image()
@@ -1503,22 +1513,10 @@ impl Shell {
         let bytes = byte_range(&tab.text, selection.clone());
         ctx.copy_text(tab.text[bytes.clone()].to_owned());
         if cut {
-            let before_text = tab.text.clone();
-            let before_selection = selection.clone();
-            tab.text.replace_range(bytes, "");
-            tab.edited();
+            let mut next = tab.text.clone();
+            next.replace_range(bytes, "");
             let after_selection = selection.start..selection.start;
-            editor::select_chars(ctx, id, after_selection.clone(), true);
-            editor::text_replaced(ctx, id, None);
-            // The cut came from outside the TextEdit; tell its undo history.
-            editor::feed_undo(
-                ctx,
-                id,
-                &before_text,
-                before_selection,
-                &tab.text,
-                after_selection,
-            );
+            editor::commit_external_edit(ctx, tab, next, after_selection);
         }
     }
 
@@ -1849,6 +1847,8 @@ impl Shell {
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
         self.autosave_failed.remove(&removed.id);
+        self.inserted_assets
+            .retain(|asset| asset.tab_id != removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
             Ordering::Greater => Some(active - 1),
             Ordering::Equal if self.tabs.is_empty() => None,
@@ -1919,7 +1919,11 @@ impl Shell {
         }
         self.autosave_failed.remove(&id);
         // Every save leaves a version behind, so the history can go back.
-        let _ = self.history.record(&path, &tab.text, None);
+        if let Err(error) = self.history.record(&path, &tab.text, None) {
+            self.history_error = Some(error.to_string());
+        } else {
+            self.history_error = None;
+        }
         self.remember(path);
         // A new file may have appeared in the listed folder.
         self.refresh_tree();
@@ -1963,8 +1967,23 @@ impl Shell {
             return;
         };
         let base = document.as_deref().and_then(Path::parent);
+        let colors = self.tokens.colors;
+        let options = sodamd_markdown::export::HtmlExportOptions {
+            theme: sodamd_markdown::export::HtmlTheme {
+                background: css_color(colors.bg),
+                text: css_color(colors.text),
+                accent: css_color(colors.accent_text),
+                code_background: css_color(colors.code_bg),
+            },
+            font_size: self.font_size,
+            line_height: self.line_height,
+            content_width: self.content_width,
+            auto_dark: false,
+        };
         let (html, images) =
-            sodamd_markdown::export::to_html_document_with_local_images(&markdown, &title, base);
+            sodamd_markdown::export::to_html_document_with_local_images_and_options(
+                &markdown, &title, base, &options,
+            );
         if let Err(error) = sodamd_fs::atomic_write(&path, html.as_bytes()) {
             self.image_error(path, error.to_string());
             return;
@@ -1996,14 +2015,25 @@ impl Shell {
             return;
         };
         self.export_status = Some(strings(self.lang).exporting_pdf.into());
+        let style = pdf_export::PdfStyle::from_settings(
+            &self.tokens,
+            self.font_size,
+            self.line_height,
+            self.content_width,
+        );
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sodamd-pdf-export".into())
             .spawn(move || {
-                let result =
-                    pdf_export::write_pdf(&markdown, &title, &worker_path, source.as_deref());
+                let result = pdf_export::write_pdf_with_style(
+                    &markdown,
+                    &title,
+                    &worker_path,
+                    source.as_deref(),
+                    &style,
+                );
                 let _ = tx.send(BackgroundResult::PdfExport {
                     path: worker_path,
                     result,
@@ -2035,14 +2065,25 @@ impl Shell {
                 .unwrap_or(0)
         ));
         self.export_status = Some(strings(self.lang).exporting_pdf.into());
+        let style = pdf_export::PdfStyle::from_settings(
+            &self.tokens,
+            self.font_size,
+            self.line_height,
+            self.content_width,
+        );
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sodamd-pdf-print".into())
             .spawn(move || {
-                let result =
-                    pdf_export::write_pdf(&markdown, &title, &worker_path, source.as_deref());
+                let result = pdf_export::write_pdf_with_style(
+                    &markdown,
+                    &title,
+                    &worker_path,
+                    source.as_deref(),
+                    &style,
+                );
                 let _ = tx.send(BackgroundResult::PrintPdf {
                     path: worker_path,
                     result,
@@ -2591,10 +2632,130 @@ impl Shell {
             )
         });
     }
+    /// Document-level shortcuts for block editors: Ctrl+A, cross-block arrow
+    /// navigation, and replacing a cross-block selection with typed text,
+    /// deletion or clipboard operations. Local widget selection stays with
+    /// `TextEdit` inside one block.
+    fn handle_block_selection_keys(&mut self, ctx: &egui::Context) {
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        let id = editor::edit_id(tab_id);
+        if !editor::is_segmented(ctx, id) {
+            return;
+        }
+        let focused = editor::has_editor_focus(ctx, id);
+        if focused
+            && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::A))
+            && let Some(tab) = self.active_tab()
+        {
+            editor::select_all(ctx, tab);
+            return;
+        }
+        let arrow = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Key {
+                        key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+        });
+        if arrow && focused {
+            let text = self
+                .active_tab()
+                .map(|tab| tab.text.clone())
+                .unwrap_or_default();
+            if editor::handle_block_navigation(ctx, &text, id) {
+                return;
+            }
+        }
+        let Some(selected) = editor::cross_selection(ctx, id) else {
+            return;
+        };
+        let copy = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Copy))?;
+            input.events.remove(pos);
+            Some(())
+        });
+        if copy.is_some() {
+            self.copy_selection(ctx, false);
+            return;
+        }
+        if self.readonly {
+            return;
+        }
+        let cut = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Cut))?;
+            input.events.remove(pos);
+            Some(())
+        });
+        if cut.is_some() {
+            self.copy_selection(ctx, true);
+            return;
+        }
+        let pasted = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Paste(_)))?;
+            match input.events.remove(pos) {
+                Event::Paste(text) => Some(text),
+                _ => None,
+            }
+        });
+        if let Some(pasted) = pasted {
+            self.paste_text_at(ctx, selected, &pasted.replace("\r\n", "\n"));
+            return;
+        }
+        let delete = ctx.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::Backspace)
+                || input.consume_key(Modifiers::NONE, Key::Delete)
+        });
+        if delete {
+            if let Some(tab) = self.active_tab_mut() {
+                let outcome = insert_at(&tab.text, selected, "");
+                editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+            }
+            return;
+        }
+        let typed: String = ctx.input_mut(|input| {
+            let mut text = String::new();
+            input.events.retain(|event| match event {
+                Event::Text(text_part) => {
+                    text.push_str(text_part);
+                    false
+                }
+                Event::Ime(egui::ImeEvent::Commit(text_part)) => {
+                    text.push_str(text_part);
+                    false
+                }
+                _ => true,
+            });
+            text
+        });
+        if !typed.is_empty()
+            && let Some(tab) = self.active_tab_mut()
+        {
+            let outcome = insert_at(&tab.text, selected, &typed);
+            editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.modal_open() || self.palette.open {
             return;
         }
+        self.handle_block_selection_keys(ctx);
         let cmd = Modifiers::COMMAND;
         // Segmented widgets own document-level history; consuming the keys
         // here routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z through that stack instead
@@ -2843,7 +3004,12 @@ impl Shell {
             return;
         };
         let id = editor::edit_id(tab.id);
-        if editor::is_segmented(ctx, id) || !ctx.memory(|memory| memory.has_focus(id)) {
+        let focused = if editor::is_segmented(ctx, id) {
+            editor::has_text_focus(ctx, id)
+        } else {
+            ctx.memory(|memory| memory.has_focus(id))
+        };
+        if !focused {
             return;
         }
         // `consume_key` ignores extra Shift/Alt, so require plain Enter and no
@@ -2866,13 +3032,7 @@ impl Shell {
         if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
             return;
         }
-        let before_text = tab.text.clone();
-        let after_selection = outcome.selection;
-        tab.text = outcome.text;
-        tab.edited();
-        editor::select_chars(ctx, id, after_selection.clone(), true);
-        // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
     }
 
     fn open_palette(&mut self) {
@@ -4149,6 +4309,24 @@ impl Shell {
         self.versions_open = true;
     }
 
+    /// Saves the current buffer as a version before replacing it. A failed
+    /// snapshot is reported and blocks the destructive step, so the edits in
+    /// memory are never lost without a copy.
+    fn preserve_current_version(&mut self, path: &Path, text: &str) -> bool {
+        match self.history.record(path, text, None) {
+            Ok(_) => {
+                self.history_error = None;
+                true
+            }
+            Err(error) => {
+                self.history_error = Some(error.to_string());
+                let message = format!("{} ({error})", strings(self.lang).history_record_failed);
+                self.error = Some((path.to_path_buf(), message));
+                false
+            }
+        }
+    }
+
     /// Puts a saved version back into the active tab, keeping the text it
     /// replaces as a version of its own.
     fn restore_version(&mut self, id: &str, ctx: &egui::Context) {
@@ -4158,10 +4336,17 @@ impl Shell {
         let Some(path) = self.tabs[index].path.clone() else {
             return;
         };
-        let Ok(text) = self.history.read(&path, id) else {
-            return;
+        let text = match self.history.read(&path, id) {
+            Ok(text) => text,
+            Err(error) => {
+                self.error = Some((path, error.to_string()));
+                return;
+            }
         };
-        let _ = self.history.record(&path, &self.tabs[index].text, None);
+        let current = self.tabs[index].text.clone();
+        if !self.preserve_current_version(&path, &current) {
+            return;
+        }
         let tab = &mut self.tabs[index];
         tab.text = text;
         tab.edited();
@@ -4169,6 +4354,29 @@ impl Shell {
         editor::reset_state(ctx, editor::edit_id(tab.id));
         self.versions = self.history.list(&path);
         self.focus = true;
+    }
+
+    /// Replaces a conflicted tab with the disk copy after keeping the local
+    /// edits in version history. Refuses the reload when that copy fails.
+    pub(crate) fn reload_from_conflict(&mut self, index: usize, ctx: &egui::Context) -> bool {
+        let Some(path) = self.tabs.get(index).and_then(|tab| tab.path.clone()) else {
+            return false;
+        };
+        let Some(current) = self.tabs.get(index).map(|tab| tab.text.clone()) else {
+            return false;
+        };
+        if !self.preserve_current_version(&path, &current) {
+            return false;
+        }
+        self.reload(index, ctx)
+    }
+
+    /// Remembers whether the latest recovery snapshot could be written.
+    fn record_backup_result(&mut self, result: std::io::Result<()>) {
+        self.backup_state = match result {
+            Ok(()) => BackupState::Ok,
+            Err(error) => BackupState::Failed(error.to_string()),
+        };
     }
 
     /// Whether a modal dialog is covering the editor, so shortcuts that edit
@@ -4409,18 +4617,81 @@ impl Shell {
         if self.readonly {
             return;
         }
-        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
+        let Some(index) = self.active else {
             return;
         };
-        let id = editor::edit_id(tab.id);
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let (tab_id, id, before_text) = (tab.id, editor::edit_id(tab.id), tab.text.clone());
         if !editor::history_step(ctx, id, &mut tab.text, redo) {
             return;
         }
-        self.edit_history_cache = None;
         tab.edited();
+        let after_text = tab.text.clone();
         let selection = editor::selection(ctx, id);
-        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
+        self.edit_history_cache = None;
+        self.jump = Some(editor::Jump::Range(byte_range(&after_text, selection)));
         self.focus = true;
+        if redo {
+            self.restore_undone_images(tab_id, &after_text);
+        } else {
+            self.quarantine_undone_images(tab_id, &before_text, &after_text);
+        }
+    }
+
+    /// Moves assets inserted by this session out of the document's assets
+    /// directory when an undo removes their reference, keeping them
+    /// recoverable and restorable by redo.
+    fn quarantine_undone_images(&mut self, tab_id: u64, before: &str, after: &str) {
+        for asset in &mut self.inserted_assets {
+            if asset.tab_id != tab_id || asset.quarantined.is_some() {
+                continue;
+            }
+            if !before.contains(&asset.snippet) || after.contains(&asset.snippet) {
+                continue;
+            }
+            if !asset.path.is_file() {
+                continue;
+            }
+            let Ok(done) =
+                sodamd_fs::quarantine_images(&asset.document, std::slice::from_ref(&asset.path))
+            else {
+                continue;
+            };
+            if let Some(name) = asset.path.file_name() {
+                asset.quarantined = Some(done.directory.join(name));
+            }
+        }
+    }
+
+    /// Restores an asset quarantined by [`Self::quarantine_undone_images`]
+    /// when redo puts its reference back in the document.
+    fn restore_undone_images(&mut self, tab_id: u64, after: &str) {
+        for asset in &mut self.inserted_assets {
+            if asset.tab_id != tab_id {
+                continue;
+            }
+            let Some(backup) = asset.quarantined.clone() else {
+                continue;
+            };
+            if !after.contains(&asset.snippet) {
+                continue;
+            }
+            if asset.path.exists() {
+                asset.quarantined = None;
+                continue;
+            }
+            if let Some(parent) = asset.path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::rename(&backup, &asset.path).is_ok() {
+                if let Some(directory) = backup.parent() {
+                    let _ = std::fs::remove_dir(directory);
+                }
+                asset.quarantined = None;
+            }
+        }
     }
 
     /// Runs a palette command; the menus offer the same actions.
@@ -4521,6 +4792,21 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+/// A design-token colour as a CSS colour value for the HTML exporter.
+fn css_color(color: sodamd_theme::Rgba8) -> String {
+    if color.a == 255 {
+        format!("rgb({}, {}, {})", color.r, color.g, color.b)
+    } else {
+        format!(
+            "rgba({}, {}, {}, {:.3})",
+            color.r,
+            color.g,
+            color.b,
+            f32::from(color.a) / 255.0
+        )
+    }
 }
 
 /// A millisecond timestamp as a relative age.
@@ -4821,7 +5107,8 @@ impl eframe::App for Shell {
                 && !self.recovery_unreadable
                 && (self.tabs.iter().any(Tab::is_dirty) || dir.join(&self.recovery_name).exists())
             {
-                let _ = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
+                let result = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
+                self.record_backup_result(result);
             }
         }
         self.sync_theme(ctx);
@@ -5069,13 +5356,9 @@ mod tests {
 
         assert_eq!(wrap(Command::Bold), ("**", "**"));
         assert_eq!(wrap(Command::Italic), ("*", "*"));
-        assert_eq!(wrap(Command::Underline), ("<u>", "</u>"));
         assert_eq!(wrap(Command::Strikethrough), ("~~", "~~"));
         assert_eq!(wrap(Command::InlineCode), ("`", "`"));
         assert_eq!(wrap(Command::InlineMath), ("$", "$"));
-        assert_eq!(wrap(Command::Superscript), ("<sup>", "</sup>"));
-        assert_eq!(wrap(Command::Subscript), ("<sub>", "</sub>"));
-        assert_eq!(wrap(Command::Comment), ("<!-- ", " -->"));
         assert_eq!(wrap(Command::CodeBlock), ("```\n", "\n```"));
         assert_eq!(line_prefix(Command::BulletList), "- ");
         assert_eq!(line_prefix(Command::OrderedList), "1. ");
@@ -5083,7 +5366,6 @@ mod tests {
         assert_eq!(line_prefix(Command::BlockQuote), "> ");
         assert_eq!(insert_block(Command::MathBlock), ("$$\n\n$$", 3));
         assert_eq!(insert_block(Command::HorizontalRule), ("---", 3));
-        assert_eq!(insert_block(Command::TableOfContents), ("[TOC]", 5));
 
         assert!(matches!(
             Command::Heading(2).text_command(),
@@ -5589,7 +5871,7 @@ mod tests {
         let out_ok = PathBuf::from("report.pdf");
         let _ = shell.bg_tx.send(BackgroundResult::PdfExport {
             path: out_ok.clone(),
-            result: Ok(()),
+            result: Ok(pdf_export::PdfReport::default()),
         });
         shell.poll_background();
         assert_eq!(shell.export_status.as_deref(), Some("PDF: report.pdf"));
@@ -5865,30 +6147,52 @@ mod tests {
     }
 
     #[test]
-    fn image_paste_recognizes_only_command_v_keyup() {
+    fn image_paste_recognizes_only_command_v_or_shift_insert_keyup() {
         let ctrl = egui::Modifiers {
             command: true,
             ..egui::Modifiers::CTRL
         };
-        let key = |pressed, modifiers| egui::Event::Key {
-            key: Key::V,
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
             physical_key: None,
             pressed,
             repeat: false,
             modifiers,
         };
-        assert!(Shell::is_image_paste_release(&key(false, ctrl)));
-        assert!(!Shell::is_image_paste_release(&key(true, ctrl)));
+        assert!(Shell::is_image_paste_release(&key(Key::V, false, ctrl)));
+        assert!(!Shell::is_image_paste_release(&key(Key::V, true, ctrl)));
         assert!(!Shell::is_image_paste_release(&key(
+            Key::V,
             false,
             egui::Modifiers::NONE
         )));
         assert!(!Shell::is_image_paste_release(&key(
+            Key::V,
             false,
             egui::Modifiers {
                 shift: true,
                 ..ctrl
             }
+        )));
+        assert!(Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::SHIFT
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            true,
+            egui::Modifiers::SHIFT
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::NONE
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::SHIFT | egui::Modifiers::CTRL
         )));
     }
 
@@ -6275,6 +6579,48 @@ mod tests {
 
         assert_eq!(shell.tabs[0].text, "before ![pic](notes.assets/pic.png)");
         assert!(shell.tabs[0].is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undoing_image_insert_quarantines_asset_and_redo_restores_it() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-image-undo-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(dir.join("notes.assets")).unwrap();
+        let document = dir.join("notes.md");
+        let image = dir.join("notes.assets").join("pic.png");
+        std::fs::write(&document, "before").unwrap();
+        std::fs::write(&image, [1, 2, 3]).unwrap();
+
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let (mut shell, id) = shell_with_tab(72, "before");
+        shell.tabs[0].path = Some(document.clone());
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        let _ = ctx.run(raw_input(Vec::new()), |ctx| {
+            editor::select_chars(ctx, id, 6..6, false);
+            shell.insert_local_image(ctx, id, &document, &image);
+        });
+        let inserted = shell.tabs[0].text.clone();
+        assert_eq!(inserted, "before![pic](notes.assets/pic.png)");
+        assert!(image.is_file());
+
+        shell.history(&ctx, false);
+        assert_eq!(shell.tabs[0].text, "before");
+        assert!(!image.exists(), "undo should remove the asset from .assets");
+        assert!(
+            dir.join("notes.assets").join(".sodamd-trash").exists(),
+            "the asset is kept in quarantine"
+        );
+
+        shell.history(&ctx, true);
+        assert_eq!(shell.tabs[0].text, inserted);
+        assert!(image.is_file(), "redo should restore the quarantined asset");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7248,10 +7594,12 @@ mod tests {
         });
         toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
         click_toolbar_button(&ctx, &mut shell, &mut images, "B");
+        // Segmented widgets receive the pending focus on the next frame.
+        toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
         assert_eq!(shell.tabs[0].text, "**hello** world");
         assert_eq!(editor::selection(&ctx, id), 2..7);
         assert!(
-            ctx.memory(|memory| memory.has_focus(id)),
+            editor::has_text_focus(&ctx, id),
             "the editor must take focus back after a toolbar click"
         );
     }
@@ -7847,6 +8195,125 @@ mod tests {
 
         find.query = "bar".to_owned();
         assert_eq!(find.matches_for(&tab).len(), 1);
+    }
+
+    #[test]
+    fn legacy_theme_names_are_normalized_when_the_shell_starts() {
+        for (stored, expected) in [("Dracula (Prism)", "Dracula"), ("Academic", "Light")] {
+            let prefs = sodamd_config::Preferences {
+                theme: stored.to_owned(),
+                ..Default::default()
+            };
+            let shell = Shell::blank(prefs);
+            assert_eq!(shell.prefs.theme, expected);
+            assert_eq!(shell.tokens.name, expected);
+        }
+    }
+
+    #[test]
+    fn restore_version_aborts_when_the_current_buffer_cannot_be_preserved() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-history-restore-fail-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let doc = dir.join("draft.md");
+        std::fs::write(&doc, "current").expect("seed doc");
+        let history_root = dir.join("history");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.history = VersionHistory::new(&history_root);
+        let entry = shell
+            .history
+            .record(&doc, "older", None)
+            .expect("seed history");
+        let mut tab = Tab::new(1);
+        tab.path = Some(doc.clone());
+        tab.text = "current".to_owned();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        // Push the recorded timestamp into the future so the next snapshot id
+        // is deterministic, then block that body path with a directory. Reads
+        // still work; recording the current buffer fails.
+        let doc_dir = std::fs::read_dir(&history_root)
+            .expect("history root")
+            .next()
+            .expect("one history document")
+            .expect("history document dir")
+            .path();
+        let index_path = doc_dir.join("index.json");
+        let mut index = std::fs::read_to_string(&index_path).expect("index");
+        let marker = "\"timestamp\": ";
+        let start = index.find(marker).expect("timestamp field") + marker.len();
+        let end = index[start..]
+            .find(',')
+            .map(|offset| start + offset)
+            .expect("timestamp end");
+        index.replace_range(start..end, "4000000000000");
+        std::fs::write(&index_path, index).expect("rewrite index");
+        std::fs::create_dir(doc_dir.join("4000000000001-0000.md")).expect("block body path");
+
+        shell.restore_version(&entry.id, &ctx);
+        assert_eq!(shell.tabs[0].text, "current");
+        assert!(shell.error.is_some(), "the failed preservation is shown");
+        assert!(shell.history_error.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conflict_reload_keeps_a_version_and_aborts_when_it_cannot() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-history-conflict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let doc = dir.join("note.md");
+        std::fs::write(&doc, "disk version").expect("seed doc");
+        let history_root = dir.join("history");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.history = VersionHistory::new(&history_root);
+        let mut tab = Tab::new(1);
+        tab.path = Some(doc.clone());
+        tab.text = "local edits".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        // A broken history root refuses the destructive reload.
+        shell.history = VersionHistory::new(&dir.join("history-is-a-file"));
+        std::fs::write(dir.join("history-is-a-file"), "not a directory").expect("seed blocker");
+        assert!(!shell.reload_from_conflict(0, &ctx));
+        assert_eq!(shell.tabs[0].text, "local edits");
+        assert!(shell.error.is_some());
+
+        // A working history keeps the local edits as a version before reload.
+        shell.error = None;
+        shell.history = VersionHistory::new(&history_root);
+        assert!(shell.reload_from_conflict(0, &ctx));
+        assert_eq!(shell.tabs[0].text, "disk version");
+        let versions = shell.history.list(&doc);
+        assert_eq!(versions.len(), 1);
+        assert_eq!(
+            shell.history.read(&doc, &versions[0].id).expect("kept"),
+            "local edits"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_state_tracks_success_and_failure() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.record_backup_result(Err(std::io::Error::other("disk full")));
+        assert!(matches!(
+            &shell.backup_state,
+            BackupState::Failed(message) if message.contains("disk full")
+        ));
+        shell.record_backup_result(Ok(()));
+        assert!(matches!(shell.backup_state, BackupState::Ok));
     }
 
     #[test]

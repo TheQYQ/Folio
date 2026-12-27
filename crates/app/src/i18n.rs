@@ -119,7 +119,6 @@ pub struct Strings {
     pub item_code_block: &'static str,
     pub item_math_block: &'static str,
     pub item_horizontal_rule: &'static str,
-    pub item_toc: &'static str,
     pub item_table: &'static str,
     pub item_table_row: &'static str,
     pub item_table_column: &'static str,
@@ -132,13 +131,9 @@ pub struct Strings {
     pub item_outdent: &'static str,
     pub item_bold: &'static str,
     pub item_italic: &'static str,
-    pub item_underline: &'static str,
     pub item_strikethrough: &'static str,
     pub item_inline_code: &'static str,
     pub item_inline_math: &'static str,
-    pub item_superscript: &'static str,
-    pub item_subscript: &'static str,
-    pub item_comment: &'static str,
     pub item_move_line_up: &'static str,
     pub item_move_line_down: &'static str,
     pub item_line_ending: &'static str,
@@ -186,7 +181,16 @@ pub struct Strings {
     pub item_zoom_out: &'static str,
     pub item_zoom_reset: &'static str,
     pub item_fullscreen: &'static str,
-    pub version_history: &'static str,
+    pub history_recovery: &'static str,
+    pub saved_versions: &'static str,
+    pub recovery_status: &'static str,
+    pub autosave_on: &'static str,
+    pub autosave_off: &'static str,
+    pub backup_idle: &'static str,
+    pub backup_ok: &'static str,
+    pub backup_failed: &'static str,
+    pub history_error: &'static str,
+    pub history_record_failed: &'static str,
     pub no_history: &'static str,
     pub restore: &'static str,
     pub item_new_folder: &'static str,
@@ -351,6 +355,50 @@ impl Strings {
         }
     }
 
+    /// Explains PDF export warnings while keeping the exported file.
+    pub fn pdf_export_warnings(
+        &self,
+        missing: &[String],
+        raw_html: bool,
+        footnotes: bool,
+        save_warnings: &[String],
+    ) -> Option<String> {
+        let mut parts = Vec::new();
+        if !missing.is_empty() {
+            parts.push(match self.lang {
+                Lang::En => format!(
+                    "{} image(s) could not be embedded: {}",
+                    missing.len(),
+                    missing.join(", ")
+                ),
+                Lang::Zh => format!(
+                    "有 {} 张图片无法内嵌：{}",
+                    missing.len(),
+                    missing.join("、")
+                ),
+            });
+        }
+        if raw_html {
+            parts.push(match self.lang {
+                Lang::En => "Raw HTML was omitted from the PDF.".to_string(),
+                Lang::Zh => "PDF 已忽略原始 HTML。".to_string(),
+            });
+        }
+        if footnotes {
+            parts.push(match self.lang {
+                Lang::En => "Footnotes are not rendered as footnotes in the PDF.".to_string(),
+                Lang::Zh => "PDF 未按脚注格式渲染脚注。".to_string(),
+            });
+        }
+        if !save_warnings.is_empty() {
+            parts.push(match self.lang {
+                Lang::En => format!("PDF writer warnings: {}", save_warnings.join("; ")),
+                Lang::Zh => format!("PDF 写入器警告：{}", save_warnings.join("；")),
+            });
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
     /// Preview body for the unused-image cleanup dialog.
     pub fn asset_cleanup_body(&self, count: usize) -> String {
         match (self.lang, count) {
@@ -444,7 +492,6 @@ pub static EN: Strings = Strings {
     item_code_block: "Code Block",
     item_math_block: "Math Block",
     item_horizontal_rule: "Horizontal Rule",
-    item_toc: "Table of Contents",
     item_table: "Table",
     item_table_row: "Insert Row",
     item_table_column: "Insert Column",
@@ -457,13 +504,9 @@ pub static EN: Strings = Strings {
     item_outdent: "Outdent",
     item_bold: "Bold",
     item_italic: "Italic",
-    item_underline: "Underline",
     item_strikethrough: "Strikethrough",
     item_inline_code: "Inline Code",
     item_inline_math: "Inline Math",
-    item_superscript: "Superscript",
-    item_subscript: "Subscript",
-    item_comment: "Comment",
     item_move_line_up: "Move Line Up",
     item_move_line_down: "Move Line Down",
     item_line_ending: "Line Endings",
@@ -495,7 +538,16 @@ pub static EN: Strings = Strings {
     item_zoom_out: "Zoom Out",
     item_zoom_reset: "Reset Zoom",
     item_fullscreen: "Fullscreen",
-    version_history: "Version History",
+    history_recovery: "History & Recovery",
+    saved_versions: "Saved Versions",
+    recovery_status: "Recovery & Autosave",
+    autosave_on: "Autosave is on",
+    autosave_off: "Autosave is off",
+    backup_idle: "Unsaved changes are backed up every 5 seconds.",
+    backup_ok: "The latest recovery backup was written.",
+    backup_failed: "The latest recovery backup failed",
+    history_error: "The latest history snapshot failed",
+    history_record_failed: "Could not record a history snapshot; the document was left unchanged.",
     no_history: "No versions yet. Saving the file records one.",
     restore: "Restore",
     item_new_folder: "New Folder",
@@ -634,7 +686,6 @@ pub static ZH: Strings = Strings {
     item_code_block: "代码块",
     item_math_block: "公式块",
     item_horizontal_rule: "水平分割线",
-    item_toc: "内容目录",
     item_table: "表格",
     item_table_row: "插入行",
     item_table_column: "插入列",
@@ -647,13 +698,9 @@ pub static ZH: Strings = Strings {
     item_outdent: "减少缩进",
     item_bold: "粗体",
     item_italic: "斜体",
-    item_underline: "下划线",
     item_strikethrough: "删除线",
     item_inline_code: "行内代码",
     item_inline_math: "内联公式",
-    item_superscript: "上标",
-    item_subscript: "下标",
-    item_comment: "注释",
     item_move_line_up: "上移该行",
     item_move_line_down: "下移该行",
     item_line_ending: "换行符",
@@ -685,7 +732,16 @@ pub static ZH: Strings = Strings {
     item_zoom_out: "缩小",
     item_zoom_reset: "重置缩放",
     item_fullscreen: "全屏",
-    version_history: "版本历史",
+    history_recovery: "历史与恢复",
+    saved_versions: "已保存版本",
+    recovery_status: "自动保存与恢复",
+    autosave_on: "自动保存：已开启",
+    autosave_off: "自动保存：已关闭",
+    backup_idle: "未保存内容每 5 秒写入恢复快照。",
+    backup_ok: "最近一次恢复快照已写入。",
+    backup_failed: "最近一次恢复快照写入失败",
+    history_error: "最近一次历史快照记录失败",
+    history_record_failed: "无法保存历史快照；当前内容未被修改。",
     no_history: "暂无版本。保存文件时自动记录。",
     restore: "恢复",
     item_new_folder: "新建文件夹",

@@ -445,7 +445,7 @@ impl Shell {
             self.print_pdf();
         }
         if ui
-            .add_enabled(active, menu_item(s.version_history, ""))
+            .add_enabled(active, menu_item(s.history_recovery, ""))
             .clicked()
         {
             self.open_versions();
@@ -744,12 +744,6 @@ impl Shell {
         {
             self.run_command(Command::HorizontalRule, ui.ctx());
         }
-        if ui
-            .add_enabled(active, menu_item(s.item_toc, "").marker("TOC"))
-            .clicked()
-        {
-            self.run_command(Command::TableOfContents, ui.ctx());
-        }
         menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
@@ -771,12 +765,9 @@ impl Shell {
         let items = [
             (s.item_bold, "Ctrl+B", "B", Command::Bold),
             (s.item_italic, "Ctrl+I", "I", Command::Italic),
-            (s.item_underline, "", "U", Command::Underline),
             (s.item_strikethrough, "", "S", Command::Strikethrough),
             (s.item_inline_code, "", "</>", Command::InlineCode),
             (s.item_inline_math, "", "$$", Command::InlineMath),
-            (s.item_superscript, "", "x²", Command::Superscript),
-            (s.item_subscript, "", "x₂", Command::Subscript),
             (s.item_link, "Ctrl+K", "→", Command::Link),
         ];
         for (label, shortcut, marker, command) in items {
@@ -792,13 +783,6 @@ impl Shell {
             .clicked()
         {
             self.insert_image(ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_comment, ""))
-            .clicked()
-        {
-            self.run_command(Command::Comment, ui.ctx());
         }
         menu_separator(ui);
         if ui
@@ -1047,12 +1031,6 @@ impl Shell {
                                 {
                                     action = Some(EditorMenuAction::Cmd(Command::HorizontalRule));
                                 }
-                                if ui
-                                    .add(menu_item(s.item_toc, "").marker("TOC").keep_open())
-                                    .clicked()
-                                {
-                                    action = Some(EditorMenuAction::Cmd(Command::TableOfContents));
-                                }
                                 menu_separator(ui);
                                 for level in 1..=3u8 {
                                     let label = s.heading(level);
@@ -1088,7 +1066,6 @@ impl Shell {
                                     (s.item_italic, "Ctrl+I", "I", Command::Italic),
                                     (s.item_inline_code, "", "</>", Command::InlineCode),
                                     (s.item_strikethrough, "", "S", Command::Strikethrough),
-                                    (s.item_underline, "", "U", Command::Underline),
                                     (s.item_inline_math, "", "$$", Command::InlineMath),
                                     (s.item_link, "Ctrl+K", "→", Command::Link),
                                 ] {
@@ -1457,10 +1434,9 @@ impl Shell {
     }
 
     fn execute_slash(&mut self, ctx: &egui::Context, trigger: &SlashTrigger, action: SlashAction) {
-        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+        if self.active_tab().is_none() {
             return;
-        };
-        let id = editor::edit_id(tab_id);
+        }
         self.slash.selected = 0;
         self.slash.last_query.clear();
         self.slash.dismissed = None;
@@ -1473,14 +1449,14 @@ impl Shell {
                     selection: trigger.slash_char..trigger.slash_char,
                 }
             });
-            self.apply_outcome(ctx, id, outcome);
+            self.apply_outcome(ctx, outcome);
             self.insert_image(ctx);
             return;
         }
         let outcome = self
             .active_tab()
             .and_then(|tab| apply_slash_text(&tab.text, trigger, action));
-        self.apply_outcome(ctx, id, outcome);
+        self.apply_outcome(ctx, outcome);
     }
 }
 

@@ -12,8 +12,8 @@ use super::widgets::{
     segmented, text_input, version_row,
 };
 use super::{
-    Decision, FONT_SIZE_RANGE, Pending, Shell, TREE_INPUT_ID, TreeEdit, editor, fonts, icons, size,
-    style, tabs, time_ago,
+    BackupState, Decision, FONT_SIZE_RANGE, Pending, Shell, TREE_INPUT_ID, TreeEdit, editor, fonts,
+    icons, size, style, tabs, time_ago,
 };
 use crate::i18n::{Lang, strings};
 
@@ -200,14 +200,13 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _escape: bo
         },
     );
     if reload || keep {
-        shell.conflict = None;
         if let Some(index) = shell
             .tabs
             .iter()
             .position(|tab| tab.path.as_deref() == Some(path.as_path()))
         {
             if reload {
-                if !shell.reload(index, ctx) {
+                if !shell.reload_from_conflict(index, ctx) {
                     // Keep the conflict so autosave stays blocked and the
                     // user can retry after the error is dismissed.
                     shell.conflict = Some(path);
@@ -218,6 +217,7 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _escape: bo
                 shell.tabs[index].rearm();
             }
         }
+        shell.conflict = None;
         shell.promote_next_conflict();
     }
 }
@@ -1046,32 +1046,43 @@ impl Shell {
         }
     }
 
-    /// The active document's saved versions, with a way back.
+    /// The active document's saved versions plus the recovery/autosave status.
     pub(crate) fn versions(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         if !self.versions_open {
             return;
         }
         let s = strings(self.lang);
+        let autosave_line = if self.prefs.autosave {
+            s.autosave_on
+        } else {
+            s.autosave_off
+        };
+        let backup_line = match &self.backup_state {
+            BackupState::Idle => s.backup_idle.to_owned(),
+            BackupState::Ok => s.backup_ok.to_owned(),
+            BackupState::Failed(error) => format!("{}: {error}", s.backup_failed),
+        };
+        let history_error = self.history_error.clone();
         let mut restore = None;
         let mut close = false;
         let shown = overlay_dialog(
             ctx,
             tokens,
-            "version history",
-            s.version_history,
+            "history recovery",
+            s.history_recovery,
             s.close,
             tokens.layout.sidebar_width * 1.8,
             |ui| {
+                settings_label(ui, tokens, s.saved_versions);
+                ui.add_space(tokens.control.space_xs);
                 if self.versions.is_empty() {
-                    ui.add_space(tokens.control.space_lg);
                     ui.vertical_centered(|ui| {
                         dialog_copy(ui, tokens, s.no_history);
                     });
-                    ui.add_space(tokens.control.space_lg);
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt("version list")
-                        .max_height(tokens.layout.sidebar_width * 1.7)
+                        .max_height(tokens.layout.sidebar_width * 1.4)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
                             for entry in &self.versions {
@@ -1081,6 +1092,20 @@ impl Shell {
                                 }
                             }
                         });
+                }
+                ui.add_space(tokens.control.space_lg);
+                settings_label(ui, tokens, s.recovery_status);
+                ui.add_space(tokens.control.space_xs);
+                dialog_copy(ui, tokens, autosave_line);
+                dialog_copy(ui, tokens, &backup_line);
+                if let Some(error) = history_error.as_deref() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}: {error}", s.history_error))
+                                .color(style::color(tokens.colors.error_text)),
+                        )
+                        .wrap(),
+                    );
                 }
                 dialog_footer(ui, tokens, |ui| {
                     if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {

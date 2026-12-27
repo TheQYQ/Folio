@@ -5,6 +5,7 @@
 //! ranges, so padding, delimiters and every byte outside a cell stay intact.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui::TextBuffer;
 use eframe::egui::text::{CCursor, LayoutJob, LayoutSection};
@@ -21,6 +22,7 @@ use crate::commands::table_model::{
 };
 use crate::style;
 
+use super::history::DocumentHistory;
 use super::view::{Found, char_index, edit_cursor_rects, paint_matches};
 use super::{layout, markdown, math};
 
@@ -34,9 +36,10 @@ pub struct PendingSelection {
     pub focus: bool,
 }
 
-/// Per-tab table state stored in egui memory.
+/// Per-tab editor state stored in egui memory: selection, focus and undo
+/// history shared by the block view and its table cells.
 #[derive(Clone, Default)]
-pub struct GridState {
+pub struct EditorState {
     pub(super) epoch: u64,
     pub segmented: bool,
     pub selection: Option<Range<usize>>,
@@ -53,140 +56,51 @@ pub struct GridState {
     pub(super) tracked: Vec<Id>,
     /// Document-level undo stack for segmented views. Each step is a byte-range
     /// delta with the document-char selections before and after it.
-    pub(super) undo: Vec<DocumentEdit>,
-    pub(super) redo: Vec<DocumentEdit>,
-}
-
-/// Selects per-tab document history, matching egui's per-widget bound.
-const MAX_DOCUMENT_HISTORY: usize = 100;
-
-/// One document-level edit: `removed` at byte range `start..end` was replaced
-/// by `inserted`, with the document-char selection on either side.
-#[derive(Clone, Debug)]
-pub(super) struct DocumentEdit {
-    start: usize,
-    removed: String,
-    inserted: String,
-    before: Range<usize>,
-    after: Range<usize>,
-}
-
-fn push_document_edit(grid: &mut GridState, edit: DocumentEdit) {
-    grid.undo.push(edit);
-    if grid.undo.len() > MAX_DOCUMENT_HISTORY {
-        grid.undo.remove(0);
-    }
-    grid.redo.clear();
+    pub(super) document_history: DocumentHistory,
+    /// True while the canonical selection spans more than one widget; the
+    /// focused widget's local cursor is then only a caret endpoint.
+    pub(super) cross_selection: bool,
+    /// The fixed end of a cross-widget selection.
+    pub(super) selection_anchor: Option<usize>,
+    /// Document char where a pointer drag started, kept across frames.
+    pub(super) drag_anchor: Option<usize>,
 }
 
 /// Records a whole-document text change (external rewrite) as one undo step.
 pub(super) fn record_text_change(
-    grid: &mut GridState,
+    grid: &mut EditorState,
     before_text: &str,
     before_selection: Range<usize>,
     after_text: &str,
     after_selection: Range<usize>,
 ) {
-    if before_text == after_text {
-        return;
-    }
-    let mut prefix = 0;
-    for (a, b) in before_text.chars().zip(after_text.chars()) {
-        if a == b {
-            prefix += a.len_utf8();
-        } else {
-            break;
-        }
-    }
-    let mut suffix = 0;
-    for (a, b) in before_text[prefix..]
-        .chars()
-        .rev()
-        .zip(after_text[prefix..].chars().rev())
-    {
-        if a == b {
-            suffix += a.len_utf8();
-        } else {
-            break;
-        }
-    }
-    let before_end = before_text.len() - suffix;
-    let after_end = after_text.len() - suffix;
-    push_document_edit(
-        grid,
-        DocumentEdit {
-            start: prefix,
-            removed: before_text[prefix..before_end].to_owned(),
-            inserted: after_text[prefix..after_end].to_owned(),
-            before: before_selection,
-            after: after_selection,
-        },
+    grid.document_history.record_text_change(
+        before_text,
+        before_selection,
+        after_text,
+        after_selection,
     );
 }
 
 /// Records non-overlapping source replacements as one undo step.
 pub(super) fn record_replacements(
-    grid: &mut GridState,
+    grid: &mut EditorState,
     text: &str,
     replacements: &[(Range<usize>, String)],
     before_selection: Range<usize>,
     after_selection: Range<usize>,
 ) {
-    if replacements.is_empty() {
-        return;
-    }
-    let mut sorted: Vec<&(Range<usize>, String)> = replacements.iter().collect();
-    sorted.sort_by_key(|(range, _)| range.start);
-    let Some(first) = sorted.first() else {
-        return;
-    };
-    let Some(last) = sorted.last() else {
-        return;
-    };
-    let (start, end) = (first.0.start, last.0.end);
-    if start > end
-        || end > text.len()
-        || !text.is_char_boundary(start)
-        || !text.is_char_boundary(end)
-    {
-        return;
-    }
-    let mut inserted = String::new();
-    let mut at = start;
-    for entry in &sorted {
-        let (range, new_text) = *entry;
-        if range.start < at
-            || range.end > end
-            || range.start > range.end
-            || text.get(range.clone()).is_none()
-        {
-            return;
-        }
-        inserted.push_str(&text[at..range.start]);
-        inserted.push_str(new_text);
-        at = range.end;
-    }
-    inserted.push_str(&text[at..end]);
-    let removed = text[start..end].to_owned();
-    if removed == inserted {
-        return;
-    }
-    push_document_edit(
-        grid,
-        DocumentEdit {
-            start,
-            removed,
-            inserted,
-            before: before_selection,
-            after: after_selection,
-        },
+    grid.document_history.record_replacements(
+        text,
+        replacements,
+        before_selection,
+        after_selection,
     );
 }
 
 /// Whether the segmented document history has undo/redo steps.
 pub(super) fn document_history_available(ctx: &egui::Context, id: Id) -> (bool, bool) {
-    let grid = load_state(ctx, id);
-    (!grid.undo.is_empty(), !grid.redo.is_empty())
+    load_state(ctx, id).document_history.available()
 }
 
 /// Applies one undo or redo step to `text`, returning the restored document
@@ -198,32 +112,7 @@ pub(super) fn step_document_history(
     redo: bool,
 ) -> Option<Range<usize>> {
     let mut grid = load_state(ctx, id);
-    let edit = if redo {
-        grid.redo.last()?.clone()
-    } else {
-        grid.undo.last()?.clone()
-    };
-    let (range, replacement, selection) = if redo {
-        let end = edit.start.checked_add(edit.removed.len())?;
-        if text.get(edit.start..end)? != edit.removed {
-            return None;
-        }
-        (edit.start..end, edit.inserted.clone(), edit.after.clone())
-    } else {
-        let end = edit.start.checked_add(edit.inserted.len())?;
-        if text.get(edit.start..end)? != edit.inserted {
-            return None;
-        }
-        (edit.start..end, edit.removed.clone(), edit.before.clone())
-    };
-    text.replace_range(range, &replacement);
-    if redo {
-        grid.redo.pop();
-        grid.undo.push(edit);
-    } else {
-        grid.undo.pop();
-        grid.redo.push(edit);
-    }
+    let selection = grid.document_history.step(text, redo)?;
     grid.selection = Some(selection.clone());
     grid.pending = Some(PendingSelection {
         range: selection.clone(),
@@ -278,8 +167,8 @@ fn state_id(id: Id) -> Id {
     id.with("table-grid-state")
 }
 
-pub fn load_state(ctx: &egui::Context, id: Id) -> GridState {
-    ctx.data(|data| data.get_temp::<GridState>(state_id(id)))
+pub fn load_state(ctx: &egui::Context, id: Id) -> EditorState {
+    ctx.data(|data| data.get_temp::<EditorState>(state_id(id)))
         .unwrap_or_default()
 }
 
@@ -293,12 +182,13 @@ pub(super) fn history_key(ctx: &egui::Context, id: Id) -> u64 {
         .active_cell
         .map(|cell| (cell.table, cell.row, cell.col))
         .hash(&mut hasher);
-    state.undo.len().hash(&mut hasher);
-    state.redo.len().hash(&mut hasher);
+    let (undo, redo) = state.document_history.lengths();
+    undo.hash(&mut hasher);
+    redo.hash(&mut hasher);
     hasher.finish()
 }
 
-pub fn store_state(ctx: &egui::Context, id: Id, state: GridState) {
+pub fn store_state(ctx: &egui::Context, id: Id, state: EditorState) {
     ctx.data_mut(|data| data.insert_temp(state_id(id), state));
 }
 
@@ -306,10 +196,13 @@ pub fn request_selection(ctx: &egui::Context, id: Id, range: Range<usize>, focus
     let mut state = load_state(ctx, id);
     state.selection = Some(range.clone());
     state.pending = Some(PendingSelection { range, focus });
+    state.cross_selection = false;
+    state.selection_anchor = None;
+    state.drag_anchor = None;
     store_state(ctx, id, state);
 }
 
-pub(super) fn track_widget(state: &mut GridState, widget: Id) {
+pub(super) fn track_widget(state: &mut EditorState, widget: Id) {
     if !state.tracked.contains(&widget) {
         state.tracked.push(widget);
     }
@@ -322,6 +215,7 @@ fn purge_tracked(ctx: &egui::Context, tracked: Vec<Id>) {
     ctx.data_mut(|data| {
         for widget in tracked {
             data.remove::<TextEditState>(widget);
+            data.remove::<CachedCellSpans>(widget.with("cell-spans"));
         }
     });
 }
@@ -329,11 +223,11 @@ fn purge_tracked(ctx: &egui::Context, tracked: Vec<Id>) {
 /// Removes all persisted table/segment state and tracked widget buffers for `id`.
 pub fn clear(ctx: &egui::Context, id: Id) {
     let tracked = ctx
-        .data_mut(|data| data.get_temp::<GridState>(state_id(id)))
+        .data_mut(|data| data.get_temp::<EditorState>(state_id(id)))
         .map(|state| state.tracked)
         .unwrap_or_default();
     purge_tracked(ctx, tracked);
-    ctx.data_mut(|data| data.remove::<GridState>(state_id(id)));
+    ctx.data_mut(|data| data.remove::<EditorState>(state_id(id)));
 }
 
 /// Invalidates widget ids after a command changed the table's shape or source.
@@ -346,10 +240,24 @@ pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) 
     state.active_segment = None;
     state.active_range = None;
     state.history = None;
+    state.cross_selection = false;
+    state.selection_anchor = None;
+    state.drag_anchor = None;
     if let Some(range) = selection {
         state.selection = Some(range.clone());
         state.pending = Some(PendingSelection { range, focus: true });
     }
+    store_state(ctx, id, state);
+}
+
+/// Drops the segmented document history when the page surface takes over.
+///
+/// Page/source edits use the page widget's own undoer, so keeping the
+/// segmented delta stack would make undo look available while its steps refer
+/// to text that has since changed.
+pub(super) fn clear_document_history(ctx: &egui::Context, id: Id) {
+    let mut state = load_state(ctx, id);
+    state.document_history = DocumentHistory::default();
     store_state(ctx, id, state);
 }
 
@@ -360,9 +268,9 @@ pub fn reset(ctx: &egui::Context, id: Id) {
     store_state(
         ctx,
         id,
-        GridState {
+        EditorState {
             epoch,
-            ..GridState::default()
+            ..EditorState::default()
         },
     );
     TextEditState::default().store(ctx, id);
@@ -521,7 +429,7 @@ pub fn show_table(
     tokens: &Tokens,
     font_size: f32,
     width: f32,
-    state: &mut GridState,
+    state: &mut EditorState,
     pending: Option<&PendingSelection>,
     readonly: bool,
     lang: crate::Lang,
@@ -690,7 +598,7 @@ fn show_cell(
     tokens: &Tokens,
     font_size: f32,
     column_width: f32,
-    state: &mut GridState,
+    state: &mut EditorState,
     pending: Option<&PendingSelection>,
     readonly: bool,
     found: Option<&Found>,
@@ -716,7 +624,9 @@ fn show_cell(
             state.active_cell = Some(location);
             state.active_segment = None;
         }
-        state.selection = Some(pending.range.clone());
+        if !state.cross_selection {
+            state.selection = Some(pending.range.clone());
+        }
         handled = true;
     }
 
@@ -736,6 +646,7 @@ fn show_cell(
     } else {
         Color32::TRANSPARENT
     };
+    let spans = cached_cell_spans(ui.ctx(), widget_id, &raw);
     let frame = egui::Frame::none()
         .fill(fill)
         .inner_margin(Margin::symmetric(CELL_PAD_X, CELL_PAD_Y));
@@ -756,7 +667,7 @@ fn show_cell(
         } else {
             0..0
         };
-        let presentation = cell_text(ui, &raw, tokens, font_size, selection, focused);
+        let presentation = cell_text(ui, &raw, &spans, tokens, font_size, selection, focused);
         let original = raw.clone();
         let mut layouter = |ui: &Ui, text: &str, width: f32| {
             let fallback;
@@ -896,9 +807,10 @@ fn show_cell(
             let (range, anchor) = cell_anchor(widget_id, base_char, source_text, &next_text);
             state.active_range = Some(range);
             state.history = Some(anchor);
-            if let Some(range) = response
-                .cursor_range
-                .map(|cursor| cursor.as_sorted_char_range())
+            if !state.cross_selection
+                && let Some(range) = response
+                    .cursor_range
+                    .map(|cursor| cursor.as_sorted_char_range())
             {
                 let start = base_char + map.source_for_local(range.start);
                 let end = base_char + map.source_for_local(range.end);
@@ -944,6 +856,33 @@ struct CellFormula {
     layout: math::MathLayout,
 }
 
+/// Parsed Markdown spans for one cell, cached until its decoded text changes.
+#[derive(Clone)]
+struct CachedCellSpans {
+    text: String,
+    spans: Arc<Vec<markdown::Span>>,
+}
+
+fn cached_cell_spans(ctx: &egui::Context, widget: Id, text: &str) -> Arc<Vec<markdown::Span>> {
+    let key = widget.with("cell-spans");
+    if let Some(cached) = ctx.data(|data| data.get_temp::<CachedCellSpans>(key))
+        && cached.text == text
+    {
+        return cached.spans;
+    }
+    let spans = Arc::new(markdown::spans(text));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            key,
+            CachedCellSpans {
+                text: text.to_owned(),
+                spans: spans.clone(),
+            },
+        );
+    });
+    spans
+}
+
 /// What one cell should read as this frame: inline-styled spans, the rows
 /// reserved by rendered formulas, and the source range revealed for editing.
 struct CellText {
@@ -976,14 +915,14 @@ impl Default for CellText {
 fn cell_text(
     ui: &Ui,
     text: &str,
+    spans: &[markdown::Span],
     tokens: &Tokens,
     font_size: f32,
     selection: Range<usize>,
     focused: bool,
 ) -> CellText {
-    let spans = markdown::spans(text);
     let selection = byte_at(text, selection.start)..byte_at(text, selection.end);
-    let reveal = cell_reveal(text, &spans, selection, focused);
+    let reveal = cell_reveal(text, spans, selection, focused);
     let color = style::color(tokens.colors.text);
     let mut cell = CellText {
         reveal,
@@ -995,7 +934,7 @@ fn cell_text(
             if span.style.marker || span.range.start < handled_to {
                 continue;
             }
-            let Some(source) = math_source(text, &spans, index) else {
+            let Some(source) = math_source(text, spans, index) else {
                 continue;
             };
             handled_to = source.end;
@@ -1017,7 +956,7 @@ fn cell_text(
             // Only rendered math keeps its spans here: markers must stay
             // visible when parsing failed or when the formula is multiline and
             // therefore left as source.
-            for keep in &spans {
+            for keep in spans {
                 if source.start <= keep.range.start && keep.range.end <= source.end {
                     cell.spans.push(cell_span(keep));
                 }
@@ -1517,7 +1456,10 @@ impl CellMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{CellText, Found, cell_job, cell_link, cell_local_found, cell_text, decode};
+    use super::{
+        CellText, Found, cached_cell_spans, cell_job, cell_link, cell_local_found, cell_text,
+        decode,
+    };
     use crate::commands::table_model::tables;
     use crate::editor::view::char_index;
     use eframe::egui::{self, FontFamily};
@@ -1550,7 +1492,8 @@ mod tests {
         header: bool,
     ) -> (Arc<egui::Galley>, CellText) {
         let tokens = Tokens::light();
-        let cell = cell_text(ui, raw, &tokens, CELL_FONT_SIZE, selection, focused);
+        let spans = super::super::markdown::spans(raw);
+        let cell = cell_text(ui, raw, &spans, &tokens, CELL_FONT_SIZE, selection, focused);
         let job = cell_job(
             ui,
             raw,
@@ -1607,6 +1550,18 @@ mod tests {
         assert!(raw.is_empty());
         assert_eq!(map.source_for_local(0), 0);
         assert_eq!(map.local_for_source(0), 0);
+    }
+
+    #[test]
+    fn cell_spans_cache_reuses_parsed_spans_until_text_changes() {
+        let ctx = egui::Context::default();
+        let widget = egui::Id::new("cell-spans-cache-test");
+        let first = cached_cell_spans(&ctx, widget, "**bold**");
+        let again = cached_cell_spans(&ctx, widget, "**bold**");
+        assert!(Arc::ptr_eq(&first, &again));
+        let changed = cached_cell_spans(&ctx, widget, "`code`");
+        assert!(!Arc::ptr_eq(&first, &changed));
+        assert!(changed.iter().any(|span| span.style.inline_code));
     }
 
     #[test]

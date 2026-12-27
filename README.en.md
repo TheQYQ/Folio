@@ -14,8 +14,8 @@ no GPL dependencies.
   blocks (copy button, clickable language chip), grid-based table editing with
   a table toolbar, clickable task-list checkboxes, GFM alerts (`> [!NOTE]` and
   similar), a YAML front matter card, inline
-  image previews (local images from the menu, Ctrl+V, or drag-and-drop are
-  stored in a sibling `<document>.assets/` folder), cleanup that moves
+  image previews (local images from the menu, Ctrl+V / Shift+Insert, or drag-and-drop
+  are stored in a sibling `<document>.assets/` folder), cleanup that moves
   unreferenced images into `<document>.assets/.sodamd-trash/` without deleting
   them, and typeset math for inline and display formulas with a TeX subset
   (including matrices, `cases`, `aligned`, and similar environments).
@@ -26,18 +26,21 @@ no GPL dependencies.
   a `/` quick-insert popup at the start of a line, and delimiters that wrap
   the selection as you type them.
 - **Workspaces and navigation**: drag-to-reorder tabs, multiple windows, a file
-  tree, a document outline that follows scrolling, command palette (75
+  tree, a document outline that follows scrolling, command palette (70
   commands), folder search, version history, recent files, and drag-and-drop
   opening.
-- **Export and printing**: GFM HTML export with local images inlined as data
-  URIs; A4 PDF export with embedded Inter, Noto Sans SC, JetBrains Mono, and
-  Noto Emoji (selectable, searchable text); on Windows, it can also print
+- **Export and printing**: GFM HTML export follows the active theme and
+  typography settings, with local images inlined as data URIs; A4 PDF export
+  follows the active theme palette and typography settings (font size, line height,
+  content width) and embeds Inter, Noto Sans SC, JetBrains
+  Mono, and Noto Emoji (selectable, searchable text), with warnings when images,
+  raw HTML or footnotes cannot be fully rendered; on Windows, it can also print
   through the system PDF handler.
 - **Dependable local editing**: BOM / chardetng / UTF-8 encoding detection with
   encoding-preserving writes, LF/CRLF switching, atomic saves, file watching
   with external-change detection, unsaved-changes prompts, optional autosave,
   and crash recovery.
-- **Themes and language**: 65 generated CSS color presets plus Light and Dark
+- **Themes and language**: 32 generated editor theme presets plus Light and Dark
   base appearances; zoom the whole interface to 50%–200% with Ctrl+wheel or
   keyboard shortcuts; clickable status bar badges switch the line ending and
   reset the zoom; and the UI switches between English and Chinese with the
@@ -67,13 +70,22 @@ cargo run --bin sodamd -- docs/        # open a folder as the workspace
 The app is packaged with [Inno Setup](https://jrsoftware.org/isinfo.php)
 (`packaging/windows/SodaMD.iss`). After the full CI passes,
 `.github/workflows/release.yml` builds `target/release/sodamd.exe` and produces
-`SodaMD-<version>-setup.exe` together with `SHA256SUMS.txt`:
+`SodaMD-<version>-setup.exe`, `SodaMD-<version>-portable.zip` together with
+`SHA256SUMS.txt`:
 
-- Pushing a `v*` tag publishes a GitHub Release with the installer and its
-  checksum. The tag version must equal the workspace version, and its commit
-  must be in `origin/main` history.
+- Pushing a `v*` tag publishes a GitHub Release with the installer, portable
+  archive and checksums. The tag version must equal the workspace version, and
+  its commit must be in `origin/main` history.
 - Manually running the workflow only uploads the build artifacts under the
-  name `SodaMD-windows-installer`; it does not create a Release.
+  name `SodaMD-windows-installer` (installer, portable archive and checksums);
+  it does not create a Release.
+- The portable archive's `SodaMD.cmd` points `SODAMD_CONFIG_DIR` at the sibling
+  `config` directory so preferences, version history and recovery snapshots
+  stay beside the executable; running `SodaMD.exe` directly uses the normal
+  per-user profile.
+- When `WINDOWS_CERTIFICATE_BASE64` and `WINDOWS_CERTIFICATE_PASSWORD` secrets
+  are configured, the workflow signs the executable and installer with
+  `signtool` and verifies them; otherwise signing is skipped with a notice.
 
 The installer script defaults to `{autopf}\SodaMD` (Inno Setup's standard
 administrator installation). The desktop shortcut and Markdown file
@@ -105,8 +117,8 @@ passes. Dependabot opens weekly dependency-update pull requests, and
 `.github/workflows/audit.yml` runs a RustSec audit every day.
 
 GFM conformance is locked down by tests: block-tree round-trip is 672/672
-(100%), and GFM HTML export passes 664/672 (98.81%) with an assertion floor
-of 664. Neither baseline may decrease.
+(100%), and GFM HTML export passes 672/672 (100%) with an assertion floor
+of 672. Neither baseline may decrease.
 
 ## Workspace
 
@@ -129,7 +141,7 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 
 ```text
 .
-├── assets/        # embedded fonts (OFL licenses + checksums), icons, 65 themes
+├── assets/        # embedded fonts (OFL licenses + checksums), icons, theme CSS (32 editor themes plus Prism/export stylesheets)
 ├── crates/        # the six Cargo workspace members
 ├── docs/          # handoff notes, docs index, design/implementation plans, benchmarks, samples
 ├── packaging/     # Inno Setup script for the Windows installer

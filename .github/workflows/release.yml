@@ -29,10 +29,10 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Resolve and validate the release version
         id: version
         shell: bash
@@ -83,39 +83,115 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build the egui shell (release)
         run: cargo build --release --locked -p sodamd-app --bin sodamd
-      - name: Install Inno Setup
-        run: choco install innosetup --no-progress -y
+      - name: Sign the executable (optional)
+        if: ${{ env.WINDOWS_CERT_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe was not found' }
+          & $signtool.FullName sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:WINDOWS_CERT_PASSWORD 'target\release\sodamd.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $signtool.FullName verify /pa 'target\release\sodamd.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath $pfx -Force
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (Test-Path -LiteralPath $iscc) {
+            Write-Host "Using preinstalled Inno Setup 6 compiler at $iscc"
+          } else {
+            choco install innosetup --version=6.4.0 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path -LiteralPath $iscc)) { throw 'Inno Setup 6 compiler was not installed' }
+          }
       - name: Package the installer
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
+          if (-not $env:WINDOWS_CERT_BASE64) { Write-Host 'Code signing skipped: WINDOWS_CERTIFICATE_BASE64 secret is not configured.' }
           $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
           & $iscc "/DAppVersion=$env:APP_VERSION" "packaging\windows\SodaMD.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Get-ChildItem dist -Filter 'SodaMD-*-setup.exe' | Select-Object -First 1
           if (-not $exe) { throw "Installer was not produced in dist" }
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash.ToLowerInvariant()
-          "$hash  $($exe.Name)" | Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding ascii
+      - name: Sign the installer (optional)
+        if: ${{ env.WINDOWS_CERT_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe was not found' }
+          $exe = Get-ChildItem dist -Filter 'SodaMD-*-setup.exe' | Select-Object -First 1
+          & $signtool.FullName sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:WINDOWS_CERT_PASSWORD $exe.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $signtool.FullName verify /pa $exe.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath $pfx -Force
+      - name: Package the portable build
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force 'dist\portable' | Out-Null
+          Copy-Item -LiteralPath 'target\release\sodamd.exe' -Destination 'dist\portable\SodaMD.exe'
+          Copy-Item -LiteralPath 'LICENSE' -Destination 'dist\portable\LICENSE'
+          @'
+          @echo off
+          set "SODAMD_CONFIG_DIR=%~dp0config"
+          start "" "%~dp0SodaMD.exe" %*
+          '@ | Set-Content -LiteralPath 'dist\portable\SodaMD.cmd' -Encoding ascii
+          @"
+          SodaMD $env:APP_VERSION portable build
+
+          Run SodaMD.cmd to keep preferences, history and recovery next to the
+          executable (SODAMD_CONFIG_DIR), or run SodaMD.exe directly to use the
+          normal per-user profile.
+          "@ | Set-Content -LiteralPath 'dist\portable\README.txt' -Encoding utf8
+          $zip = "dist\SodaMD-$env:APP_VERSION-portable.zip"
+          Compress-Archive -Path 'dist\portable\*' -DestinationPath $zip -Force
+          if (-not (Test-Path -LiteralPath $zip)) { throw 'Portable zip was not produced' }
+      - name: Write checksums
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem dist -Filter 'SodaMD-*-setup.exe') + @(Get-ChildItem dist -Filter 'SodaMD-*-portable.zip')
+          if ($files.Count -lt 2) { throw 'Expected both installer and portable zip in dist' }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $checksumPath = Join-Path (Resolve-Path dist).Path 'SHA256SUMS.txt'
+          [IO.File]::WriteAllText($checksumPath, (($lines -join "`n") + "`n"), [Text.Encoding]::ASCII)
           Get-Content dist\SHA256SUMS.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: SodaMD-windows-installer
           path: |
             dist/*.exe
+            dist/*.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish the release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           files: |
             dist/*.exe
+            dist/*.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true

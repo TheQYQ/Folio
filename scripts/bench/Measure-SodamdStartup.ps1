@@ -372,10 +372,11 @@ if ($existing.Count -gt 0) {
 }
 
 $corpusFiles = @(
-    [pscustomobject]@{ Name = 'bench-100kb.md'; Bytes = 102400 },
-    [pscustomobject]@{ Name = 'bench-1mb.md';   Bytes = 1048576 },
-    [pscustomobject]@{ Name = 'bench-2.5mb.md'; Bytes = 2621440 },
-    [pscustomobject]@{ Name = 'bench-5mb.md';   Bytes = 5242880 }
+    [pscustomobject]@{ Name = 'bench-100kb.md';     Bytes = 102400 },
+    [pscustomobject]@{ Name = 'bench-1mb.md';       Bytes = 1048576 },
+    [pscustomobject]@{ Name = 'bench-2.5mb.md';     Bytes = 2621440 },
+    [pscustomobject]@{ Name = 'bench-5mb.md';       Bytes = 5242880 },
+    [pscustomobject]@{ Name = 'bench-plain-5mb.md'; Bytes = 5242880 }
 )
 foreach ($f in $corpusFiles) {
     $p = Join-Path (Join-Path $corpusFull 'files') $f.Name
@@ -400,8 +401,9 @@ $scenarios = @(
     [pscustomobject]@{ Name = 'file-100kb'; Args = @((Join-Path $corpusFull 'files\bench-100kb.md')) },
     [pscustomobject]@{ Name = 'file-1mb';   Args = @((Join-Path $corpusFull 'files\bench-1mb.md')) },
     [pscustomobject]@{ Name = 'file-2.5mb'; Args = @((Join-Path $corpusFull 'files\bench-2.5mb.md')) },
-    [pscustomobject]@{ Name = 'file-5mb';   Args = @((Join-Path $corpusFull 'files\bench-5mb.md')) },
-    [pscustomobject]@{ Name = 'dir-1000';   Args = @($workspaceDir) }
+    [pscustomobject]@{ Name = 'file-5mb';       Args = @((Join-Path $corpusFull 'files\bench-5mb.md')) },
+    [pscustomobject]@{ Name = 'file-plain-5mb'; Args = @((Join-Path $corpusFull 'files\bench-plain-5mb.md')) },
+    [pscustomobject]@{ Name = 'dir-1000';       Args = @($workspaceDir) }
 )
 
 Write-Host "=== SodaMD startup baseline (fresh process, visible main window) ==="

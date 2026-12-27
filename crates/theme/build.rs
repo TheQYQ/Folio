@@ -1,11 +1,9 @@
-//! Build script: generate theme presets from SodaMD's *.theme.css files.
+//! Build script: generate editor theme presets from SodaMD's *.theme.css files.
 //!
-//! The original Electron app ships `*.theme.css` files in three places:
-//! the top level (full editor themes with `:root { --editorBgColor: ... }`),
-//! `export/` (print/export stylesheets) and `prismjs/` (syntax-highlighting
-//! companions). Every one of them becomes a preset; files without the editor
-//! variables fall back to their first `color` / `background` declarations so
-//! they still get a coherent palette instead of a grey placeholder.
+//! Only stylesheets carrying the editor variables (`--editorBgColor:`) become
+//! presets. The `export/` and `prismjs/` stylesheets stay in the repository as
+//! source references, but they are not full editor themes and are not offered
+//! in the theme picker.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -31,7 +29,6 @@ fn main() {
 
     let mut presets = String::new();
     let mut count = 0usize;
-    let mut editor_themes = 0usize;
     // Names already taken by the hand-crafted presets in lib.rs.
     let mut used_names: BTreeSet<String> =
         ["Light", "Dark"].into_iter().map(str::to_string).collect();
@@ -44,10 +41,10 @@ fn main() {
             );
             continue;
         };
-        let name = unique_display_name(path, &themes_dir, &mut used_names);
-        if css.contains("--editorBgColor:") {
-            editor_themes += 1;
+        if !css.contains("--editorBgColor:") {
+            continue;
         }
+        let name = unique_display_name(path, &themes_dir, &mut used_names);
         presets.push_str(&generate_theme_code(&css, &name));
         count += 1;
     }
@@ -64,10 +61,7 @@ fn main() {
     let dest = Path::new(&out_dir).join("generated_themes.rs");
     fs::write(&dest, output).unwrap();
 
-    println!(
-        "cargo:warning=Generated {count} theme presets ({editor_themes} editor themes, {} syntax/print styles)",
-        count - editor_themes
-    );
+    println!("cargo:warning=Generated {count} editor theme presets");
 }
 
 /// Collect every `*.theme.css` below `root`, recursing into subdirectories.
@@ -177,7 +171,7 @@ struct Palette {
 }
 
 fn generate_theme_code(css: &str, name: &str) -> String {
-    let palette = extract_palette(css);
+    let palette = extract_editor_palette(css);
 
     // Derive sidebar/chrome from background.
     let sidebar_bg = adjust_brightness(&palette.background, 0.03);
@@ -189,14 +183,6 @@ fn generate_theme_code(css: &str, name: &str) -> String {
         "        Theme {{\n            name: \"{name}\",\n            accent: {},\n            text: {},\n            background: {},\n            code_bg: {},\n            selection: {},\n            sidebar_bg: {sidebar_bg},\n            chrome_bg: {chrome_bg},\n            chrome_text: {chrome_text},\n            border: {border},\n        }},\n",
         palette.accent, palette.text, palette.background, palette.code_bg, palette.selection
     )
-}
-
-fn extract_palette(css: &str) -> Palette {
-    if css.contains("--editorBgColor:") {
-        extract_editor_palette(css)
-    } else {
-        extract_fallback_palette(css)
-    }
 }
 
 fn extract_editor_palette(css: &str) -> Palette {
@@ -215,73 +201,6 @@ fn extract_editor_palette(css: &str) -> Palette {
         background,
         code_bg,
         selection,
-    }
-}
-
-/// Palette for stylesheets that are not full editor themes (Prism syntax
-/// themes, export/print styles): use the first base text/background and the
-/// first token color, which is all they carry.
-fn extract_fallback_palette(css: &str) -> Palette {
-    let text = first_color_declaration(css, &["color"])
-        .unwrap_or_else(|| "Color::from_rgb8(204, 204, 204)".to_string());
-    let background = first_color_declaration(css, &["background", "background-color"])
-        .unwrap_or_else(|| "Color::from_rgb8(255, 255, 255)".to_string());
-    let accent = token_accent(css).unwrap_or_else(|| text.clone());
-    Palette {
-        accent,
-        text,
-        code_bg: background.clone(),
-        background,
-        selection: "Color::from_rgba(0.5, 0.5, 0.5, 0.3)".to_string(),
-    }
-}
-
-/// First declaration of one of `properties` (at the start of a line) whose
-/// value is a color this build script can emit.
-fn first_color_declaration(css: &str, properties: &[&str]) -> Option<String> {
-    for line in css.lines() {
-        let line = line.trim();
-        for property in properties {
-            let Some(rest) = line.strip_prefix(property) else {
-                continue;
-            };
-            let Some(value) = rest.trim_start().strip_prefix(':') else {
-                continue;
-            };
-            let value = value.split(';').next().unwrap_or(value).trim();
-            if let Some(expr) = color_expr(value) {
-                return Some(expr);
-            }
-        }
-    }
-    None
-}
-
-fn token_accent(css: &str) -> Option<String> {
-    for selector in [".token.keyword", ".token.function", ".token.string"] {
-        if let Some(idx) = css.find(selector)
-            && let Some(expr) = first_color_declaration(&css[idx..], &["color"])
-        {
-            return Some(expr);
-        }
-    }
-    let idx = css.find(".token.")?;
-    first_color_declaration(&css[idx..], &["color"])
-}
-
-fn color_expr(value: &str) -> Option<String> {
-    let value = value.trim();
-    if let Some(hex) = value.strip_prefix('#') {
-        if matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some(parse_hex_expr(value));
-        }
-        None
-    } else if value.starts_with("rgba(") && value.ends_with(')') {
-        Some(parse_rgba_expr(value))
-    } else if value.starts_with("rgb(") && value.ends_with(')') {
-        Some(parse_rgb_expr(value))
-    } else {
-        None
     }
 }
 
