@@ -172,14 +172,41 @@ pub fn inset(tokens: &Tokens) -> Color32 {
     })
 }
 
-/// Installs both appearances so switching is a single `ctx.set_theme`.
-pub fn install(ctx: &egui::Context) {
-    ctx.set_style_of(Theme::Light, style(&Tokens::light()));
-    ctx.set_style_of(Theme::Dark, style(&Tokens::dark()));
+/// Mode that turns off idle repaints and transitions for a CPU renderer.
+///
+/// On a software rasterizer (for example the WARP adapter a Windows cloud VM
+/// exposes) every frame costs tens to hundreds of milliseconds of CPU. A
+/// blinking caret then keeps the window repainting at idle, and hover fades
+/// add extra full-window frames for no visible benefit, so both are disabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Motion {
+    /// Disable the caret blink and the shared animation duration.
+    pub reduced: bool,
 }
 
-/// The egui style for one appearance.
-pub fn style(tokens: &Tokens) -> Style {
+impl Motion {
+    /// Motion policy for a freshly started app whose adapter is known to be
+    /// software-only.
+    pub const REDUCED: Self = Self { reduced: true };
+}
+
+/// Installs both appearances so switching is a single `ctx.set_theme`.
+///
+/// Tests construct contexts directly without `eframe`, so the default
+/// (non-software) appearance is installed through this helper.
+#[cfg(test)]
+pub fn install(ctx: &egui::Context) {
+    install_with(ctx, Motion::default());
+}
+
+/// Installs both appearances with a motion policy.
+pub fn install_with(ctx: &egui::Context, motion: Motion) {
+    ctx.set_style_of(Theme::Light, style_with(&Tokens::light(), motion));
+    ctx.set_style_of(Theme::Dark, style_with(&Tokens::dark(), motion));
+}
+
+/// The egui style for one appearance with a motion policy.
+pub fn style_with(tokens: &Tokens, motion: Motion) -> Style {
     let c = &tokens.colors;
     let t = &tokens.typography;
     let k = &tokens.control;
@@ -222,7 +249,12 @@ pub fn style(tokens: &Tokens) -> Style {
     style.spacing.menu_margin = Margin::same(6.0);
     style.spacing.window_margin = Margin::same(k.space_lg);
     // Area fade-in and built-in widget animations share the motion token.
-    style.animation_time = tokens.motion.normal;
+    // A software renderer skips them: a transition there costs whole frames.
+    style.animation_time = if motion.reduced {
+        0.0
+    } else {
+        tokens.motion.normal
+    };
     // A thin floating bar in the text color instead of egui's solid gray one.
     style.spacing.scroll = egui::style::ScrollStyle {
         floating: true,
@@ -251,6 +283,9 @@ pub fn style(tokens: &Tokens) -> Style {
     v.window_shadow = shadow(tokens);
     v.popup_shadow = shadow(tokens);
     v.text_cursor.stroke = Stroke::new(k.caret_width, color(c.text));
+    // A blinking caret schedules a repaint every half second even at idle;
+    // a CPU rasterizer cannot afford that, so the caret stays solid.
+    v.text_cursor.blink = !motion.reduced;
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = color(c.surface);
@@ -320,4 +355,26 @@ pub fn overlay_frame(tokens: &Tokens, padding: f32) -> Frame {
         .rounding(Rounding::same(control.radius_large))
         .inner_margin(Margin::same(padding))
         .shadow(shadow(tokens))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduced_motion_disables_caret_blink_and_transitions() {
+        let tokens = Tokens::light();
+        let normal = style_with(&tokens, Motion::default());
+        assert!(normal.visuals.text_cursor.blink);
+        assert_eq!(normal.animation_time, tokens.motion.normal);
+
+        let reduced = style_with(&tokens, Motion::REDUCED);
+        assert!(!reduced.visuals.text_cursor.blink);
+        assert_eq!(reduced.animation_time, 0.0);
+        // The caret keeps its width and colour; only the blink stops.
+        assert_eq!(
+            reduced.visuals.text_cursor.stroke,
+            normal.visuals.text_cursor.stroke
+        );
+    }
 }
