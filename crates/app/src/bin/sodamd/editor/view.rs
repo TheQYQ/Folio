@@ -1732,95 +1732,36 @@ fn segment_editor(
     let widget_id = table_grid::segment_id(id, grid.epoch, index);
     let mut local = original.to_owned();
     let mut state = TextEditState::load(ui.ctx(), widget_id).unwrap_or_default();
-    let target = grid.pending.as_ref().and_then(|pending| {
-        let start = pending.range.start.checked_sub(global_start)?;
-        let end = pending.range.end.checked_sub(global_start)?;
-        let local_chars = original.chars().count();
-        (start <= local_chars && end <= local_chars && pending.range.start >= global_start)
-            .then_some(start..end)
-    });
-    if let Some(range) = target.clone() {
-        let range = if range.is_empty() {
-            CCursorRange::one(CCursor::new(range.start))
-        } else {
-            CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
-        };
-        state.cursor.set_char_range(Some(range));
-        state.clone().store(ui.ctx(), widget_id);
-        if grid.pending.as_ref().is_some_and(|pending| pending.focus) {
-            ui.memory_mut(|memory| memory.request_focus(widget_id));
-        }
-        grid.active_segment = Some(index);
-        grid.active_cell = None;
-        if !grid.cross_selection {
-            grid.selection =
-                Some((global_start + range.primary.index)..(global_start + range.primary.index));
-        }
-    } else if state.cursor.char_range().is_none() {
-        state
-            .cursor
-            .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
-        state.clone().store(ui.ctx(), widget_id);
-    }
+    let target = segment_pending_target(original, global_start, grid.pending.as_ref());
+    apply_segment_target(
+        ui,
+        grid,
+        &mut state,
+        widget_id,
+        index,
+        global_start,
+        target.as_ref(),
+    );
 
-    let span_start = all_spans.partition_point(|span| span.range.end <= global.start);
-    let local_spans: Vec<_> = all_spans[span_start..]
-        .iter()
-        .take_while(|span| span.range.start < global.end)
-        .filter(|span| global.start < span.range.end)
-        .filter_map(|span| {
-            Some(markdown::Span {
-                range: span.range.start.saturating_sub(global.start)
-                    ..span.range.end.min(global.end).checked_sub(global.start)?,
-                style: span.style,
-            })
-        })
-        .collect();
+    let local_spans = segment_spans(all_spans, global);
     // Only the segment holding the caret may reveal its Markdown source. A
     // segment's stored cursor survives blur, so reading it unconditionally
     // would keep media on that old line in source mode.
     let pending_focus =
         target.is_some() && grid.pending.as_ref().is_some_and(|pending| pending.focus);
     let focused = pending_focus || ui.memory(|memory| memory.has_focus(widget_id));
-    let reveal = if focused {
-        state
-            .cursor
-            .char_range()
-            .map_or(original.len()..original.len(), |range| {
-                line_at(original, range.primary.index)
-            })
-    } else {
-        original.len()..original.len()
-    };
+    let reveal = segment_reveal(original, &state, focused);
     let segment_key = (global.start, global.end);
-    let image_cache_entry = render_caches
-        .images
-        .entry(segment_key)
-        .or_insert_with(|| Arc::new(build_image_cache(original, &local_spans)))
-        .clone();
-    let tokens_hash = render_token_hash(tokens);
-    let tex_epoch = tex.epoch();
-    let formula_cache_entry = match render_caches.formulas.get(&segment_key) {
-        Some(cached)
-            if cached.font_size == font_size.to_bits()
-                && cached.tokens_hash == tokens_hash
-                && cached.tex_epoch == tex_epoch =>
-        {
-            cached.clone()
-        }
-        _ => {
-            let built = Arc::new(build_formula_cache(
-                ui,
-                original,
-                &local_spans,
-                tokens,
-                font_size,
-                tex,
-            ));
-            render_caches.formulas.insert(segment_key, built.clone());
-            built
-        }
-    };
+    let (image_cache_entry, formula_cache_entry) = segment_cache_entries(
+        ui,
+        original,
+        &local_spans,
+        segment_key,
+        tokens,
+        font_size,
+        tex,
+        render_caches,
+    );
     let pictures = pictures_cached(
         ui.ctx(),
         original,
@@ -1944,40 +1885,261 @@ fn segment_editor(
             font_size,
         );
     }
-    let s = crate::strings(page.lang);
-    let picked_lang = if edited {
-        None
-    } else {
-        decorations::code_block_controls(
-            ui,
-            widget_id,
-            output.galley_pos,
-            &output.galley,
-            &local_spans,
-            width,
-            tokens,
-            s.copy_code,
-            s.copied_code,
-            s.code_language_plain,
-            s.code_language_hint,
-            page.readonly,
-        )
-    };
-    let task_box = (!edited && !page.readonly && output.response.clicked())
-        .then(|| {
-            clicked_task_box(
-                ui,
-                &output.galley,
-                output.galley_pos,
-                &local_spans,
-                original,
-            )
+    let picked_lang = segment_code_controls(
+        ui,
+        &output,
+        &local_spans,
+        widget_id,
+        width,
+        tokens,
+        page,
+        edited,
+    );
+    let task_box = segment_task_box(ui, &output, &local_spans, original, edited, page);
+    let (changed_now, rewrote_fence) = collect_segment_edit(
+        ui,
+        grid,
+        replacements,
+        global,
+        original,
+        &local,
+        global_start,
+        widget_id,
+        edited,
+        task_box,
+        picked_lang,
+        output.cursor_range,
+    );
+    segment_cursor_updates(
+        ui,
+        grid,
+        &output,
+        global_start,
+        &local,
+        tokens,
+        widget_id,
+        index,
+        rewrote_fence,
+        caret_rect,
+        selection_rect,
+        caret_char,
+    );
+    if !changed_now {
+        segment_find_matches(ui, &output, global, page.found.as_ref(), tokens);
+    }
+    let local_chars = local.chars().count();
+    drag_geoms.push(DragGeom {
+        global_chars: global_start..global_start + local_chars,
+        galley: output.galley.clone(),
+        galley_pos: output.galley_pos,
+        rect: output.response.rect,
+    });
+    target.as_ref().map(|range| {
+        let caret = range.start;
+        let rect = output
+            .galley
+            .pos_from_ccursor(CCursor::new(caret))
+            .translate(output.galley_pos.to_vec2());
+        ui.scroll_to_rect(rect, Some(Align::Center));
+        rect
+    })
+}
+
+/// Trims a pending whole-document selection to this segment's local character
+/// range, or `None` when it does not belong to the segment at all.
+fn segment_pending_target(
+    original: &str,
+    global_start: usize,
+    pending: Option<&table_grid::PendingSelection>,
+) -> Option<Range<usize>> {
+    pending.and_then(|pending| {
+        let start = pending.range.start.checked_sub(global_start)?;
+        let end = pending.range.end.checked_sub(global_start)?;
+        let local_chars = original.chars().count();
+        (start <= local_chars && end <= local_chars && pending.range.start >= global_start)
+            .then_some(start..end)
+    })
+}
+
+/// Stores a pending selection in the segment's `TextEditState` and moves the
+/// grid's active segment and selection to match it.
+fn apply_segment_target(
+    ui: &mut Ui,
+    grid: &mut EditorState,
+    state: &mut TextEditState,
+    widget_id: egui::Id,
+    index: usize,
+    global_start: usize,
+    target: Option<&Range<usize>>,
+) {
+    if let Some(range) = target {
+        let range = if range.is_empty() {
+            CCursorRange::one(CCursor::new(range.start))
+        } else {
+            CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
+        };
+        state.cursor.set_char_range(Some(range));
+        state.clone().store(ui.ctx(), widget_id);
+        if grid.pending.as_ref().is_some_and(|pending| pending.focus) {
+            ui.memory_mut(|memory| memory.request_focus(widget_id));
+        }
+        grid.active_segment = Some(index);
+        grid.active_cell = None;
+        if !grid.cross_selection {
+            grid.selection =
+                Some((global_start + range.primary.index)..(global_start + range.primary.index));
+        }
+    } else if state.cursor.char_range().is_none() {
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
+        state.clone().store(ui.ctx(), widget_id);
+    }
+}
+
+/// Re-bases the document spans overlapping `global` onto the segment slice.
+fn segment_spans(all_spans: &[markdown::Span], global: &Range<usize>) -> Vec<markdown::Span> {
+    let span_start = all_spans.partition_point(|span| span.range.end <= global.start);
+    all_spans[span_start..]
+        .iter()
+        .take_while(|span| span.range.start < global.end)
+        .filter(|span| global.start < span.range.end)
+        .filter_map(|span| {
+            Some(markdown::Span {
+                range: span.range.start.saturating_sub(global.start)
+                    ..span.range.end.min(global.end).checked_sub(global.start)?,
+                style: span.style,
+            })
         })
-        .flatten();
+        .collect()
+}
+
+/// The line range the focused segment reveals as Markdown source; an
+/// unfocused segment reveals nothing.
+fn segment_reveal(original: &str, state: &TextEditState, focused: bool) -> Range<usize> {
+    if focused {
+        state
+            .cursor
+            .char_range()
+            .map_or(original.len()..original.len(), |range| {
+                line_at(original, range.primary.index)
+            })
+    } else {
+        original.len()..original.len()
+    }
+}
+
+/// Looks up or builds this segment's image and formula caches.
+#[allow(clippy::too_many_arguments)]
+fn segment_cache_entries(
+    ui: &Ui,
+    original: &str,
+    local_spans: &[markdown::Span],
+    segment_key: (usize, usize),
+    tokens: &Tokens,
+    font_size: f32,
+    tex: &mut TexService,
+    render_caches: &mut SegmentRenderCaches,
+) -> (Arc<ImageCache>, Arc<FormulaCache>) {
+    let image_cache_entry = render_caches
+        .images
+        .entry(segment_key)
+        .or_insert_with(|| Arc::new(build_image_cache(original, local_spans)))
+        .clone();
+    let tokens_hash = render_token_hash(tokens);
+    let tex_epoch = tex.epoch();
+    let formula_cache_entry = match render_caches.formulas.get(&segment_key) {
+        Some(cached)
+            if cached.font_size == font_size.to_bits()
+                && cached.tokens_hash == tokens_hash
+                && cached.tex_epoch == tex_epoch =>
+        {
+            cached.clone()
+        }
+        _ => {
+            let built = Arc::new(build_formula_cache(
+                ui,
+                original,
+                local_spans,
+                tokens,
+                font_size,
+                tex,
+            ));
+            render_caches.formulas.insert(segment_key, built.clone());
+            built
+        }
+    };
+    (image_cache_entry, formula_cache_entry)
+}
+
+/// Draws a code block's hover controls and returns the chosen fence language.
+#[allow(clippy::too_many_arguments)]
+fn segment_code_controls(
+    ui: &mut Ui,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    local_spans: &[markdown::Span],
+    widget_id: egui::Id,
+    width: f32,
+    tokens: &Tokens,
+    page: &Page,
+    edited: bool,
+) -> Option<(usize, String)> {
+    if edited {
+        return None;
+    }
+    let s = crate::strings(page.lang);
+    decorations::code_block_controls(
+        ui,
+        widget_id,
+        output.galley_pos,
+        &output.galley,
+        local_spans,
+        width,
+        tokens,
+        s.copy_code,
+        s.copied_code,
+        s.code_language_plain,
+        s.code_language_hint,
+        page.readonly,
+    )
+}
+
+/// Returns the task box range clicked inside this segment, if any.
+fn segment_task_box(
+    ui: &Ui,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    local_spans: &[markdown::Span],
+    original: &str,
+    edited: bool,
+    page: &Page,
+) -> Option<Range<usize>> {
+    (!edited && !page.readonly && output.response.clicked())
+        .then(|| clicked_task_box(ui, &output.galley, output.galley_pos, local_spans, original))
+        .flatten()
+}
+
+/// Records text, task-box, or code-fence edits from one segment into
+/// `replacements`, and returns whether text changed and whether the fence
+/// language rewrite already updated the active range.
+#[allow(clippy::too_many_arguments)]
+fn collect_segment_edit(
+    ui: &Ui,
+    grid: &mut EditorState,
+    replacements: &mut Vec<(Range<usize>, String)>,
+    global: &Range<usize>,
+    original: &str,
+    local: &str,
+    global_start: usize,
+    widget_id: egui::Id,
+    edited: bool,
+    task_box: Option<Range<usize>>,
+    picked_lang: Option<(usize, String)>,
+    cursor_range: Option<eframe::egui::text_selection::CursorRange>,
+) -> (bool, bool) {
     let mut changed_now = edited || task_box.is_some();
     let mut rewrote_fence = false;
     if edited {
-        replacements.push((global.clone(), local.clone()));
+        replacements.push((global.clone(), local.to_owned()));
     } else if let Some(range) = task_box {
         let checked = &original[range.clone()] != "[ ]";
         let mut updated = original.to_owned();
@@ -1990,10 +2152,7 @@ fn segment_editor(
         rewrote_fence = true;
         let old_line =
             char_index(original, rewrite.line.start)..char_index(original, rewrite.line.end);
-        if let Some(selection) = output
-            .cursor_range
-            .map(|cursor| cursor.as_sorted_char_range())
-        {
+        if let Some(selection) = cursor_range.map(|cursor| cursor.as_sorted_char_range()) {
             let adjusted =
                 adjust_range_for_rewrite(selection, old_line, rewrite.old_chars, rewrite.new_chars);
             table_grid::store_cursor(ui.ctx(), widget_id, adjusted.clone());
@@ -2008,6 +2167,26 @@ fn segment_editor(
         });
         replacements.push((global.clone(), rewrite.text));
     }
+    (changed_now, rewrote_fence)
+}
+
+/// Updates the frame's caret/selection rectangles and the grid's active
+/// range/history from a segment's `TextEdit` output.
+#[allow(clippy::too_many_arguments)]
+fn segment_cursor_updates(
+    ui: &Ui,
+    grid: &mut EditorState,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    global_start: usize,
+    local: &str,
+    tokens: &Tokens,
+    widget_id: egui::Id,
+    index: usize,
+    rewrote_fence: bool,
+    caret_rect: &mut Option<Rect>,
+    selection_rect: &mut Option<Rect>,
+    caret_char: &mut Option<usize>,
+) {
     let (caret, selection, cursor_index) = edit_cursor_rects(
         output.response.has_focus(),
         output.cursor_range,
@@ -2050,7 +2229,7 @@ fn segment_editor(
             grid.history = Some(table_grid::HistoryAnchor {
                 widget: widget_id,
                 range: global_start..end_char,
-                text: local.clone(),
+                text: local.to_owned(),
             });
             if !grid.cross_selection
                 && let Some(range) = output
@@ -2061,44 +2240,40 @@ fn segment_editor(
             }
         }
     }
-    if !changed_now && let Some(found) = &page.found {
-        let mut matches = Vec::new();
-        let mut current = None;
-        // Matches are sorted by byte range; skip everything before this
-        // segment instead of walking the whole document for each segment.
-        let first = found
-            .matches
-            .partition_point(|range| range.end <= global.start);
-        for (index, range) in found.matches.iter().enumerate().skip(first) {
-            if range.start >= global.end {
-                break;
-            }
-            if range.start < global.start || range.end > global.end {
-                continue;
-            }
-            if Some(index) == found.current {
-                current = Some(matches.len());
-            }
-            matches.push((range.start - global.start)..(range.end - global.start));
+}
+
+/// Paints the find bar's matches that fall inside this segment.
+fn segment_find_matches(
+    ui: &Ui,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    global: &Range<usize>,
+    found: Option<&Found>,
+    tokens: &Tokens,
+) {
+    let Some(found) = found else {
+        return;
+    };
+    let mut matches = Vec::new();
+    let mut current = None;
+    // Matches are sorted by byte range; skip everything before this
+    // segment instead of walking the whole document for each segment.
+    let first = found
+        .matches
+        .partition_point(|range| range.end <= global.start);
+    for (index, range) in found.matches.iter().enumerate().skip(first) {
+        if range.start >= global.end {
+            break;
         }
-        let local_found = Found { matches, current };
-        paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
+        if range.start < global.start || range.end > global.end {
+            continue;
+        }
+        if Some(index) == found.current {
+            current = Some(matches.len());
+        }
+        matches.push((range.start - global.start)..(range.end - global.start));
     }
-    drag_geoms.push(DragGeom {
-        global_chars: global_start..global_start + local.chars().count(),
-        galley: output.galley.clone(),
-        galley_pos: output.galley_pos,
-        rect: output.response.rect,
-    });
-    target.as_ref().map(|range| {
-        let caret = range.start;
-        let rect = output
-            .galley
-            .pos_from_ccursor(CCursor::new(caret))
-            .translate(output.galley_pos.to_vec2());
-        ui.scroll_to_rect(rect, Some(Align::Center));
-        rect
-    })
+    let local_found = Found { matches, current };
+    paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
 }
 
 /// Returns `true` when `byte` falls inside document-leading YAML front matter
