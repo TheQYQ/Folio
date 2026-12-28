@@ -1339,70 +1339,7 @@ fn segmented_view(
         .data(|data| data.get_temp::<VirtualCache>(virtual_cache_id(id)))
         .unwrap_or_default();
     cache.prepare(&tab.text, items, tables, tokens, font_size, width, revision);
-    let jump = page.jump.as_ref().and_then(|jump| {
-        let range = match jump {
-            Jump::Line(line) => {
-                let start = line_start(&tab.text, *line);
-                start..start
-            }
-            Jump::Range(range) => {
-                char_index(&tab.text, range.start)..char_index(&tab.text, range.end)
-            }
-        };
-        let range = snap_segmented_range(&tab.text, tables, range)?;
-        Some(table_grid::PendingSelection {
-            range,
-            focus: page.found.is_none(),
-        })
-    });
-    if let Some(jump) = jump {
-        cache.scroll = Some(VirtualScroll {
-            range: jump.range.clone(),
-            last_y: None,
-            stable: 0,
-            frames: 0,
-            revision,
-            epoch: grid.epoch,
-            pass,
-        });
-        grid.pending = Some(jump);
-    } else if let Some(scroll) = cache.scroll.clone() {
-        // A command's pending selection outranks the correction pass, and a
-        // correction only belongs to the document state that started it.
-        let stale = grid.pending.is_some()
-            || !page.virtualize
-            || scroll.revision != revision
-            || scroll.epoch != grid.epoch
-            || pass.saturating_sub(scroll.pass) > 1;
-        // A held key or button may be what triggered this jump (Enter in the
-        // find bar, a click in the outline). Only new input takes over; key
-        // repeats belong to the key that is already down.
-        let manual = ui.input(|input| {
-            input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::Text(_)
-                        | egui::Event::Key {
-                            pressed: true,
-                            repeat: false,
-                            ..
-                        }
-                        | egui::Event::PointerButton { pressed: true, .. }
-                        | egui::Event::MouseWheel { .. }
-                        | egui::Event::Ime(_)
-                        | egui::Event::Touch { .. }
-                )
-            })
-        });
-        if stale || manual {
-            cache.scroll = None;
-        } else {
-            grid.pending = Some(table_grid::PendingSelection {
-                range: scroll.range,
-                focus: false,
-            });
-        }
-    }
+    apply_segmented_jump(ui, tab, page, tables, &mut cache, &mut grid, revision, pass);
     let clip = ui.clip_rect();
     let margin = (clip.height() * 0.5).max(120.0);
     let mut target_rect = None;
@@ -1561,51 +1498,7 @@ fn segmented_view(
     // A pending selection belongs to this frame's widgets; clear it before a
     // toolbar action may request a fresh one through `invalidate`.
     grid.pending = None;
-    if let Some((table_start, action)) = table_action {
-        table_grid::store_state(ui.ctx(), id, grid.clone());
-        let fallback = char_index(&tab.text, table_start);
-        let sel = grid.selection.clone().unwrap_or(fallback..fallback);
-        let outcome = match action {
-            table_grid::TableToolbarAction::AddRow => crate::commands::table_edit(
-                &tab.text,
-                sel.clone(),
-                crate::commands::TableEdit::RowBelow,
-            ),
-            table_grid::TableToolbarAction::DeleteRow => crate::commands::table_edit(
-                &tab.text,
-                sel.clone(),
-                crate::commands::TableEdit::DeleteRow,
-            ),
-            table_grid::TableToolbarAction::AddColumn => crate::commands::table_edit(
-                &tab.text,
-                sel.clone(),
-                crate::commands::TableEdit::ColumnAfter,
-            ),
-            table_grid::TableToolbarAction::DeleteColumn => crate::commands::table_edit(
-                &tab.text,
-                sel.clone(),
-                crate::commands::TableEdit::DeleteColumn,
-            ),
-            table_grid::TableToolbarAction::Align(align) => {
-                crate::commands::align_column(&tab.text, sel.clone(), align)
-            }
-        };
-        if let Some(outcome) = outcome {
-            let before_text = tab.text.clone();
-            tab.text = outcome.text;
-            tab.edited();
-            table_grid::invalidate(ui.ctx(), id, Some(outcome.selection.clone()));
-            feed_undo(
-                ui.ctx(),
-                id,
-                &before_text,
-                sel,
-                &tab.text,
-                outcome.selection,
-            );
-            grid = table_grid::load_state(ui.ctx(), id);
-        }
-    }
+    run_table_toolbar_action(ui, tab, id, table_action, &mut grid);
     tab.visible_lines = visible_range.map(|(start, end)| {
         let top_line = line_number_at_byte(&tab.text, start);
         let bot_line = line_number_at_byte(&tab.text, end);
@@ -1613,8 +1506,161 @@ fn segmented_view(
     });
     tab.selection_rect = selection_rect;
     tab.caret_rect = caret_rect;
-    if page.typewriter {
-        let seen = egui::Id::new(("typewriter", id));
+    follow_typewriter(ui, id, page.typewriter, caret_rect, caret_char);
+    step_virtual_scroll(ui, target_rect, &mut cache.scroll);
+    ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
+    ui.data_mut(|data| data.insert_temp(render_key, render_caches));
+    table_grid::store_state(ui.ctx(), id, grid);
+}
+
+/// Resolves the page's jump request against the segmented document and, when
+/// there is no new jump, re-issues the pending selection of an in-flight
+/// virtual scroll until the user takes over.
+#[allow(clippy::too_many_arguments)]
+fn apply_segmented_jump(
+    ui: &Ui,
+    tab: &Tab,
+    page: &Page,
+    tables: &[table_model::TableBlock],
+    cache: &mut VirtualCache,
+    grid: &mut EditorState,
+    revision: u64,
+    pass: u64,
+) {
+    let jump = page.jump.as_ref().and_then(|jump| {
+        let range = match jump {
+            Jump::Line(line) => {
+                let start = line_start(&tab.text, *line);
+                start..start
+            }
+            Jump::Range(range) => {
+                char_index(&tab.text, range.start)..char_index(&tab.text, range.end)
+            }
+        };
+        let range = snap_segmented_range(&tab.text, tables, range)?;
+        Some(table_grid::PendingSelection {
+            range,
+            focus: page.found.is_none(),
+        })
+    });
+    if let Some(jump) = jump {
+        cache.scroll = Some(VirtualScroll {
+            range: jump.range.clone(),
+            last_y: None,
+            stable: 0,
+            frames: 0,
+            revision,
+            epoch: grid.epoch,
+            pass,
+        });
+        grid.pending = Some(jump);
+    } else if let Some(scroll) = cache.scroll.clone() {
+        // A command's pending selection outranks the correction pass, and a
+        // correction only belongs to the document state that started it.
+        let stale = grid.pending.is_some()
+            || !page.virtualize
+            || scroll.revision != revision
+            || scroll.epoch != grid.epoch
+            || pass.saturating_sub(scroll.pass) > 1;
+        // A held key or button may be what triggered this jump (Enter in the
+        // find bar, a click in the outline). Only new input takes over; key
+        // repeats belong to the key that is already down.
+        let manual = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Text(_)
+                        | egui::Event::Key {
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                        | egui::Event::PointerButton { pressed: true, .. }
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Ime(_)
+                        | egui::Event::Touch { .. }
+                )
+            })
+        });
+        if stale || manual {
+            cache.scroll = None;
+        } else {
+            grid.pending = Some(table_grid::PendingSelection {
+                range: scroll.range,
+                focus: false,
+            });
+        }
+    }
+}
+
+/// Applies a table toolbar button clicked during the segmented pass after the
+/// frame's in-place replacements have been written back to the document.
+fn run_table_toolbar_action(
+    ui: &Ui,
+    tab: &mut Tab,
+    id: egui::Id,
+    action: Option<(usize, table_grid::TableToolbarAction)>,
+    grid: &mut EditorState,
+) {
+    let Some((table_start, action)) = action else {
+        return;
+    };
+    table_grid::store_state(ui.ctx(), id, grid.clone());
+    let fallback = char_index(&tab.text, table_start);
+    let selection = grid.selection.clone().unwrap_or(fallback..fallback);
+    let outcome = match action {
+        table_grid::TableToolbarAction::AddRow => crate::commands::table_edit(
+            &tab.text,
+            selection.clone(),
+            crate::commands::TableEdit::RowBelow,
+        ),
+        table_grid::TableToolbarAction::DeleteRow => crate::commands::table_edit(
+            &tab.text,
+            selection.clone(),
+            crate::commands::TableEdit::DeleteRow,
+        ),
+        table_grid::TableToolbarAction::AddColumn => crate::commands::table_edit(
+            &tab.text,
+            selection.clone(),
+            crate::commands::TableEdit::ColumnAfter,
+        ),
+        table_grid::TableToolbarAction::DeleteColumn => crate::commands::table_edit(
+            &tab.text,
+            selection.clone(),
+            crate::commands::TableEdit::DeleteColumn,
+        ),
+        table_grid::TableToolbarAction::Align(align) => {
+            crate::commands::align_column(&tab.text, selection.clone(), align)
+        }
+    };
+    if let Some(outcome) = outcome {
+        let before_text = tab.text.clone();
+        tab.text = outcome.text;
+        tab.edited();
+        table_grid::invalidate(ui.ctx(), id, Some(outcome.selection.clone()));
+        feed_undo(
+            ui.ctx(),
+            id,
+            &before_text,
+            selection,
+            &tab.text,
+            outcome.selection,
+        );
+        *grid = table_grid::load_state(ui.ctx(), id);
+    }
+}
+
+/// Keeps the caret's line centered while typewriter mode is on, and clears
+/// the remembered position when it is switched off.
+fn follow_typewriter(
+    ui: &Ui,
+    id: egui::Id,
+    typewriter: bool,
+    caret_rect: Option<Rect>,
+    caret_char: Option<usize>,
+) {
+    let seen = egui::Id::new(("typewriter", id));
+    if typewriter {
         if let (Some(rect), Some(at)) = (caret_rect, caret_char) {
             let last: Option<usize> = ui.data(|data| data.get_temp(seen));
             if last != Some(at) {
@@ -1623,11 +1669,16 @@ fn segmented_view(
             }
         }
     } else {
-        ui.data_mut(|data| data.remove::<usize>(egui::Id::new(("typewriter", id))));
+        ui.data_mut(|data| data.remove::<usize>(seen));
     }
+}
+
+/// Advances a virtual scroll correction pass; returns whether another frame
+/// is needed to keep the target centered.
+fn step_virtual_scroll(ui: &Ui, target: Option<Rect>, scroll: &mut Option<VirtualScroll>) {
     let mut keep_scrolling = false;
-    if let Some(rect) = target_rect
-        && let Some(scroll) = cache.scroll.as_mut()
+    if let Some(rect) = target
+        && let Some(scroll) = scroll.as_mut()
     {
         scroll.frames = scroll.frames.saturating_add(1);
         let y = rect.center().y;
@@ -1643,16 +1694,13 @@ fn segmented_view(
         keep_scrolling = scroll.stable < 2 && scroll.frames < MAX_VIRTUAL_SCROLL_FRAMES;
     }
     if keep_scrolling {
-        if let Some(scroll) = cache.scroll.as_mut() {
+        if let Some(scroll) = scroll.as_mut() {
             scroll.pass = ui.ctx().cumulative_pass_nr();
         }
         ui.ctx().request_repaint();
     } else {
-        cache.scroll = None;
+        *scroll = None;
     }
-    ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
-    ui.data_mut(|data| data.insert_temp(render_key, render_caches));
-    table_grid::store_state(ui.ctx(), id, grid);
 }
 
 // Kept alongside the segmented loop it serves; the parameters mirror that loop.
