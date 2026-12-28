@@ -232,6 +232,7 @@ fn main() -> ExitCode {
     prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
     let (width, height) = prefs.window_size.unwrap_or((1040.0, 807.0));
     let zoom = prefs.zoom_factor;
+    let software = software_renderer();
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             // eframe builds the window before the app exists. Scaling the
@@ -243,6 +244,9 @@ fn main() -> ExitCode {
             // warm chrome, so the window draws its own controls instead.
             .with_decorations(false)
             .with_icon(window_icon()),
+        // Dithering adds per-pixel noise to every painted pixel; on a CPU
+        // rasterizer that cost buys nothing visible.
+        dithering: !software,
         ..Default::default()
     };
     options.wgpu_options.power_preference =
@@ -252,13 +256,25 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
-            style::install(&cc.egui_ctx);
+            // The enumerator above runs before eframe picks its adapter; the
+            // render state here is authoritative, so trust it as well.
+            let software = software
+                || cc.wgpu_render_state.as_ref().is_some_and(|state| {
+                    state.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+                });
+            let motion = if software {
+                style::Motion::REDUCED
+            } else {
+                style::Motion::default()
+            };
+            style::install_with(&cc.egui_ctx, motion);
             // The zoom shortcuts are handled by the shell so they persist and
             // share the same bounds and steps as the menus and command palette.
             cc.egui_ctx
                 .options_mut(|options| options.zoom_with_keyboard = false);
             cc.egui_ctx.set_zoom_factor(zoom);
             let mut shell = Shell::new(prefs);
+            shell.software_renderer = software;
             let wake_ctx = cc.egui_ctx.clone();
             shell.set_repaint_wake(Arc::new(move || wake_ctx.request_repaint()));
             Ok(Box::new(shell) as Box<dyn eframe::App>)
@@ -278,6 +294,24 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether every wgpu adapter this process can see is a CPU rasterizer.
+///
+/// eframe picks its adapter after `NativeOptions` is built, so dithering
+/// cannot read the render state; enumerating the same backends beforehand is
+/// cheap (tens of milliseconds) and tells us whether the machine has any GPU
+/// a software-only style would be wrong for.
+fn software_renderer() -> bool {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::PRIMARY,
+        ..Default::default()
+    });
+    let adapters = instance.enumerate_adapters(wgpu::Backends::PRIMARY);
+    !adapters.is_empty()
+        && adapters
+            .iter()
+            .all(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
 }
 
 fn window_icon() -> Arc<egui::IconData> {
@@ -759,6 +793,9 @@ struct Shell {
     content_width: f32,
     /// Accumulated fractional wheel/pinch zoom steps not yet applied.
     zoom_accum: f32,
+    /// The renderer is a CPU rasterizer (for example WARP), so idle repaints
+    /// and transitions are turned off to keep interaction responsive.
+    software_renderer: bool,
     /// Open position of the editor right-click context menu, if any.
     editor_menu: Option<egui::Pos2>,
     /// Persistent state for the `/` slash quick-insert popup.
@@ -964,6 +1001,7 @@ impl Shell {
             line_height,
             content_width,
             zoom_accum: 0.0,
+            software_renderer: false,
             editor_menu: None,
             slash: menus::SlashMenu::default(),
             dragging_tab: None,
@@ -3484,7 +3522,12 @@ impl Shell {
         self.applied_theme = Some(tokens.name);
         let dark = self.is_dark();
         let theme = if dark { Theme::Dark } else { Theme::Light };
-        ctx.set_style_of(theme, style::style(&tokens));
+        let motion = if self.software_renderer {
+            style::Motion::REDUCED
+        } else {
+            style::Motion::default()
+        };
+        ctx.set_style_of(theme, style::style_with(&tokens, motion));
         ctx.set_theme(theme);
         ctx.send_viewport_cmd(ViewportCommand::SetTheme(if dark {
             egui::SystemTheme::Dark

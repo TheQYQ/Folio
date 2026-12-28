@@ -24,6 +24,14 @@ and this project adheres to
 - Settings for TeX Live bin directory, formula preamble, enable toggle, and
   document engine, persisted with backward-compatible defaults.
 
+### Fixed
+
+- Software-rendered sessions (for example the WARP adapter on a Windows cloud
+  VM) no longer repaint the whole window at idle: when wgpu selects a CPU
+  adapter, the caret stops blinking, egui transitions are disabled, and
+  per-pixel dithering is skipped. Focused idle CPU drops from roughly 60-100%
+  of one core to zero; hardware-GPU sessions keep the normal look and motion.
+
 ## [0.5.1] - 2026-12-27
 
 ### Added

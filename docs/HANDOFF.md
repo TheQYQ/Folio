@@ -3,12 +3,18 @@
 > **日期**：2026-12-28
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（746 项测试通过、12 项忽略）。
+> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（747 项测试通过、12 项忽略）。
 > **一致性基线**：GFM HTML 导出 672/672 = 100%（断言下限 672，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-28）
+
+- **2026-12-28：软件渲染（WARP/QXL 云桌面）空闲 CPU 修复。**
+  - **问题**：在无硬件 D3D12 适配器的 Windows 云桌面（本机 RuiJie QXL，wgpu 只枚举到 `Microsoft Basic Render Driver` CPU 适配器）上，光标闪烁的 `request_repaint_after` 使编辑器聚焦后每 0.5s 重绘整窗；WARP 下每次重绘约 100–180ms CPU，空闲 CPU 达 600–1000ms/s，滚动/缩放堆积帧队列而卡顿。
+  - **改动**：`main.rs` 新增 `software_renderer()`（启动前枚举 `Backends::PRIMARY`，全部为 `DeviceType::Cpu` 才为真；app 创建闭包里再用 `cc.wgpu_render_state` 复核），软件渲染下 `NativeOptions.dithering = false`，并以 `style::Motion::REDUCED` 安装亮/暗样式；`style.rs` 新增 `Motion`/`install_with`/`style_with`，`reduced` 时 `visuals.text_cursor.blink = false`、`animation_time = 0.0`（硬件 GPU 路径保持 `Motion::default()` 不变）。
+  - **实测（本机 release，隔离 `SODAMD_CONFIG_DIR`）**：聚焦空闲 CPU 600–1000→0 ms/s；滚动后静置 0 ms/s；20 格滚轮总墙钟 3237→2703 ms、CPU 5125→4406 ms（单帧 WARP 填充仍约 220ms，面积相关，代码层不可绕过）。新增回归测试 `style::tests::reduced_motion_disables_caret_blink_and_transitions`。
+  - **验证**：四道门禁 `fmt=0 clippy=0 test=0 build=0`；workspace `747 passed / 12 ignored`（app 541/10）。
 
 - **2026-12-28：完整 LaTeX/TeX Live 集成（公式与 `.tex` 文档）。**
   - **TeX Live 工具层**：新增 `crates/app/src/bin/sodamd/tex/`——`tools` 检测 PATH / 设置目录 / 常见目录中的 `latex`、`dvipng`、`latexmk`、`pdflatex`、`xelatex`、`lualatex`；`process` 不经过 shell，超时终止并避免 Windows 控制台窗口；`cache` 管理 `<config>/latex-cache` 与 256 MiB 上限；`formula` 用 12bp `standalone` 包装 + `latex` + `dvipng` 600 DPI 透明 PNG 与 TeX log 指标换算 em；`document` 把当前缓冲区快照到 `<config>/latex-cache/build` 并以文档目录为 cwd 编译（相对 `\input` 可用），`latexmk` 优先，引擎按魔法注释/设置/导言区启发式选择，`-file-line-error` 解析诊断；`service` 以单工作线程队列、pending 去重、纹理 LRU 与 epoch 失效管理异步公式。
