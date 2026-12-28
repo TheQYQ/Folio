@@ -1468,302 +1468,343 @@ impl Measured {
     }
 }
 
+fn measure_row(ui: &Ui, children: &[MathNode], size: f32, color: Color32) -> Measured {
+    let mut width = 0.0f32;
+    let mut ascent = 0.0f32;
+    let mut descent = 0.0f32;
+    let mut items = Vec::new();
+    for (index, child) in children.iter().enumerate() {
+        if let MathNode::Space(em) = child {
+            width = (width + em * size).max(0.0);
+            continue;
+        }
+        let mut part = measure(ui, child, size, color);
+        let (left_pad, right_pad) = match child {
+            MathNode::Symbol { spaced: true, .. } => (0.16, 0.16),
+            MathNode::Operator(_) => (0.1, 0.1),
+            _ => (0.0, 0.0),
+        };
+        let left_pad = if index == 0 || matches!(children[index - 1], MathNode::Space(_)) {
+            0.0
+        } else {
+            left_pad * size
+        };
+        let right_pad =
+            if index + 1 == children.len() || matches!(children[index + 1], MathNode::Space(_)) {
+                0.0
+            } else {
+                right_pad * size
+            };
+        part.translate(width + left_pad, 0.0);
+        width += left_pad + part.width + right_pad;
+        ascent = ascent.max(part.ascent);
+        descent = descent.max(part.descent);
+        items.extend(part.items);
+    }
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_text(ui: &Ui, text: &str, style: GlyphStyle, size: f32, color: Color32) -> Measured {
+    let galley = text_galley(ui, text, size, color, style);
+    let (ascent, descent) = metrics(&galley);
+    Measured {
+        width: galley.size().x,
+        ascent,
+        descent,
+        items: vec![MathItem::Text {
+            pos: pos2(0.0, -ascent),
+            galley,
+        }],
+    }
+}
+
+fn measure_fraction(
+    ui: &Ui,
+    numerator: &MathNode,
+    denominator: &MathNode,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let axis = size * 0.28;
+    let gap = size * 0.1;
+    let rule = (size * 0.05).max(1.0);
+    let mut numerator = measure(ui, numerator, size * 0.92, color);
+    let mut denominator = measure(ui, denominator, size * 0.92, color);
+    let width = numerator.width.max(denominator.width) + size * 0.25;
+    numerator.translate(
+        (width - numerator.width) / 2.0,
+        -(axis + gap + numerator.descent),
+    );
+    denominator.translate(
+        (width - denominator.width) / 2.0,
+        -axis + gap + denominator.ascent,
+    );
+    let ascent = axis + gap + numerator.ascent + numerator.descent;
+    let descent = -axis + gap + denominator.ascent + denominator.descent;
+    let mut items = numerator.items;
+    items.extend(denominator.items);
+    items.push(MathItem::Rule {
+        rect: Rect::from_min_size(
+            pos2(size * 0.05, -axis - rule / 2.0),
+            vec2(width - size * 0.1, rule),
+        ),
+    });
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_radical(ui: &Ui, arg: &MathNode, size: f32, color: Color32) -> Measured {
+    let mut inner = measure(ui, arg, size, color);
+    let pad = size * 0.12;
+    let target = inner.height() + pad;
+    // The radical glyph is scaled so it spans the radicand.
+    let probe = text_galley(ui, "√", size, color, GlyphStyle::UPRIGHT);
+    let (probe_ascent, probe_descent) = metrics(&probe);
+    let ratio = ((probe_ascent + probe_descent) / size).max(0.01);
+    let radical_size = (target / ratio).clamp(size * 0.8, size * 4.0);
+    let radical = text_galley(ui, "√", radical_size, color, GlyphStyle::UPRIGHT);
+    let (_, radical_descent) = metrics(&radical);
+    let glyph_width = radical.size().x * 0.8;
+    inner.translate(glyph_width, 0.0);
+    let width = glyph_width + inner.width;
+    let ascent = inner.ascent + pad;
+    let descent = inner.descent.max(radical_descent);
+    let mut items = vec![MathItem::Text {
+        pos: pos2(0.0, inner.descent - radical_descent),
+        galley: radical,
+    }];
+    items.extend(inner.items);
+    items.push(MathItem::Rule {
+        rect: Rect::from_min_size(
+            pos2(glyph_width * 0.8, -ascent),
+            vec2(width - glyph_width * 0.8, (size * 0.05).max(1.0)),
+        ),
+    });
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_sqrt_index(
+    ui: &Ui,
+    arg: &MathNode,
+    index: &MathNode,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let base = measure_radical(ui, arg, size, color);
+    let mut index = measure(ui, index, size * 0.6, color);
+    let extra = (index.ascent * 0.65).max(size * 0.12);
+    let ascent = base.ascent + extra;
+    let descent = base.descent + extra;
+    let index_x = index.width * 0.65;
+    let index_baseline = -ascent + size * 0.02 + index.ascent;
+    index.translate(0.0, index_baseline);
+    let mut base = base;
+    base.translate(index_x, extra);
+    let mut items = base.items;
+    items.extend(index.items);
+    Measured {
+        width: index_x + base.width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_overline(ui: &Ui, body: &MathNode, under: bool, size: f32, color: Color32) -> Measured {
+    let inner = measure(ui, body, size, color);
+    let gap = size * 0.1;
+    let rule = (size * 0.05).max(1.0);
+    let width = inner.width;
+    let ascent = inner.ascent + if under { 0.0 } else { gap + rule };
+    let descent = inner.descent + if under { gap + rule } else { 0.0 };
+    let mut items = inner.items;
+    if under {
+        items.push(MathItem::Rule {
+            rect: Rect::from_min_size(pos2(0.0, inner.descent + gap), vec2(width, rule)),
+        });
+    } else {
+        items.push(MathItem::Rule {
+            rect: Rect::from_min_size(pos2(0.0, -(inner.ascent + gap + rule)), vec2(width, rule)),
+        });
+    }
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_accent(ui: &Ui, body: &MathNode, glyph: &str, size: f32, color: Color32) -> Measured {
+    let inner = measure(ui, body, size, color);
+    let accent_size = size * 0.8;
+    let accent = text_galley(ui, glyph, accent_size, color, GlyphStyle::UPRIGHT);
+    let (accent_ascent, accent_descent) = metrics(&accent);
+    let accent_width = accent.size().x;
+    let gap = size * 0.05;
+    let x = (inner.width - accent_width) / 2.0;
+    let mut items = inner.items;
+    items.push(MathItem::Text {
+        pos: pos2(x, -(inner.ascent + gap + accent_ascent + accent_descent)),
+        galley: accent,
+    });
+    Measured {
+        width: inner.width.max(accent_width),
+        ascent: inner.ascent + gap + accent_ascent + accent_descent,
+        descent: inner.descent,
+        items,
+    }
+}
+
+fn measure_binom(
+    ui: &Ui,
+    top: &MathNode,
+    bottom: &MathNode,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let inner_size = size * 0.92;
+    let gap = size * 0.08;
+    let mut top = measure(ui, top, inner_size, color);
+    let mut bottom = measure(ui, bottom, inner_size, color);
+    let width = top.width.max(bottom.width) + size * 0.15;
+    let content_height = top.height() + gap + bottom.height();
+    let axis = size * 0.28;
+    let ascent = content_height / 2.0 + axis;
+    let descent = (content_height - ascent).max(0.0);
+    top.translate((width - top.width) / 2.0, -ascent + top.ascent);
+    let bottom_top = -ascent + top.height() + gap;
+    bottom.translate((width - bottom.width) / 2.0, bottom_top + bottom.ascent);
+    let mut items = top.items;
+    items.extend(bottom.items);
+    let content = Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    };
+    wrap_delimiters(ui, content, Some("("), Some(")"), size, color)
+}
+
+fn measure_stack(
+    ui: &Ui,
+    base: &MathNode,
+    annotation: &MathNode,
+    above: bool,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let mut base = measure(ui, base, size, color);
+    let mut annotation = measure(ui, annotation, size * 0.7, color);
+    let gap = size * 0.1;
+    let width = base.width.max(annotation.width);
+    let (base_ascent, base_descent) = (base.ascent, base.descent);
+    let annotation_ascent = annotation.ascent;
+    let annotation_descent = annotation.descent;
+    let (ascent, descent, annotation_y) = if above {
+        (
+            base_ascent + gap + annotation_ascent + annotation_descent,
+            base_descent,
+            -(base_ascent + gap + annotation_descent),
+        )
+    } else {
+        (
+            base_ascent,
+            base_descent + gap + annotation_ascent + annotation_descent,
+            base_descent + gap + annotation_ascent,
+        )
+    };
+    base.translate((width - base.width) / 2.0, 0.0);
+    annotation.translate((width - annotation.width) / 2.0, annotation_y);
+    let mut items = base.items;
+    items.extend(annotation.items);
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_script(
+    ui: &Ui,
+    base: &MathNode,
+    sup: Option<&MathNode>,
+    sub: Option<&MathNode>,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let base = measure(ui, base, size, color);
+    let (base_width, base_ascent, base_descent) = (base.width, base.ascent, base.descent);
+    let script_size = size * 0.7;
+    let sup = sup.map(|node| measure(ui, node, script_size, color));
+    let sub = sub.map(|node| measure(ui, node, script_size, color));
+    let script_width = sup
+        .as_ref()
+        .map_or(0.0, |sup| sup.width)
+        .max(sub.as_ref().map_or(0.0, |sub| sub.width));
+    let gap = size * 0.05;
+    let mut ascent = base_ascent;
+    let mut descent = base_descent;
+    let mut items = base.items;
+    if let Some(mut sup) = sup {
+        let dy = -(base_ascent * 0.5).max(size * 0.4) - sup.descent;
+        sup.translate(base_width + gap, dy);
+        ascent = ascent.max(sup.ascent - dy);
+        items.extend(sup.items);
+    }
+    if let Some(mut sub) = sub {
+        let dy = (base_descent * 0.5).max(size * 0.1) + sub.ascent;
+        sub.translate(base_width + gap, dy);
+        descent = descent.max(sub.descent + dy);
+        items.extend(sub.items);
+    }
+    Measured {
+        width: base_width + script_width + gap,
+        ascent,
+        descent,
+        items,
+    }
+}
+
 fn measure(ui: &Ui, node: &MathNode, size: f32, color: Color32) -> Measured {
     match node {
-        MathNode::Row(children) => {
-            let mut width = 0.0f32;
-            let mut ascent = 0.0f32;
-            let mut descent = 0.0f32;
-            let mut items = Vec::new();
-            for (index, child) in children.iter().enumerate() {
-                if let MathNode::Space(em) = child {
-                    width = (width + em * size).max(0.0);
-                    continue;
-                }
-                let mut part = measure(ui, child, size, color);
-                let (left_pad, right_pad) = match child {
-                    MathNode::Symbol { spaced: true, .. } => (0.16, 0.16),
-                    MathNode::Operator(_) => (0.1, 0.1),
-                    _ => (0.0, 0.0),
-                };
-                let left_pad = if index == 0 || matches!(children[index - 1], MathNode::Space(_)) {
-                    0.0
-                } else {
-                    left_pad * size
-                };
-                let right_pad = if index + 1 == children.len()
-                    || matches!(children[index + 1], MathNode::Space(_))
-                {
-                    0.0
-                } else {
-                    right_pad * size
-                };
-                part.translate(width + left_pad, 0.0);
-                width += left_pad + part.width + right_pad;
-                ascent = ascent.max(part.ascent);
-                descent = descent.max(part.descent);
-                items.extend(part.items);
-            }
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
-        }
+        MathNode::Row(children) => measure_row(ui, children, size, color),
         MathNode::Space(em) => Measured {
             width: (em * size).max(0.0),
             ascent: 0.0,
             descent: 0.0,
             items: Vec::new(),
         },
-        MathNode::Operator(name) => {
-            let galley = text_galley(ui, name, size, color, GlyphStyle::UPRIGHT);
-            let (ascent, descent) = metrics(&galley);
-            Measured {
-                width: galley.size().x,
-                ascent,
-                descent,
-                items: vec![MathItem::Text {
-                    pos: pos2(0.0, -ascent),
-                    galley,
-                }],
-            }
-        }
-        MathNode::Symbol { text, style, .. } => {
-            let galley = text_galley(ui, text, size, color, *style);
-            let (ascent, descent) = metrics(&galley);
-            Measured {
-                width: galley.size().x,
-                ascent,
-                descent,
-                items: vec![MathItem::Text {
-                    pos: pos2(0.0, -ascent),
-                    galley,
-                }],
-            }
-        }
+        MathNode::Operator(name) => measure_text(ui, name, GlyphStyle::UPRIGHT, size, color),
+        MathNode::Symbol { text, style, .. } => measure_text(ui, text, *style, size, color),
         MathNode::Fraction(numerator, denominator) => {
-            let axis = size * 0.28;
-            let gap = size * 0.1;
-            let rule = (size * 0.05).max(1.0);
-            let mut numerator = measure(ui, numerator, size * 0.92, color);
-            let mut denominator = measure(ui, denominator, size * 0.92, color);
-            let width = numerator.width.max(denominator.width) + size * 0.25;
-            numerator.translate(
-                (width - numerator.width) / 2.0,
-                -(axis + gap + numerator.descent),
-            );
-            denominator.translate(
-                (width - denominator.width) / 2.0,
-                -axis + gap + denominator.ascent,
-            );
-            let ascent = axis + gap + numerator.ascent + numerator.descent;
-            let descent = -axis + gap + denominator.ascent + denominator.descent;
-            let mut items = numerator.items;
-            items.extend(denominator.items);
-            items.push(MathItem::Rule {
-                rect: Rect::from_min_size(
-                    pos2(size * 0.05, -axis - rule / 2.0),
-                    vec2(width - size * 0.1, rule),
-                ),
-            });
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
+            measure_fraction(ui, numerator, denominator, size, color)
         }
-        MathNode::Sqrt(arg) => {
-            let mut inner = measure(ui, arg, size, color);
-            let pad = size * 0.12;
-            let target = inner.height() + pad;
-            // The radical glyph is scaled so it spans the radicand.
-            let probe = text_galley(ui, "√", size, color, GlyphStyle::UPRIGHT);
-            let (probe_ascent, probe_descent) = metrics(&probe);
-            let ratio = ((probe_ascent + probe_descent) / size).max(0.01);
-            let radical_size = (target / ratio).clamp(size * 0.8, size * 4.0);
-            let radical = text_galley(ui, "√", radical_size, color, GlyphStyle::UPRIGHT);
-            let (_, radical_descent) = metrics(&radical);
-            let glyph_width = radical.size().x * 0.8;
-            inner.translate(glyph_width, 0.0);
-            let width = glyph_width + inner.width;
-            let ascent = inner.ascent + pad;
-            let descent = inner.descent.max(radical_descent);
-            let mut items = vec![MathItem::Text {
-                pos: pos2(0.0, inner.descent - radical_descent),
-                galley: radical,
-            }];
-            items.extend(inner.items);
-            items.push(MathItem::Rule {
-                rect: Rect::from_min_size(
-                    pos2(glyph_width * 0.8, -ascent),
-                    vec2(width - glyph_width * 0.8, (size * 0.05).max(1.0)),
-                ),
-            });
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
-        }
-        MathNode::SqrtIndex { arg, index } => {
-            let mut inner = measure(ui, arg, size, color);
-            let pad = size * 0.12;
-            let target = inner.height() + pad;
-            let probe = text_galley(ui, "√", size, color, GlyphStyle::UPRIGHT);
-            let (probe_ascent, probe_descent) = metrics(&probe);
-            let ratio = ((probe_ascent + probe_descent) / size).max(0.01);
-            let radical_size = (target / ratio).clamp(size * 0.8, size * 4.0);
-            let radical = text_galley(ui, "√", radical_size, color, GlyphStyle::UPRIGHT);
-            let (_, radical_descent) = metrics(&radical);
-            let glyph_width = radical.size().x * 0.8;
-            inner.translate(glyph_width, 0.0);
-            let base_width = glyph_width + inner.width;
-            let base_ascent = inner.ascent + pad;
-            let base_descent = inner.descent.max(radical_descent);
-            let mut base_items = vec![MathItem::Text {
-                pos: pos2(0.0, inner.descent - radical_descent),
-                galley: radical,
-            }];
-            base_items.extend(inner.items);
-            base_items.push(MathItem::Rule {
-                rect: Rect::from_min_size(
-                    pos2(glyph_width * 0.8, -base_ascent),
-                    vec2(base_width - glyph_width * 0.8, (size * 0.05).max(1.0)),
-                ),
-            });
-            let mut index = measure(ui, index, size * 0.6, color);
-            let extra = (index.ascent * 0.65).max(size * 0.12);
-            let ascent = base_ascent + extra;
-            let descent = base_descent + extra;
-            let index_x = index.width * 0.65;
-            let index_baseline = -ascent + size * 0.02 + index.ascent;
-            index.translate(0.0, index_baseline);
-            let mut base = Measured {
-                width: base_width,
-                ascent: base_ascent,
-                descent: base_descent,
-                items: base_items,
-            };
-            base.translate(index_x, extra);
-            let mut items = base.items;
-            items.extend(index.items);
-            Measured {
-                width: index_x + base_width,
-                ascent,
-                descent,
-                items,
-            }
-        }
-        MathNode::Overline { body, under } => {
-            let inner = measure(ui, body, size, color);
-            let gap = size * 0.1;
-            let rule = (size * 0.05).max(1.0);
-            let width = inner.width;
-            let ascent = inner.ascent + if *under { 0.0 } else { gap + rule };
-            let descent = inner.descent + if *under { gap + rule } else { 0.0 };
-            let mut items = inner.items;
-            if *under {
-                items.push(MathItem::Rule {
-                    rect: Rect::from_min_size(pos2(0.0, inner.descent + gap), vec2(width, rule)),
-                });
-            } else {
-                items.push(MathItem::Rule {
-                    rect: Rect::from_min_size(
-                        pos2(0.0, -(inner.ascent + gap + rule)),
-                        vec2(width, rule),
-                    ),
-                });
-            }
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
-        }
-        MathNode::Accent { body, glyph } => {
-            let inner = measure(ui, body, size, color);
-            let accent_size = size * 0.8;
-            let accent = text_galley(ui, glyph, accent_size, color, GlyphStyle::UPRIGHT);
-            let (accent_ascent, accent_descent) = metrics(&accent);
-            let accent_width = accent.size().x;
-            let gap = size * 0.05;
-            let x = (inner.width - accent_width) / 2.0;
-            let mut items = inner.items;
-            items.push(MathItem::Text {
-                pos: pos2(x, -(inner.ascent + gap + accent_ascent + accent_descent)),
-                galley: accent,
-            });
-            Measured {
-                width: inner.width.max(accent_width),
-                ascent: inner.ascent + gap + accent_ascent + accent_descent,
-                descent: inner.descent,
-                items,
-            }
-        }
-        MathNode::Binom { top, bottom } => {
-            let inner_size = size * 0.92;
-            let gap = size * 0.08;
-            let mut top = measure(ui, top, inner_size, color);
-            let mut bottom = measure(ui, bottom, inner_size, color);
-            let width = top.width.max(bottom.width) + size * 0.15;
-            let content_height = top.height() + gap + bottom.height();
-            let axis = size * 0.28;
-            let ascent = content_height / 2.0 + axis;
-            let descent = (content_height - ascent).max(0.0);
-            top.translate((width - top.width) / 2.0, -ascent + top.ascent);
-            let bottom_top = -ascent + top.height() + gap;
-            bottom.translate((width - bottom.width) / 2.0, bottom_top + bottom.ascent);
-            let mut items = top.items;
-            items.extend(bottom.items);
-            let content = Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            };
-            wrap_delimiters(ui, content, Some("("), Some(")"), size, color)
-        }
+        MathNode::Sqrt(arg) => measure_radical(ui, arg, size, color),
+        MathNode::SqrtIndex { arg, index } => measure_sqrt_index(ui, arg, index, size, color),
+        MathNode::Overline { body, under } => measure_overline(ui, body, *under, size, color),
+        MathNode::Accent { body, glyph } => measure_accent(ui, body, glyph, size, color),
+        MathNode::Binom { top, bottom } => measure_binom(ui, top, bottom, size, color),
         MathNode::Stack {
             base,
             annotation,
             above,
-        } => {
-            let mut base = measure(ui, base, size, color);
-            let mut annotation = measure(ui, annotation, size * 0.7, color);
-            let gap = size * 0.1;
-            let width = base.width.max(annotation.width);
-            let (base_ascent, base_descent) = (base.ascent, base.descent);
-            let annotation_ascent = annotation.ascent;
-            let annotation_descent = annotation.descent;
-            let (ascent, descent, annotation_y) = if *above {
-                (
-                    base_ascent + gap + annotation_ascent + annotation_descent,
-                    base_descent,
-                    -(base_ascent + gap + annotation_descent),
-                )
-            } else {
-                (
-                    base_ascent,
-                    base_descent + gap + annotation_ascent + annotation_descent,
-                    base_descent + gap + annotation_ascent,
-                )
-            };
-            base.translate((width - base.width) / 2.0, 0.0);
-            annotation.translate((width - annotation.width) / 2.0, annotation_y);
-            let mut items = base.items;
-            items.extend(annotation.items);
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
-        }
+        } => measure_stack(ui, base, annotation, *above, size, color),
         MathNode::Phantom {
             body,
             keep_width,
@@ -1797,41 +1838,7 @@ fn measure(ui: &Ui, node: &MathNode, size: f32, color: Color32) -> Measured {
             row_gaps,
         } => measure_environment(ui, *kind, rows, row_gaps, size, color),
         MathNode::Script { base, sup, sub } => {
-            let base = measure(ui, base, size, color);
-            let (base_width, base_ascent, base_descent) = (base.width, base.ascent, base.descent);
-            let script_size = size * 0.7;
-            let sup = sup
-                .as_ref()
-                .map(|node| measure(ui, node, script_size, color));
-            let sub = sub
-                .as_ref()
-                .map(|node| measure(ui, node, script_size, color));
-            let script_width = sup
-                .as_ref()
-                .map_or(0.0, |sup| sup.width)
-                .max(sub.as_ref().map_or(0.0, |sub| sub.width));
-            let gap = size * 0.05;
-            let mut ascent = base_ascent;
-            let mut descent = base_descent;
-            let mut items = base.items;
-            if let Some(mut sup) = sup {
-                let dy = -(base_ascent * 0.5).max(size * 0.4) - sup.descent;
-                sup.translate(base_width + gap, dy);
-                ascent = ascent.max(sup.ascent - dy);
-                items.extend(sup.items);
-            }
-            if let Some(mut sub) = sub {
-                let dy = (base_descent * 0.5).max(size * 0.1) + sub.ascent;
-                sub.translate(base_width + gap, dy);
-                descent = descent.max(sub.descent + dy);
-                items.extend(sub.items);
-            }
-            Measured {
-                width: base_width + script_width + gap,
-                ascent,
-                descent,
-                items,
-            }
+            measure_script(ui, base, sup.as_deref(), sub.as_deref(), size, color)
         }
     }
 }
