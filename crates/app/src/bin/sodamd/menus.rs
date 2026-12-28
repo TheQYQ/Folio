@@ -333,6 +333,193 @@ pub(crate) fn menu_separator(ui: &mut Ui) {
     ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
 }
 
+const CONTEXT_MENU_WIDTH: f32 = 220.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContextSubmenu {
+    Insert,
+    Format,
+    Table,
+}
+
+#[derive(Clone)]
+struct ContextSubmenuState {
+    menu_pos: egui::Pos2,
+    open: Option<ContextSubmenu>,
+}
+
+enum ContextAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Image,
+    Cmd(Command),
+}
+
+/// Paints a fixed-width context menu frame with the standard row spacing.
+fn context_menu_frame(ui: &mut Ui, tokens: &Tokens, add: impl FnOnce(&mut Ui)) {
+    style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+        ui.set_min_width(CONTEXT_MENU_WIDTH);
+        ui.set_max_width(CONTEXT_MENU_WIDTH);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui);
+    });
+}
+
+/// Adds one enabled/disabled context row; hovering it closes any open
+/// submenu and a click reports `true`.
+fn context_item_clicked(
+    ui: &mut Ui,
+    label: &str,
+    shortcut: &str,
+    enabled: bool,
+    open: &mut Option<ContextSubmenu>,
+) -> bool {
+    let response = ui.add_enabled(enabled, menu_item(label, shortcut).keep_open());
+    if response.hovered() {
+        *open = None;
+    }
+    response.clicked()
+}
+
+/// Adds a context row that opens a submenu, remembering its rect for the
+/// submenu's placement.
+fn context_submenu_trigger(
+    ui: &mut Ui,
+    label: &str,
+    sub: ContextSubmenu,
+    open: &mut Option<ContextSubmenu>,
+    trigger_rect: &mut Option<egui::Rect>,
+    readonly: bool,
+) {
+    let response = ui.add(menu_item(label, "▸").active(*open == Some(sub)).keep_open());
+    if !readonly && (response.hovered() || response.clicked()) {
+        *open = Some(sub);
+    }
+    if *open == Some(sub) {
+        *trigger_rect = Some(response.rect);
+    }
+}
+
+/// Draws the rows of one context submenu and returns the clicked action.
+fn context_submenu_body(
+    ui: &mut Ui,
+    s: &crate::i18n::Strings,
+    sub: ContextSubmenu,
+) -> Option<ContextAction> {
+    let mut action = None;
+    match sub {
+        ContextSubmenu::Insert => {
+            if ui
+                .add(menu_item(s.item_table, "").marker("T").keep_open())
+                .clicked()
+            {
+                action = Some(ContextAction::Cmd(Command::Table));
+            }
+            if ui
+                .add(menu_item(s.item_code_block, "").marker("</>").keep_open())
+                .clicked()
+            {
+                action = Some(ContextAction::Cmd(Command::CodeBlock));
+            }
+            if ui
+                .add(
+                    menu_item(s.item_math_block, "Ctrl+Shift+M")
+                        .marker("$$")
+                        .keep_open(),
+                )
+                .clicked()
+            {
+                action = Some(ContextAction::Cmd(Command::MathBlock));
+            }
+            if ui
+                .add(menu_item(s.item_image, "").marker("img").keep_open())
+                .clicked()
+            {
+                action = Some(ContextAction::Image);
+            }
+            if ui
+                .add(
+                    menu_item(s.item_horizontal_rule, "")
+                        .marker("---")
+                        .keep_open(),
+                )
+                .clicked()
+            {
+                action = Some(ContextAction::Cmd(Command::HorizontalRule));
+            }
+            menu_separator(ui);
+            for level in 1..=3u8 {
+                let label = s.heading(level);
+                if ui
+                    .add(
+                        menu_item(&label, "")
+                            .marker(HEADING_MARKERS[level as usize - 1])
+                            .keep_open(),
+                    )
+                    .clicked()
+                {
+                    action = Some(ContextAction::Cmd(Command::Heading(level)));
+                }
+            }
+            for (label, cmd, marker) in [
+                (s.item_bullet_list, Command::BulletList, "•"),
+                (s.item_ordered_list, Command::OrderedList, "1."),
+                (s.item_task_list, Command::TaskList, "[ ]"),
+                (s.item_block_quote, Command::BlockQuote, ">"),
+            ] {
+                if ui
+                    .add(menu_item(label, "").marker(marker).keep_open())
+                    .clicked()
+                {
+                    action = Some(ContextAction::Cmd(cmd));
+                }
+            }
+        }
+        ContextSubmenu::Format => {
+            for (label, shortcut, marker, cmd) in [
+                (s.item_bold, "Ctrl+B", "B", Command::Bold),
+                (s.item_italic, "Ctrl+I", "I", Command::Italic),
+                (s.item_inline_code, "", "</>", Command::InlineCode),
+                (s.item_strikethrough, "", "S", Command::Strikethrough),
+                (s.item_inline_math, "", "$$", Command::InlineMath),
+                (s.item_link, "Ctrl+K", "→", Command::Link),
+            ] {
+                if ui
+                    .add(menu_item(label, shortcut).marker(marker).keep_open())
+                    .clicked()
+                {
+                    action = Some(ContextAction::Cmd(cmd));
+                }
+            }
+        }
+        ContextSubmenu::Table => {
+            for (label, cmd) in [
+                (s.item_table_row, Command::TableRow),
+                (s.item_table_column, Command::TableColumn),
+                (s.item_table_row_delete, Command::TableRowDelete),
+                (s.item_table_column_delete, Command::TableColumnDelete),
+            ] {
+                if ui.add(menu_item(label, "").keep_open()).clicked() {
+                    action = Some(ContextAction::Cmd(cmd));
+                }
+            }
+            menu_separator(ui);
+            for (label, cmd) in [
+                (s.item_align_left, Command::AlignLeft),
+                (s.item_align_center, Command::AlignCenter),
+                (s.item_align_right, Command::AlignRight),
+            ] {
+                if ui.add(menu_item(label, "").keep_open()).clicked() {
+                    action = Some(ContextAction::Cmd(cmd));
+                }
+            }
+        }
+    }
+    action
+}
+
 /// A toggling menu entry: a plain check mark in the gutter when `checked`,
 /// with no box around it. Returns whether it was clicked.
 fn check_item(ui: &mut Ui, checked: bool, label: &str, shortcut: &str) -> bool {
@@ -836,18 +1023,6 @@ impl Shell {
 
     /// Context menu shown on right-click inside the editor pane.
     pub(crate) fn editor_context_menu(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        const CONTEXT_MENU_WIDTH: f32 = 220.0;
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum ContextSubmenu {
-            Insert,
-            Format,
-            Table,
-        }
-        #[derive(Clone)]
-        struct ContextSubmenuState {
-            menu_pos: egui::Pos2,
-            open: Option<ContextSubmenu>,
-        }
         let submenu_state_id = egui::Id::new("editor-context-submenu");
 
         let Some(pos) = self.editor_menu else {
@@ -863,15 +1038,6 @@ impl Shell {
             self.editor_menu = None;
             ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
             return;
-        }
-
-        enum EditorMenuAction {
-            Cut,
-            Copy,
-            Paste,
-            SelectAll,
-            Image,
-            Cmd(Command),
         }
 
         let s = strings(self.lang);
@@ -898,82 +1064,53 @@ impl Shell {
             .fixed_pos(pos)
             .constrain(true)
             .show(ctx, |ui| {
-                style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
-                    ui.set_min_width(CONTEXT_MENU_WIDTH);
-                    ui.set_max_width(CONTEXT_MENU_WIDTH);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let cut = ui.add_enabled(
+                context_menu_frame(ui, tokens, |ui| {
+                    if context_item_clicked(
+                        ui,
+                        s.item_cut,
+                        "Ctrl+X",
                         !readonly && has_selection,
-                        menu_item(s.item_cut, "Ctrl+X").keep_open(),
-                    );
-                    if cut.hovered() {
-                        open = None;
+                        &mut open,
+                    ) {
+                        action = Some(ContextAction::Cut);
                     }
-                    if cut.clicked() {
-                        action = Some(EditorMenuAction::Cut);
+                    if context_item_clicked(ui, s.item_copy, "Ctrl+C", has_selection, &mut open) {
+                        action = Some(ContextAction::Copy);
                     }
-                    let copy =
-                        ui.add_enabled(has_selection, menu_item(s.item_copy, "Ctrl+C").keep_open());
-                    if copy.hovered() {
-                        open = None;
+                    if context_item_clicked(ui, s.item_paste, "Ctrl+V", !readonly, &mut open) {
+                        action = Some(ContextAction::Paste);
                     }
-                    if copy.clicked() {
-                        action = Some(EditorMenuAction::Copy);
-                    }
-                    let paste =
-                        ui.add_enabled(!readonly, menu_item(s.item_paste, "Ctrl+V").keep_open());
-                    if paste.hovered() {
-                        open = None;
-                    }
-                    if paste.clicked() {
-                        action = Some(EditorMenuAction::Paste);
-                    }
-                    let select_all = ui.add(menu_item(s.item_select_all, "Ctrl+A").keep_open());
-                    if select_all.hovered() {
-                        open = None;
-                    }
-                    if select_all.clicked() {
-                        action = Some(EditorMenuAction::SelectAll);
+                    if context_item_clicked(ui, s.item_select_all, "Ctrl+A", true, &mut open) {
+                        action = Some(ContextAction::SelectAll);
                     }
                     menu_separator(ui);
                     ui.add_enabled_ui(!readonly, |ui| {
-                        let insert_resp = ui.add(
-                            menu_item(s.menu_insert, "▸")
-                                .active(open == Some(ContextSubmenu::Insert))
-                                .keep_open(),
+                        context_submenu_trigger(
+                            ui,
+                            s.menu_insert,
+                            ContextSubmenu::Insert,
+                            &mut open,
+                            &mut trigger_rect,
+                            readonly,
                         );
-                        if !readonly && (insert_resp.hovered() || insert_resp.clicked()) {
-                            open = Some(ContextSubmenu::Insert);
-                        }
-                        if open == Some(ContextSubmenu::Insert) {
-                            trigger_rect = Some(insert_resp.rect);
-                        }
-
-                        let format_resp = ui.add(
-                            menu_item(s.menu_format, "▸")
-                                .active(open == Some(ContextSubmenu::Format))
-                                .keep_open(),
+                        context_submenu_trigger(
+                            ui,
+                            s.menu_format,
+                            ContextSubmenu::Format,
+                            &mut open,
+                            &mut trigger_rect,
+                            readonly,
                         );
-                        if !readonly && (format_resp.hovered() || format_resp.clicked()) {
-                            open = Some(ContextSubmenu::Format);
-                        }
-                        if open == Some(ContextSubmenu::Format) {
-                            trigger_rect = Some(format_resp.rect);
-                        }
-
                         if in_table {
                             menu_separator(ui);
-                            let table_resp = ui.add(
-                                menu_item(s.item_table, "▸")
-                                    .active(open == Some(ContextSubmenu::Table))
-                                    .keep_open(),
+                            context_submenu_trigger(
+                                ui,
+                                s.item_table,
+                                ContextSubmenu::Table,
+                                &mut open,
+                                &mut trigger_rect,
+                                readonly,
                             );
-                            if !readonly && (table_resp.hovered() || table_resp.clicked()) {
-                                open = Some(ContextSubmenu::Table);
-                            }
-                            if open == Some(ContextSubmenu::Table) {
-                                trigger_rect = Some(table_resp.rect);
-                            }
                         }
                     });
                 });
@@ -996,119 +1133,8 @@ impl Shell {
                 .fixed_pos(egui::pos2(sub_x, sub_y))
                 .constrain(true)
                 .show(ctx, |ui| {
-                    style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
-                        ui.set_min_width(CONTEXT_MENU_WIDTH);
-                        ui.set_max_width(CONTEXT_MENU_WIDTH);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        match sub {
-                            ContextSubmenu::Insert => {
-                                if ui
-                                    .add(menu_item(s.item_table, "").marker("T").keep_open())
-                                    .clicked()
-                                {
-                                    action = Some(EditorMenuAction::Cmd(Command::Table));
-                                }
-                                if ui
-                                    .add(menu_item(s.item_code_block, "").marker("</>").keep_open())
-                                    .clicked()
-                                {
-                                    action = Some(EditorMenuAction::Cmd(Command::CodeBlock));
-                                }
-                                if ui
-                                    .add(
-                                        menu_item(s.item_math_block, "Ctrl+Shift+M")
-                                            .marker("$$")
-                                            .keep_open(),
-                                    )
-                                    .clicked()
-                                {
-                                    action = Some(EditorMenuAction::Cmd(Command::MathBlock));
-                                }
-                                if ui
-                                    .add(menu_item(s.item_image, "").marker("img").keep_open())
-                                    .clicked()
-                                {
-                                    action = Some(EditorMenuAction::Image);
-                                }
-                                if ui
-                                    .add(
-                                        menu_item(s.item_horizontal_rule, "")
-                                            .marker("---")
-                                            .keep_open(),
-                                    )
-                                    .clicked()
-                                {
-                                    action = Some(EditorMenuAction::Cmd(Command::HorizontalRule));
-                                }
-                                menu_separator(ui);
-                                for level in 1..=3u8 {
-                                    let label = s.heading(level);
-                                    if ui
-                                        .add(
-                                            menu_item(&label, "")
-                                                .marker(HEADING_MARKERS[level as usize - 1])
-                                                .keep_open(),
-                                        )
-                                        .clicked()
-                                    {
-                                        action =
-                                            Some(EditorMenuAction::Cmd(Command::Heading(level)));
-                                    }
-                                }
-                                for (label, cmd, marker) in [
-                                    (s.item_bullet_list, Command::BulletList, "•"),
-                                    (s.item_ordered_list, Command::OrderedList, "1."),
-                                    (s.item_task_list, Command::TaskList, "[ ]"),
-                                    (s.item_block_quote, Command::BlockQuote, ">"),
-                                ] {
-                                    if ui
-                                        .add(menu_item(label, "").marker(marker).keep_open())
-                                        .clicked()
-                                    {
-                                        action = Some(EditorMenuAction::Cmd(cmd));
-                                    }
-                                }
-                            }
-                            ContextSubmenu::Format => {
-                                for (label, shortcut, marker, cmd) in [
-                                    (s.item_bold, "Ctrl+B", "B", Command::Bold),
-                                    (s.item_italic, "Ctrl+I", "I", Command::Italic),
-                                    (s.item_inline_code, "", "</>", Command::InlineCode),
-                                    (s.item_strikethrough, "", "S", Command::Strikethrough),
-                                    (s.item_inline_math, "", "$$", Command::InlineMath),
-                                    (s.item_link, "Ctrl+K", "→", Command::Link),
-                                ] {
-                                    if ui
-                                        .add(menu_item(label, shortcut).marker(marker).keep_open())
-                                        .clicked()
-                                    {
-                                        action = Some(EditorMenuAction::Cmd(cmd));
-                                    }
-                                }
-                            }
-                            ContextSubmenu::Table => {
-                                for (label, cmd) in [
-                                    (s.item_table_row, Command::TableRow),
-                                    (s.item_table_column, Command::TableColumn),
-                                    (s.item_table_row_delete, Command::TableRowDelete),
-                                    (s.item_table_column_delete, Command::TableColumnDelete),
-                                ] {
-                                    if ui.add(menu_item(label, "").keep_open()).clicked() {
-                                        action = Some(EditorMenuAction::Cmd(cmd));
-                                    }
-                                }
-                                menu_separator(ui);
-                                for (label, cmd) in [
-                                    (s.item_align_left, Command::AlignLeft),
-                                    (s.item_align_center, Command::AlignCenter),
-                                    (s.item_align_right, Command::AlignRight),
-                                ] {
-                                    if ui.add(menu_item(label, "").keep_open()).clicked() {
-                                        action = Some(EditorMenuAction::Cmd(cmd));
-                                    }
-                                }
-                            }
-                        }
+                    context_menu_frame(ui, tokens, |ui| {
+                        action = context_submenu_body(ui, s, sub);
                     });
                 });
         }
@@ -1117,12 +1143,12 @@ impl Shell {
             self.editor_menu = None;
             ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
             match action {
-                EditorMenuAction::Cut => self.copy_selection(ctx, true),
-                EditorMenuAction::Copy => self.copy_selection(ctx, false),
-                EditorMenuAction::Paste => self.paste_clipboard(ctx),
-                EditorMenuAction::SelectAll => self.select_all(ctx),
-                EditorMenuAction::Image => self.insert_image(ctx),
-                EditorMenuAction::Cmd(cmd) => self.run_command(cmd, ctx),
+                ContextAction::Cut => self.copy_selection(ctx, true),
+                ContextAction::Copy => self.copy_selection(ctx, false),
+                ContextAction::Paste => self.paste_clipboard(ctx),
+                ContextAction::SelectAll => self.select_all(ctx),
+                ContextAction::Image => self.insert_image(ctx),
+                ContextAction::Cmd(cmd) => self.run_command(cmd, ctx),
             }
             return;
         }
