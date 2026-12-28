@@ -55,6 +55,8 @@ pub struct Strings {
     pub item_compile_latex: &'static str,
     pub latex_filter: &'static str,
     pub print_failed: &'static str,
+    /// Title of the native dialog shown when the graphics renderer fails to start.
+    pub startup_error_title: &'static str,
     pub item_close_tab: &'static str,
     /// Close action label for the tab context menu.
     pub item_close_others: &'static str,
@@ -376,6 +378,14 @@ impl Strings {
         }
     }
 
+    /// Message shown in a native dialog if the graphics backend cannot start.
+    pub fn startup_error_body(&self, error: &str) -> String {
+        match self.lang {
+            Lang::En => format!("Unable to initialize the graphics renderer.\n\nDetails: {error}"),
+            Lang::Zh => format!("无法初始化图形渲染器。\n\n错误详情：{error}"),
+        }
+    }
+
     /// Explains which local image references could not be embedded after an
     /// HTML export succeeded with warnings.
     pub fn html_missing_images(&self, missing: &[String]) -> String {
@@ -521,6 +531,7 @@ pub static EN: Strings = Strings {
     item_compile_latex: "Compile LaTeX Document",
     latex_filter: "LaTeX",
     print_failed: "The system could not send this PDF to a printer. Export the PDF and print it from a PDF reader.",
+    startup_error_title: "SodaMD failed to start",
     item_close_tab: "Close Tab",
     item_close_others: "Close Others",
     item_close_saved: "Close Saved",
@@ -751,6 +762,7 @@ pub static ZH: Strings = Strings {
     item_compile_latex: "编译 LaTeX 文档",
     latex_filter: "LaTeX",
     print_failed: "系统无法将 PDF 发送到打印机。请导出 PDF 后用 PDF 阅读器打印。",
+    startup_error_title: "SodaMD 启动失败",
     item_close_tab: "关闭标签页",
     item_close_others: "关闭其他标签页",
     item_close_saved: "关闭已保存标签页",
@@ -1056,5 +1068,8 @@ mod tests {
         assert!(!en.searching.is_empty() && !zh.searching.is_empty());
         assert!(!en.exporting_pdf.is_empty() && !zh.exporting_pdf.is_empty());
         assert!(!en.scanning_assets.is_empty() && !zh.scanning_assets.is_empty());
+        assert_ne!(en.startup_error_title, zh.startup_error_title);
+        assert!(en.startup_error_body("boom").contains("boom"));
+        assert!(zh.startup_error_body("boom").contains("boom"));
     }
 }
