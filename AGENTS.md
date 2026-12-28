@@ -16,7 +16,7 @@ SodaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支�
 
 - 不引入 Chromium / Electron：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/sodamd/`）。
 - 不引入 GPL 依赖：第三方依赖只用 `deny.toml` 允许的宽松许可（MIT、Apache-2.0、BSD、MPL-2.0、BSL-1.0 等）；项目自身采用 MITNC-1.0（非 OSI 开源许可，见 `LICENSE`）。
-- GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 664/672（98.81%）。
+- GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 672/672（100%）。
 - 四道门禁（fmt / clippy / test / build）必须全绿才能交付。
 
 技术栈：Rust 2024 edition · egui/eframe 0.29 · pulldown-cmark 0.13 · syntect 5 ·
@@ -47,12 +47,12 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 | `document` | Markdown 块树（`Block`，只供 GFM 一致性语料）、版本历史（磁盘快照）、大纲（heading 提取）；**不是**编辑器的运行时模型 |
 | `markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性语料 |
 | `fs` | 编码检测、原子写、文件监听（notify）、目录树操作 |
-| `theme` | 设计 token `Tokens`（亮暗两套基础外观，界面所有颜色/字号/间距的来源）；`Theme` 是各预设的编辑器调色板，由 build.rs 从 `assets/themes/*.theme.css` 生成 65 个，并经 `Theme::tokens()` 派生对应的 `Tokens` |
+| `theme` | 设计 token `Tokens`（亮暗两套基础外观，界面所有颜色/字号/间距的来源）；`Theme` 是各预设的编辑器调色板，由 build.rs 从含 `--editorBgColor:` 的 32 个 `assets/themes/*.theme.css` 生成，并经 `Theme::tokens()` 派生对应的 `Tokens`；31 个 Prism 语法主题与 2 个导出样式保留为源文件，不进入主题菜单 |
 | `config` | 设置持久化（`%APPDATA%\sodamd\preferences.json`） |
 
 - 依赖方向保持单向：`app` → 其余全部；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
 - 数据流（运行时）：磁盘文件 → `fs`（检测/读取）→ `Tab.text`（编辑器唯一真源）→ `editor::markdown::spans`（pulldown-cmark 的字节区间 + 样式标志）→ `editor::layout`（LayoutJob / Galley）→ `app`（绘制、编辑与消息）。
-- `document::Block` 块树**不在编辑路径上**：它只支撑 GFM 一致性语料（`crates/markdown/tests/conformance.rs` 的块树往返 672/672），app 侧只用 `document` 的 `history` 与 `outline`。撤销/重做由 egui 的 `TextEdit` undoer 承担，不在 `document` 里。
+- `document::Block` 块树**不在编辑路径上**：它只支撑 GFM 一致性语料（`crates/markdown/tests/conformance.rs` 的块树往返 672/672），app 侧只用 `document` 的 `history` 与 `outline`。块视图的撤销/重做由 app 编辑器维护的 `DocumentHistory`（`editor/history.rs`）承担，source 模式由 egui `TextEdit` undoer 承担，不在 `document` 里。
 - 所有 UI 状态集中在 `Shell` 结构体，`update()` 是唯一的帧入口；面板按职责拆在 `crates/app/src/bin/sodamd/` 的模块里。
 - 浮层（下拉菜单、对话框、命令面板）叠在正文之上，**不挤压**正文布局。
 - 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/sodamd/chrome.rs` 里的 Win32 调用
@@ -89,7 +89,7 @@ cargo test --workspace
 - 有 warning 就修，不要用 `#[allow]` 绕过（除非附注释说明理由）。
 - 报告门禁时必须给退出码，也要明说哪一门没跑。
 - 构建前先关掉正在运行的 `sodamd.exe`，否则 Windows 文件锁会报 `拒绝访问 (os error 5)`。
-- CI（`.github/workflows/ci.yml`）在 ubuntu 上跑 fmt，在 ubuntu 与 windows 上跑 clippy / test / build，并额外运行 `--locked` 的 release 测试、rustdoc（`-D warnings`）、MSRV 1.98、未使用依赖、actionlint、行覆盖率（≥75%）、依赖审计/许可证检查与 Windows 安装包干跑；`main` 的必需检查是聚合的 `CI gate`。CI 红与本地门禁红同等对待。
+- CI（`.github/workflows/ci.yml`）在 ubuntu 上跑 fmt，在 ubuntu 与 windows 上跑 clippy / test / build，并额外运行 `--locked` 的 release 测试、rustdoc（`-D warnings`）、MSRV 1.98、未使用依赖、actionlint、行覆盖率（≥76%）、依赖审计/许可证检查与 Windows 安装包干跑；`main` 的必需检查是聚合的 `CI gate`。CI 红与本地门禁红同等对待。
 - 依赖审计基线在 `deny.toml` 与 `.cargo/audit.toml`；新增漏洞忽略项必须写明原因并同步两处，unmaintained 忽略项只记入 `deny.toml`。
 
 ## 5. 开发流程
@@ -124,6 +124,7 @@ cargo test --workspace
 改动类型 → 先看哪里（路径相对仓库根目录）：
 
 - 应用壳各模块 → `crates/app/src/bin/sodamd/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`，模态对话框与浮层窗口在 `dialogs.rs`，菜单栏与菜单在 `menus.rs`，编辑器在 `editor/`（绘制 `view.rs`、装饰 `decorations.rs`、列布局 `layout.rs`）
+- LaTeX/TeX Live 集成（外部工具检测、公式编译缓存、`.tex` 文档编译、异步服务）→ `crates/app/src/bin/sodamd/tex/`
 - 设计 token（亮暗两套的颜色/字号/间距）→ `crates/theme/src/lib.rs` 的 `Tokens`
 - 界面文案、中英文 → `crates/app/src/i18n.rs`（字段 + `EN`/`ZH` 两份静态表）
 - 一致性块树 → `crates/document/src/lib.rs`；大纲 → `outline.rs`；版本历史 → `history.rs`（编辑器 undo/redo 用 egui 的 `TextEdit` undoer，在 `crates/app/src/bin/sodamd/editor/view.rs`）
@@ -137,9 +138,11 @@ cargo test --workspace
 - **下拉不挤压正文**：菜单/对话框叠在正文之上；下拉项有自己的内边距，自动化点击要落在按钮中心而不是菜单边框上。
 - **丢数据路径**：关标签、关窗口、删除文件、重载被外部修改的标签都必须过未保存对话框（`Pending` 统一处理）；打开文件会新开或切到已有标签，不替换当前标签。
 - **配置目录**：Rust 版是 `%APPDATA%\sodamd`；`%APPDATA%\colamd` 属于原版 Electron 应用，绝不能覆盖。
-- **主题数量**：65 个预设由 `build.rs` 从 `assets/themes/` 生成（另有手写 Light/Dark）；移动/删除该目录会让生成的预设减少或归零，普通构建只发 `cargo:warning`，但 `cargo test` 会因 65 个预设的断言失败。
+- **主题数量**：32 个编辑器主题预设由 `build.rs` 从 `assets/themes/` 中含 `--editorBgColor:` 的文件生成（另有手写 Light/Dark，共 34 个）；31 个 Prism 语法主题与 2 个导出样式只保留为源文件。移动/删除 `assets/themes/` 会让生成的预设减少或归零，普通构建只发 `cargo:warning`，但 `cargo test` 会因 32 个编辑器预设的断言失败。
 - **GUI 自动化（本机）**：窗口坐标每次启动都变（先 `GetWindowRect`）；中文 IME 激活时 `SendKeys` 输入不可靠（用剪贴板粘贴）；截图用 Pillow `ImageGrab` 按窗口矩形；bash 单行命令里的 `$` 会被吞，PowerShell 脚本要写成 `.ps1` 文件执行。
 - **构建前关程序**：见第 4 节，Windows 会锁住 exe。
+- **行尾假阳性**：本机 `core.autocrlf=true`（检出为 CRLF），而 `.editorconfig` 要求 LF；被工具以 LF 重写的文件会被 `git status` 标成已修改，但 `git diff` 为空（索引按文件大小判断，LF 比 CRLF 每行少 1 字节）。`git diff` 确认为空后，对该路径 `git add` 只刷新索引里的缓存大小，不会暂存任何内容。
+- **实机验证可用**：本机能启动原生 `egui_glow` 窗口（2026-12-26 实测）；用 `SODAMD_CONFIG_DIR` 指向临时目录启动，就不会改动真实的 `preferences.json`。
 
 ## 9. Git 与多会话安全
 
@@ -158,6 +161,7 @@ cargo test --workspace
 2. 改动和提交留在该分支；完成后把分支合并回 `develop`，在 `develop` 上确认合并无误并通过四道门禁。
 3. `develop` 验证通过后，再把 `develop` 合并回 `main`；在 `develop` 合并验证前不得合并到 `main`。
 4. `main` 和 `develop` 只接收经过验证的合并，不绕过 `develop` 直接向 `main` 合并。
+5. GitHub 上的 `main` 受分支保护，直推会被拒绝（"Changes must be made through a pull request"）：本地合并后还要从 `develop` 向 `main` 开 PR，等必需检查 `CI gate` 通过再合并；`develop` 可以直推。
 
 ## 10. 团队与协作
 

@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    Color32, FontFamily, FontId, Galley, Painter, Pos2, Rect, Ui, Vec2, pos2, vec2,
+    Color32, FontFamily, FontId, Galley, Painter, Pos2, Rect, TextureHandle, Ui, Vec2, pos2, vec2,
 };
+
+use crate::tex::service::{FormulaLookup, TexService};
 
 /// A parsed formula.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +52,27 @@ enum MathNode {
     Binom {
         top: Box<MathNode>,
         bottom: Box<MathNode>,
+    },
+    /// `\overset`, `\underset` and `\stackrel`: an annotation placed above or
+    /// below a base.
+    Stack {
+        base: Box<MathNode>,
+        annotation: Box<MathNode>,
+        above: bool,
+    },
+    /// `\phantom`, `\hphantom` and `\vphantom`: reserve some or all of the
+    /// body's box without painting it.
+    Phantom {
+        body: Box<MathNode>,
+        keep_width: bool,
+        keep_height: bool,
+    },
+    /// `\smash` (optionally `[t]`/`[b]`): paint the body without letting the
+    /// selected sides contribute to the surrounding line box.
+    Smash {
+        body: Box<MathNode>,
+        keep_ascent: bool,
+        keep_descent: bool,
     },
     Environment {
         kind: EnvKind,
@@ -102,14 +125,24 @@ enum ColumnAlign {
 
 /// One thing a formula paints, in formula-local coordinates: `y = 0` is the
 /// formula's baseline.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum MathItem {
-    Text { pos: Pos2, galley: Arc<Galley> },
-    Rule { rect: Rect },
+    Text {
+        pos: Pos2,
+        galley: Arc<Galley>,
+    },
+    Rule {
+        rect: Rect,
+    },
+    /// A pre-rendered TeX Live formula texture, already colored for the theme.
+    Image {
+        texture: TextureHandle,
+        rect: Rect,
+    },
 }
 
 /// A formula's measured size and what to paint for it.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct MathLayout {
     pub size: Vec2,
     /// The distance from the top of the box to the formula's baseline.
@@ -146,8 +179,49 @@ pub fn paint(painter: &Painter, origin: Pos2, layout: &MathLayout, color: Color3
             MathItem::Rule { rect } => {
                 painter.rect_filled(rect.translate(origin.to_vec2()), 0.0, color);
             }
+            MathItem::Image { texture, rect } => {
+                painter.image(
+                    texture.id(),
+                    rect.translate(origin.to_vec2()),
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
         }
     }
+}
+
+/// Builds a layout for a ready TeX Live formula asset at `size` points.
+pub fn formula_layout(
+    texture: TextureHandle,
+    metrics: crate::tex::formula::FormulaMetrics,
+    size: f32,
+) -> MathLayout {
+    let (width, height) = metrics.size_at(size);
+    MathLayout {
+        size: vec2(width, height),
+        baseline: (metrics.height_em - metrics.depth_em) * size,
+        items: vec![MathItem::Image {
+            texture,
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(width, height)),
+        }],
+    }
+}
+
+/// Prefers a ready TeX Live asset, falling back to the built-in subset while
+/// loading, when TeX Live is missing, or after a TeX error.
+pub fn layout_preferring_tex(
+    ui: &Ui,
+    tex_service: &mut TexService,
+    tex: &str,
+    display: bool,
+    size: f32,
+    color: Color32,
+) -> Option<MathLayout> {
+    if let FormulaLookup::Ready(asset) = tex_service.resolve(ui.ctx(), tex, display, color) {
+        return Some(formula_layout(asset.texture, asset.metrics, size));
+    }
+    layout(ui, tex, size, color)
 }
 
 /// Parses a formula's TeX source.
@@ -324,10 +398,62 @@ impl Parser {
             return self.expand_macro(&def);
         }
         Some(match name {
-            "frac" => {
+            "frac" | "dfrac" => {
                 let numerator = self.group()?;
                 let denominator = self.group()?;
                 MathNode::Fraction(Box::new(numerator), Box::new(denominator))
+            }
+            "overset" | "underset" | "stackrel" => {
+                let annotation = self.group()?;
+                let base = self.group()?;
+                MathNode::Stack {
+                    base: Box::new(base),
+                    annotation: Box::new(annotation),
+                    above: name != "underset",
+                }
+            }
+            "phantom" | "hphantom" | "vphantom" => {
+                let body = self.group()?;
+                MathNode::Phantom {
+                    body: Box::new(body),
+                    keep_width: name != "vphantom",
+                    keep_height: name != "hphantom",
+                }
+            }
+            "smash" => {
+                let save = self.at;
+                self.skip_spaces();
+                let (keep_ascent, keep_descent) = if self.peek() == Some('[') {
+                    let raw = self.take_raw_delimited('[', ']')?;
+                    match raw.trim() {
+                        "t" => (true, false),
+                        "b" => (false, true),
+                        _ => return None,
+                    }
+                } else {
+                    self.at = save;
+                    (false, false)
+                };
+                MathNode::Smash {
+                    body: Box::new(self.group()?),
+                    keep_ascent,
+                    keep_descent,
+                }
+            }
+            "substack" => {
+                let raw = self.read_raw_group()?;
+                let rows = split_rows(&raw)?
+                    .into_iter()
+                    .map(|row| {
+                        parse_fragment(&row, Rc::clone(&self.env), self.depth)
+                            .map(|node| vec![node])
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                MathNode::Environment {
+                    kind: EnvKind::Gathered,
+                    rows,
+                    row_gaps: Vec::new(),
+                }
             }
             "binom" | "dbinom" | "tbinom" => {
                 let top = self.group()?;
@@ -370,13 +496,15 @@ impl Parser {
             "breve" => self.accent("˘")?,
             "acute" => self.accent("´")?,
             "grave" => self.accent("`")?,
-            "text" | "mathrm" | "operatorname" | "mathsf" => restyle(self.group()?, upright_style),
-            "mathbf" => restyle(self.group()?, bold_upright_style),
+            "text" | "mathrm" | "operatorname" | "mathsf" | "textrm" | "textnormal" => {
+                restyle(self.group()?, upright_style)
+            }
+            "mathbf" | "textbf" => restyle(self.group()?, bold_upright_style),
             "mathbb" => restyle(self.group()?, blackboard_style),
             "mathcal" => restyle(self.group()?, script_style),
-            "mathit" => restyle(self.group()?, italic_style),
+            "mathit" | "textit" => restyle(self.group()?, italic_style),
             "boldsymbol" => restyle(self.group()?, bold_style),
-            "mathtt" => restyle(self.group()?, mono_style),
+            "mathtt" | "texttt" => restyle(self.group()?, mono_style),
             "begin" => {
                 let raw = self.read_raw_group()?;
                 let env_name = raw.trim();
@@ -917,6 +1045,33 @@ fn restyle(node: MathNode, transform: fn(GlyphStyle) -> GlyphStyle) -> MathNode 
             top: Box::new(restyle(*top, transform)),
             bottom: Box::new(restyle(*bottom, transform)),
         },
+        MathNode::Stack {
+            base,
+            annotation,
+            above,
+        } => MathNode::Stack {
+            base: Box::new(restyle(*base, transform)),
+            annotation: Box::new(restyle(*annotation, transform)),
+            above,
+        },
+        MathNode::Phantom {
+            body,
+            keep_width,
+            keep_height,
+        } => MathNode::Phantom {
+            body: Box::new(restyle(*body, transform)),
+            keep_width,
+            keep_height,
+        },
+        MathNode::Smash {
+            body,
+            keep_ascent,
+            keep_descent,
+        } => MathNode::Smash {
+            body: Box::new(restyle(*body, transform)),
+            keep_ascent,
+            keep_descent,
+        },
         MathNode::Environment {
             kind,
             rows,
@@ -956,6 +1111,54 @@ fn command_at(chars: &[char], at: usize) -> (String, usize) {
         i += 1;
     }
     (name, i.min(chars.len()))
+}
+
+/// Splits a `\substack` body at top-level `\\` commands, leaving nested
+/// braces and environments together.
+fn split_rows(raw: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut rows = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    let mut braces = 0usize;
+    let mut environments = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '{' => {
+                braces += 1;
+                index += 1;
+            }
+            '}' => {
+                braces = braces.checked_sub(1)?;
+                index += 1;
+            }
+            '\\' => {
+                let (command, after) = command_at(&chars, index);
+                if command == "\\" && braces == 0 && environments == 0 {
+                    rows.push(chars[start..index].iter().collect());
+                    index = after;
+                    if chars.get(index) == Some(&'*') {
+                        index += 1;
+                    }
+                    start = index;
+                } else if command == "begin" {
+                    environments += 1;
+                    index = after;
+                } else if command == "end" {
+                    environments = environments.checked_sub(1)?;
+                    index = after;
+                } else {
+                    index = after;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    if braces != 0 || environments != 0 {
+        return None;
+    }
+    rows.push(chars[start..].iter().collect());
+    Some(rows)
 }
 
 fn validate_macro_body(body: &str, params: u8) -> Option<()> {
@@ -1070,8 +1273,9 @@ fn environment_kind(name: &str) -> Option<EnvKind> {
             small: false,
         },
         "cases" => EnvKind::Cases,
-        "aligned" | "align" | "align*" | "alignedat" | "alignat" | "alignat*" => EnvKind::Aligned,
-        "gathered" | "gather" | "gather*" | "split" => EnvKind::Gathered,
+        "aligned" | "align" | "align*" | "alignedat" | "alignat" | "alignat*" | "split"
+        | "flalign" | "flalign*" => EnvKind::Aligned,
+        "gathered" | "gather" | "gather*" => EnvKind::Gathered,
         _ => return None,
     })
 }
@@ -1177,7 +1381,7 @@ fn symbol(name: &str) -> Option<(&'static str, bool)> {
         "int" => ("∫", false),
         "oint" => ("∮", false),
         "to" | "rightarrow" => ("→", false),
-        "leftarrow" => ("←", false),
+        "leftarrow" | "gets" => ("←", false),
         "Rightarrow" => ("⇒", false),
         "Leftarrow" => ("⇐", false),
         "leftrightarrow" => ("↔", false),
@@ -1195,10 +1399,11 @@ fn symbol(name: &str) -> Option<(&'static str, bool)> {
         "forall" => ("∀", false),
         "exists" => ("∃", false),
         "neg" => ("¬", false),
+        "lnot" => ("¬", false),
         "land" => ("∧", false),
         "lor" => ("∨", false),
         "setminus" => ("∖", false),
-        "ldots" => ("…", false),
+        "ldots" | "dots" => ("…", false),
         "cdots" => ("⋯", false),
         "prime" => ("′", false),
         "degree" => ("°", false),
@@ -1218,7 +1423,7 @@ fn symbol(name: &str) -> Option<(&'static str, bool)> {
         "rbrace" | "}" => ("}", false),
         "langle" => ("⟨", false),
         "rangle" => ("⟩", false),
-        "vert" | "|" => ("|", false),
+        "vert" | "mid" | "|" => ("|", false),
         "lvert" => ("|", false),
         "rvert" => ("|", false),
         "lVert" => ("‖", false),
@@ -1227,6 +1432,7 @@ fn symbol(name: &str) -> Option<(&'static str, bool)> {
         "rfloor" => ("⌋", false),
         "lceil" => ("⌈", false),
         "rceil" => ("⌉", false),
+        "colon" => (":", false),
         "$" => ("$", false),
         "%" => ("%", false),
         "&" => ("&", false),
@@ -1254,7 +1460,9 @@ impl Measured {
         for item in &mut self.items {
             match item {
                 MathItem::Text { pos, .. } => *pos += vec2(dx, dy),
-                MathItem::Rule { rect } => *rect = rect.translate(vec2(dx, dy)),
+                MathItem::Rule { rect } | MathItem::Image { rect, .. } => {
+                    *rect = rect.translate(vec2(dx, dy));
+                }
             }
         }
     }
@@ -1519,6 +1727,69 @@ fn measure(ui: &Ui, node: &MathNode, size: f32, color: Color32) -> Measured {
                 items,
             };
             wrap_delimiters(ui, content, Some("("), Some(")"), size, color)
+        }
+        MathNode::Stack {
+            base,
+            annotation,
+            above,
+        } => {
+            let mut base = measure(ui, base, size, color);
+            let mut annotation = measure(ui, annotation, size * 0.7, color);
+            let gap = size * 0.1;
+            let width = base.width.max(annotation.width);
+            let (base_ascent, base_descent) = (base.ascent, base.descent);
+            let annotation_ascent = annotation.ascent;
+            let annotation_descent = annotation.descent;
+            let (ascent, descent, annotation_y) = if *above {
+                (
+                    base_ascent + gap + annotation_ascent + annotation_descent,
+                    base_descent,
+                    -(base_ascent + gap + annotation_descent),
+                )
+            } else {
+                (
+                    base_ascent,
+                    base_descent + gap + annotation_ascent + annotation_descent,
+                    base_descent + gap + annotation_ascent,
+                )
+            };
+            base.translate((width - base.width) / 2.0, 0.0);
+            annotation.translate((width - annotation.width) / 2.0, annotation_y);
+            let mut items = base.items;
+            items.extend(annotation.items);
+            Measured {
+                width,
+                ascent,
+                descent,
+                items,
+            }
+        }
+        MathNode::Phantom {
+            body,
+            keep_width,
+            keep_height,
+        } => {
+            let inner = measure(ui, body, size, color);
+            Measured {
+                width: if *keep_width { inner.width } else { 0.0 },
+                ascent: if *keep_height { inner.ascent } else { 0.0 },
+                descent: if *keep_height { inner.descent } else { 0.0 },
+                items: Vec::new(),
+            }
+        }
+        MathNode::Smash {
+            body,
+            keep_ascent,
+            keep_descent,
+        } => {
+            let mut inner = measure(ui, body, size, color);
+            if !keep_ascent {
+                inner.ascent = 0.0;
+            }
+            if !keep_descent {
+                inner.descent = 0.0;
+            }
+            inner
         }
         MathNode::Environment {
             kind,
@@ -2432,5 +2703,131 @@ mod tests {
         let bounded = layout_in(r"\begin{matrix}a\\[100em]b\end{matrix}").expect("bounded gap");
         assert!(bounded.size.y.is_finite() && bounded.size.y < 4_000.0);
         assert!(layout_in(r"\begin{matrix}a\\[101em]b\end{matrix}").is_none());
+    }
+    #[test]
+    fn stack_phantom_smash_and_substack_parse_and_layout() {
+        for (tex, above) in [
+            (r"\overset{a}{b}", true),
+            (r"\underset{a}{b}", false),
+            (r"\stackrel{!}{=}", true),
+        ] {
+            match parse(tex) {
+                Some(MathNode::Stack { above: got, .. }) => assert_eq!(got, above, "{tex}"),
+                other => panic!("{tex}: expected a Stack node, got {other:?}"),
+            }
+            let layout = layout_in(tex).expect("stack layout");
+            assert!(layout.size.x > 0.0 && layout.size.y > 0.0, "{tex}");
+        }
+        let base = layout_in("b").expect("base layout");
+        let over = layout_in(r"\overset{a}{b}").expect("overset layout");
+        let under = layout_in(r"\underset{a}{b}").expect("underset layout");
+        assert!(over.size.y > base.size.y);
+        assert!(under.size.y > base.size.y);
+        assert!(over.items.len() > base.items.len());
+        assert!(under.items.len() > base.items.len());
+
+        let phantom = layout_in(r"\phantom{xyz}").expect("phantom layout");
+        assert!(phantom.size.x > 0.0 && phantom.size.y > 0.0);
+        assert!(phantom.items.is_empty());
+        let y = layout_in("y").expect("y layout");
+        let h = layout_in(r"\hphantom{xyz}y").expect("hphantom layout");
+        assert!(h.size.x > y.size.x);
+        assert!((h.size.y - y.size.y).abs() < 0.5);
+        let v = layout_in(r"\vphantom{\frac{1}{x}}y").expect("vphantom layout");
+        assert!(v.size.y > y.size.y);
+        assert!((v.size.x - y.size.x).abs() < 0.5);
+
+        assert!(matches!(
+            parse(r"\smash{\frac{1}{2}}"),
+            Some(MathNode::Smash {
+                keep_ascent: false,
+                keep_descent: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(r"\smash[t]{\frac{1}{2}}"),
+            Some(MathNode::Smash {
+                keep_ascent: true,
+                keep_descent: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(r"\smash[b]{\frac{1}{2}}"),
+            Some(MathNode::Smash {
+                keep_ascent: false,
+                keep_descent: true,
+                ..
+            })
+        ));
+        assert_eq!(parse(r"\smash[z]{x}"), None);
+        let tall = layout_in(r"\frac{1}{\frac{1}{x}}").expect("tall fraction");
+        let smashed = layout_in(r"\smash{\frac{1}{\frac{1}{x}}}y").expect("smashed row");
+        assert!(smashed.size.y < tall.size.y + y.size.y);
+
+        let Some(MathNode::Environment {
+            kind: EnvKind::Gathered,
+            rows,
+            ..
+        }) = parse(r"\substack{a\\b}")
+        else {
+            panic!("expected a gathered substack");
+        };
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.len() == 1));
+        assert!(parse(r"\substack{a\\\begin{pmatrix}1&2\\3&4\end{pmatrix}}").is_some());
+        assert!(layout_in(r"x_{\substack{a\\b}}").is_some());
+        assert_eq!(parse(r"\substack{a\\b"), None);
+        assert_eq!(parse(r"\substack{a\end{b}}"), None);
+    }
+
+    #[test]
+    fn extended_aliases_and_environment_alignments_parse() {
+        for (tex, expected) in [
+            (r"\dots", "…"),
+            (r"\lnot", "¬"),
+            (r"\gets", "←"),
+            (r"\mid", "|"),
+            (r"\colon", ":"),
+        ] {
+            let Some(MathNode::Symbol { text, .. }) = parse(tex) else {
+                panic!("{tex}: expected a symbol");
+            };
+            assert_eq!(text, expected, "{tex}");
+        }
+        assert!(matches!(
+            parse(r"\dfrac{a}{b}"),
+            Some(MathNode::Fraction(..))
+        ));
+        for (command, bold, italic, mono) in [
+            ("textrm", false, false, false),
+            ("textnormal", false, false, false),
+            ("textbf", true, false, false),
+            ("textit", false, true, false),
+            ("texttt", false, false, true),
+        ] {
+            let tex = format!(r"\{command}{{x}}");
+            let Some(MathNode::Symbol { style, .. }) = parse(&tex) else {
+                panic!("{tex}: expected a symbol");
+            };
+            assert_eq!(style.bold, bold, "{tex}");
+            assert_eq!(style.italic, italic, "{tex}");
+            assert_eq!(style.mono, mono, "{tex}");
+        }
+        for name in ["split", "flalign", "flalign*"] {
+            let tex = format!(r"\begin{{{name}}}a&=b\\c&=d\end{{{name}}}");
+            let Some(MathNode::Environment {
+                kind: EnvKind::Aligned,
+                rows,
+                ..
+            }) = parse(&tex)
+            else {
+                panic!("{tex}: expected aligned");
+            };
+            assert_eq!(rows.len(), 2, "{tex}");
+            assert!(rows.iter().all(|row| row.len() == 2), "{tex}");
+        }
+        assert!(layout_in(r"\begin{split}a&=b\\c&=d\end{split}").is_some());
     }
 }

@@ -19,6 +19,21 @@ pub struct HtmlImageReport {
     /// Distinct image destinations that could not be embedded, in order of
     /// first appearance. Their original links are kept in the HTML.
     pub missing: Vec<String>,
+    /// Number of math formulas rendered through the supplied math callback.
+    pub math_rendered: usize,
+    /// TeX sources that could not be rendered and stayed as source fallbacks.
+    pub math_fallbacks: Vec<String>,
+}
+
+type HtmlMathRenderer<'a> = dyn FnMut(&str, bool) -> Option<HtmlMathImage> + 'a;
+
+/// A rendered math formula for standalone HTML export.
+#[derive(Clone, Debug)]
+pub struct HtmlMathImage {
+    pub png: Vec<u8>,
+    pub width_em: f32,
+    pub height_em: f32,
+    pub depth_em: f32,
 }
 
 /// Colour palette for themed HTML export.
@@ -48,11 +63,78 @@ impl Default for HtmlPalette {
     }
 }
 
+/// Owned colours for options-driven standalone HTML export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HtmlTheme {
+    /// Page background (`--bg`).
+    pub background: String,
+    /// Body text (`--fg`).
+    pub text: String,
+    /// Links and blockquote rules (`--accent`).
+    pub accent: String,
+    /// Inline code and code blocks (`--code-bg`).
+    pub code_background: String,
+}
+
+impl HtmlTheme {
+    /// Copies a static [`HtmlPalette`] into an owned theme.
+    pub fn from_palette(palette: &HtmlPalette) -> Self {
+        Self {
+            background: palette.background.to_string(),
+            text: palette.text.to_string(),
+            accent: palette.accent.to_string(),
+            code_background: palette.code_background.to_string(),
+        }
+    }
+}
+
+/// Options for a standalone HTML document.
+#[derive(Debug, Clone)]
+pub struct HtmlExportOptions {
+    /// Colours written into the stylesheet variables.
+    pub theme: HtmlTheme,
+    /// Body font size in CSS pixels.
+    pub font_size: f32,
+    /// Body line height as a multiplier.
+    pub line_height: f32,
+    /// Maximum content width in CSS pixels.
+    pub content_width: f32,
+    /// Add the `prefers-color-scheme: dark` override on top of the theme.
+    pub auto_dark: bool,
+}
+
+impl Default for HtmlExportOptions {
+    fn default() -> Self {
+        Self {
+            theme: HtmlTheme::from_palette(&HtmlPalette::default()),
+            font_size: 16.0,
+            line_height: 1.65,
+            content_width: 736.0,
+            auto_dark: true,
+        }
+    }
+}
+
 /// Renders markdown as an HTML fragment with GFM tables, strikethrough, task
 /// lists, and GitHub-style blockquote alerts.
 pub fn to_html_gfm(markdown: &str) -> String {
     let mut out = String::new();
     push_body_with_options(&mut out, markdown, gfm_options());
+    out
+}
+
+/// Renders markdown as a CommonMark HTML fragment without GFM extensions.
+pub fn to_html_commonmark(markdown: &str) -> String {
+    let mut out = String::new();
+    push_body_inner(
+        &mut out,
+        markdown,
+        Options::empty(),
+        None,
+        false,
+        false,
+        None,
+    );
     out
 }
 
@@ -69,7 +151,7 @@ pub fn to_html(markdown: &str) -> String {
 /// The embedded stylesheet uses the default light palette and switches colours
 /// with `@media (prefers-color-scheme: dark)`.
 pub fn to_html_document(markdown: &str, title: &str) -> String {
-    document(markdown, title, &HtmlPalette::default(), true)
+    document_with_options(markdown, title, &HtmlExportOptions::default())
 }
 
 /// Renders markdown as a standalone HTML5 document using `palette`.
@@ -77,7 +159,12 @@ pub fn to_html_document(markdown: &str, title: &str) -> String {
 /// Unlike [`to_html_document`] there is no automatic dark-mode override: the
 /// caller already picked the colours, so the palette always wins.
 pub fn to_html_themed(markdown: &str, title: &str, palette: &HtmlPalette) -> String {
-    document(markdown, title, palette, false)
+    let options = HtmlExportOptions {
+        theme: HtmlTheme::from_palette(palette),
+        auto_dark: false,
+        ..Default::default()
+    };
+    document_with_options(markdown, title, &options)
 }
 
 /// Renders markdown as a standalone HTML5 document, inlining local images.
@@ -93,20 +180,70 @@ pub fn to_html_document_with_local_images(
     title: &str,
     base_dir: Option<&Path>,
 ) -> (String, HtmlImageReport) {
+    to_html_document_with_local_images_and_options(
+        markdown,
+        title,
+        base_dir,
+        &HtmlExportOptions::default(),
+    )
+}
+
+/// Renders a standalone HTML5 document with explicit theme/typography options,
+/// inlining local images as `data:` URIs like
+/// [`to_html_document_with_local_images`].
+pub fn to_html_document_with_local_images_and_options(
+    markdown: &str,
+    title: &str,
+    base_dir: Option<&Path>,
+    options: &HtmlExportOptions,
+) -> (String, HtmlImageReport) {
+    document_with_local_images_options_and_math(markdown, title, base_dir, options, None)
+}
+
+/// Renders a standalone HTML document while routing math events through
+/// `math`; returning `None` keeps the formula as escaped source.
+pub fn to_html_document_with_local_images_options_and_math(
+    markdown: &str,
+    title: &str,
+    base_dir: Option<&Path>,
+    options: &HtmlExportOptions,
+    math: &mut HtmlMathRenderer<'_>,
+) -> (String, HtmlImageReport) {
+    document_with_local_images_options_and_math(markdown, title, base_dir, options, Some(math))
+}
+
+fn document_with_local_images_options_and_math(
+    markdown: &str,
+    title: &str,
+    base_dir: Option<&Path>,
+    options: &HtmlExportOptions,
+    math: Option<&mut HtmlMathRenderer<'_>>,
+) -> (String, HtmlImageReport) {
     let mut out = String::with_capacity(markdown.len() + 4096);
-    push_document_head(&mut out, title, &HtmlPalette::default(), true);
+    push_document_head(&mut out, title, options);
     let mut embedder = ImageEmbedder {
         base_dir,
         report: HtmlImageReport::default(),
     };
+    let export_options = if math.is_some() {
+        export_options() | Options::ENABLE_MATH
+    } else {
+        export_options()
+    };
     push_body_inner(
         &mut out,
         markdown,
-        export_options(),
+        export_options,
         Some(&mut embedder),
         true,
+        true,
+        math,
     );
-    out.push_str("</body>\n</html>\n");
+    out.push_str(
+        "</body>
+</html>
+",
+    );
     (out, embedder.report)
 }
 
@@ -123,15 +260,18 @@ fn push_body(out: &mut String, markdown: &str) {
 }
 
 fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
-    push_body_inner(out, markdown, options, None, false);
+    push_body_inner(out, markdown, options, None, false, true, None);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_body_inner(
     out: &mut String,
     markdown: &str,
     options: Options,
     mut images: Option<&mut ImageEmbedder<'_>>,
     sanitize_standalone: bool,
+    gfm_extensions: bool,
+    mut math: Option<&mut HtmlMathRenderer<'_>>,
 ) {
     let parser = Parser::new_ext(markdown, options);
     let mut events = Vec::new();
@@ -240,27 +380,89 @@ fn push_body_inner(
                 in_image_alt = false;
                 events.push(event);
             }
+            Event::InlineMath(tex) => {
+                push_math_event(&mut events, &tex, false, &mut math, &mut images);
+            }
+            Event::DisplayMath(tex) => {
+                push_math_event(&mut events, &tex, true, &mut math, &mut images);
+            }
             event => events.push(event),
         }
     }
 
-    html::push_html(out, finish_events(events, sanitize_standalone).into_iter());
+    html::push_html(
+        out,
+        finish_events(events, sanitize_standalone, gfm_extensions).into_iter(),
+    );
 }
 
 fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
     Event::InlineHtml(html.into().into())
 }
 
+fn push_math_event<'a>(
+    events: &mut Vec<Event<'a>>,
+    tex: &str,
+    display: bool,
+    math: &mut Option<&mut HtmlMathRenderer<'_>>,
+    images: &mut Option<&mut ImageEmbedder<'_>>,
+) {
+    let rendered = math.as_mut().and_then(|render| render(tex, display));
+    match rendered {
+        Some(image) => {
+            if let Some(embedder) = images.as_deref_mut() {
+                embedder.report.math_rendered += 1;
+            }
+            events.push(raw_event(math_img_html(tex, &image, display)));
+        }
+        None => {
+            if let Some(embedder) = images.as_deref_mut() {
+                embedder.report.math_fallbacks.push(tex.to_string());
+            }
+            let source = if display {
+                format!("$${tex}$$")
+            } else {
+                format!("${tex}$")
+            };
+            events.push(raw_event(format!(
+                "<span class=\"math-fallback\">{}</span>",
+                escape_html(&source)
+            )));
+        }
+    }
+}
+
+fn math_img_html(tex: &str, image: &HtmlMathImage, display: bool) -> String {
+    let src = format!("data:image/png;base64,{}", base64_encode(&image.png));
+    let alt = escape_html(tex);
+    let width = image.width_em.max(0.01);
+    let height = image.height_em.max(0.01);
+    let depth = image.depth_em.max(0.0);
+    if display {
+        format!(
+            "<span class=\"math-display\"><img class=\"math-formula\" src=\"{src}\" alt=\"{alt}\" style=\"width: {width:.3}em; max-width: 100%; height: auto;\"></span>"
+        )
+    } else {
+        format!(
+            "<img class=\"math-formula math-inline\" src=\"{src}\" alt=\"{alt}\" style=\"height: {height:.3}em; vertical-align: -{depth:.3}em;\">"
+        )
+    }
+}
+
 /// Normalizes the event stream to what the GFM reference output expects:
 ///
 /// - directly nested `<strong>` tags collapse into one (`****foo****`),
-/// - plain text gains GitHub's autolink literals,
-/// - raw HTML passes through the tagfilter (`<title>` is escaped).
+/// - plain text gains GitHub's autolink literals (GFM only),
+/// - raw HTML passes through the tagfilter (`<title>` is escaped) (GFM only).
 ///
 /// When `sanitize_standalone` is true (document exports), inline event handler
 /// attributes and dangerous URL schemes (`javascript:`, `vbscript:`, non-image
 /// `data:`) are additionally neutralized without affecting fragment GFM output.
-fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event<'_>> {
+fn finish_events(
+    events: Vec<Event<'_>>,
+    sanitize_standalone: bool,
+    gfm_extensions: bool,
+) -> Vec<Event<'_>> {
     // pulldown-cmark splits text at potential delimiters; the reference
     // renderer sees one text node, and autolink boundaries depend on that.
     // Buffer consecutive `Text` events in a `String` for amortized O(N) merging.
@@ -358,7 +560,13 @@ fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event
                 out.push(event);
             }
             Event::Text(text) if link_depth == 0 && code_depth == 0 && !in_image_alt => {
-                push_autolinks(&mut out, &text);
+                if gfm_extensions {
+                    push_autolinks(&mut out, &text);
+                } else if text.contains('"') {
+                    out.push(raw_event(escape_gfm_text(&text)));
+                } else {
+                    out.push(Event::Text(text));
+                }
             }
             Event::Text(text) => {
                 if text.contains('"') {
@@ -368,7 +576,11 @@ fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event
                 }
             }
             Event::Html(html) => {
-                let filtered = tagfilter(&html);
+                let filtered = if gfm_extensions {
+                    tagfilter(&html)
+                } else {
+                    html.to_string()
+                };
                 let safe = if sanitize_standalone {
                     sanitize_raw_html_events(&filtered)
                 } else {
@@ -377,7 +589,11 @@ fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event
                 out.push(Event::Html(safe.into()));
             }
             Event::InlineHtml(html) => {
-                let filtered = tagfilter(&html);
+                let filtered = if gfm_extensions {
+                    tagfilter(&html)
+                } else {
+                    html.to_string()
+                };
                 let safe = if sanitize_standalone {
                     sanitize_raw_html_events(&filtered)
                 } else {
@@ -441,11 +657,10 @@ fn sanitize_raw_html_events(html: &str) -> String {
     let mut rest = 0;
     while let Some(open) = html[rest..].find('<').map(|at| at + rest) {
         out.push_str(&html[rest..open]);
-        let Some(rel_close) = html[open + 1..].find('>') else {
+        let Some(close) = tag_close(html, open + 1) else {
             out.push_str(&html[open..]);
             return out;
         };
-        let close = open + 1 + rel_close;
         let tag_inner = &html[open + 1..close];
         if tag_has_active_content(tag_inner) {
             out.push_str("&lt;");
@@ -458,9 +673,25 @@ fn sanitize_raw_html_events(html: &str) -> String {
     out
 }
 
+/// The `>` ending the tag whose content starts at `from`, ignoring a `>`
+/// inside a quoted attribute value.
+fn tag_close(html: &str, from: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (offset, byte) in html.as_bytes()[from..].iter().enumerate() {
+        match (quote, *byte) {
+            (None, b'"' | b'\'') => quote = Some(*byte),
+            (None, b'>') => return Some(from + offset),
+            (Some(open), byte) if byte == open => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
 fn tag_has_active_content(inner: &str) -> bool {
     let lower = inner.to_ascii_lowercase();
-    if lower.contains("javascript:") || lower.contains("vbscript:") {
+    let scheme = decoded_for_scheme(&lower);
+    if scheme.contains("javascript:") || scheme.contains("vbscript:") {
         return true;
     }
     let bytes = lower.as_bytes();
@@ -490,6 +721,55 @@ fn tag_has_active_content(inner: &str) -> bool {
         i += 1;
     }
     false
+}
+
+/// `lower` the way a browser reads a URL attribute: character references
+/// decoded and ASCII whitespace or control characters dropped, so
+/// `javascript&colon;` and `java&#115;cript:` still read as a script scheme.
+fn decoded_for_scheme(lower: &str) -> String {
+    let mut out = String::with_capacity(lower.len());
+    let mut i = 0;
+    while i < lower.len() {
+        if lower.as_bytes()[i] == b'&'
+            && let Some((ch, len)) = decode_reference(&lower[i..])
+        {
+            if ch.is_ascii() && !ch.is_ascii_whitespace() && !ch.is_ascii_control() {
+                out.push(ch);
+            }
+            i += len;
+            continue;
+        }
+        let Some(ch) = lower[i..].chars().next() else {
+            break;
+        };
+        if !(ch.is_ascii_whitespace() || ch.is_ascii_control()) {
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Decodes `&#NN;`, `&#xHH;` and the named references that can hide a URL
+/// scheme; returns the character and the byte length of the reference.
+fn decode_reference(text: &str) -> Option<(char, usize)> {
+    let rest = text.strip_prefix('&')?;
+    let end = rest.find(';')?;
+    let body = &rest[..end];
+    let ch = match body {
+        "colon" => ':',
+        "tab" => '\t',
+        "newline" => '\n',
+        _ => {
+            let value = if let Some(hex) = body.strip_prefix("#x") {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                body.strip_prefix('#')?.parse::<u32>().ok()?
+            };
+            char::from_u32(value)?
+        }
+    };
+    Some((ch, end + 2))
 }
 
 /// Pushes text, escaping quotes the way the reference renderer does.
@@ -664,48 +944,67 @@ fn escape_gfm_text(text: &str) -> String {
 }
 
 /// Wraps the rendered body in a document.
-///
-/// `auto_dark` adds the `prefers-color-scheme` override on top of `palette`.
-fn document(markdown: &str, title: &str, palette: &HtmlPalette, auto_dark: bool) -> String {
+fn document_with_options(markdown: &str, title: &str, options: &HtmlExportOptions) -> String {
     let mut out = String::with_capacity(markdown.len() + 4096);
-    push_document_head(&mut out, title, palette, auto_dark);
-    push_body_inner(&mut out, markdown, export_options(), None, true);
+    push_document_head(&mut out, title, options);
+    push_body_inner(&mut out, markdown, export_options(), None, true, true, None);
     out.push_str("</body>\n</html>\n");
     out
 }
 
 /// Writes everything up to and including the opening `<body>` tag.
-fn push_document_head(out: &mut String, title: &str, palette: &HtmlPalette, auto_dark: bool) {
+fn push_document_head(out: &mut String, title: &str, options: &HtmlExportOptions) {
     let title = escape_html(title);
     out.push_str("<!DOCTYPE html>\n<html>\n<head>\n");
     out.push_str("  <meta charset=\"utf-8\">\n");
     out.push_str("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     out.push_str("  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data:;\">\n");
     out.push_str(&format!("  <title>{title}</title>\n"));
-    push_style(out, palette, auto_dark);
+    push_style(out, options);
     out.push_str("</head>\n<body>\n");
 }
 
-fn push_style(out: &mut String, palette: &HtmlPalette, auto_dark: bool) {
+fn push_style(out: &mut String, options: &HtmlExportOptions) {
     out.push_str("  <style>\n    :root {\n");
-    if auto_dark {
+    if options.auto_dark {
         out.push_str("      color-scheme: light dark;\n");
     }
     for (name, value) in [
-        ("--bg", palette.background),
-        ("--fg", palette.text),
-        ("--accent", palette.accent),
-        ("--code-bg", palette.code_background),
+        ("--bg", options.theme.background.as_str()),
+        ("--fg", options.theme.text.as_str()),
+        ("--accent", options.theme.accent.as_str()),
+        ("--code-bg", options.theme.code_background.as_str()),
     ] {
         let value = css_value(value);
         out.push_str(&format!("      {name}: {value};\n"));
     }
     out.push_str("    }\n");
-    if auto_dark {
+    if options.auto_dark {
         out.push_str(DARK_SCHEME);
     }
-    out.push_str(BASE_CSS);
+    let font_size = clamp_option(options.font_size, 8.0, 32.0, 16.0);
+    let line_height = clamp_option(options.line_height, 1.0, 3.0, 1.65);
+    let content_width = clamp_option(options.content_width, 320.0, 1600.0, 736.0);
+    let css = BASE_CSS
+        .replace(
+            "max-width: 46rem;",
+            &format!("max-width: {content_width:.0}px;"),
+        )
+        .replace("font-size: 16px;", &format!("font-size: {font_size:.1}px;"))
+        .replace(
+            "line-height: 1.65;",
+            &format!("line-height: {line_height:.2};"),
+        );
+    out.push_str(&css);
     out.push_str("  </style>\n");
+}
+
+fn clamp_option(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
 }
 
 /// Escapes text for HTML element content and quoted attributes.
@@ -1014,6 +1313,22 @@ const BASE_CSS: &str = r#"    * {
       font-size: 0.9em;
       opacity: 0.85;
     }
+
+    .math-display {
+      display: block;
+      margin: 1rem 0;
+      text-align: center;
+    }
+
+    .math-display img {
+      max-width: 100%;
+      height: auto;
+    }
+
+    .math-fallback {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+    }
 "#;
 
 #[cfg(test)]
@@ -1281,6 +1596,66 @@ mod tests {
     }
 
     #[test]
+    fn math_callback_renders_images_and_reports_fallbacks() {
+        let options = HtmlExportOptions::default();
+        let mut render = |tex: &str, _display: bool| {
+            (tex != "bad").then(|| HtmlMathImage {
+                png: vec![1, 2, 3],
+                width_em: 1.5,
+                height_em: 1.25,
+                depth_em: 0.25,
+            })
+        };
+        let markdown = "Inline $a<b$ and
+
+$$x^2$$
+
+$$bad$$";
+        let (doc, report) = to_html_document_with_local_images_options_and_math(
+            markdown,
+            "Math",
+            None,
+            &options,
+            &mut render,
+        );
+        assert_eq!(report.math_rendered, 2, "{doc}");
+        assert_eq!(report.math_fallbacks, vec!["bad".to_owned()]);
+        assert!(doc.contains("class=\"math-formula math-inline\""), "{doc}");
+        assert!(doc.contains("alt=\"a&lt;b\""), "{doc}");
+        assert!(
+            doc.contains("height: 1.250em; vertical-align: -0.250em;"),
+            "{doc}"
+        );
+        assert!(doc.contains("class=\"math-display\""), "{doc}");
+        assert!(
+            doc.contains("width: 1.500em; max-width: 100%; height: auto;"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<span class=\"math-fallback\">$$bad$$</span>"),
+            "{doc}"
+        );
+        assert!(doc.contains(".math-display"), "{doc}");
+        assert!(doc.contains("data:image/png;base64,AQID"), "{doc}");
+    }
+
+    #[test]
+    fn without_math_callback_delimiters_stay_text() {
+        let options = HtmlExportOptions::default();
+        let (doc, report) = to_html_document_with_local_images_and_options(
+            "Inline $x$ and $$y$$",
+            "Math",
+            None,
+            &options,
+        );
+        assert_eq!(report.math_rendered, 0);
+        assert!(report.math_fallbacks.is_empty());
+        assert!(doc.contains("$x$"), "{doc}");
+        assert!(doc.contains("$$y$$"), "{doc}");
+        assert!(!doc.contains("math-formula"), "{doc}");
+    }
+
+    #[test]
     fn base64_encodes_rfc4648_vectors() {
         for (bytes, encoded) in [
             (&b""[..], ""),
@@ -1311,6 +1686,7 @@ mod tests {
             HtmlImageReport {
                 embedded: 2,
                 missing: Vec::new(),
+                ..Default::default()
             },
             "{doc}"
         );
@@ -1448,6 +1824,7 @@ mod tests {
             HtmlImageReport {
                 embedded: cases.len(),
                 missing: Vec::new(),
+                ..Default::default()
             },
             "{doc}"
         );
@@ -1561,6 +1938,32 @@ mod tests {
     }
 
     #[test]
+    fn raw_html_handlers_and_script_schemes_hidden_from_the_scanner_are_escaped() {
+        let md = concat!(
+            "<img src=\">\" onerror=alert(1)>\n\n",
+            "<a href=\"javascript&colon;alert(2)\">x</a>\n\n",
+            "<a href=\"java&#115;cript:alert(3)\">y</a>\n\n",
+            "<a href=\"java\tscript:alert(4)\">z</a>\n\n",
+            "<img src=x onerror=alert(5)>\n",
+        );
+        let doc = to_html_document(md, "XSS");
+        assert!(doc.contains("&lt;img src=\">\" onerror=alert(1)>"), "{doc}");
+        assert!(
+            doc.contains("&lt;a href=\"javascript&colon;alert(2)\">"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("&lt;a href=\"java&#115;cript:alert(3)\">"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("&lt;a href=\"java\tscript:alert(4)\">"),
+            "{doc}"
+        );
+        assert!(doc.contains("&lt;img src=x onerror=alert(5)>"), "{doc}");
+    }
+
+    #[test]
     fn collapses_directly_nested_strong_emphasis() {
         assert_eq!(to_html_gfm("****foo****"), "<p><strong>foo</strong></p>\n");
         assert_eq!(
@@ -1574,6 +1977,33 @@ mod tests {
             to_html_gfm("**foo *bar **baz**\nbim* bop**"),
             "<p><strong>foo <em>bar <strong>baz</strong>\nbim</em> bop</strong></p>\n"
         );
+    }
+
+    #[test]
+    fn options_drive_theme_typography_and_width_without_dark_override() {
+        let options = HtmlExportOptions {
+            theme: HtmlTheme {
+                background: "rgb(1, 2, 3)".to_owned(),
+                text: "rgb(4, 5, 6)".to_owned(),
+                accent: "rgb(7, 8, 9)".to_owned(),
+                code_background: "rgb(10, 11, 12)".to_owned(),
+            },
+            font_size: 18.0,
+            line_height: 1.8,
+            content_width: 640.0,
+            auto_dark: false,
+        };
+        let (doc, report) =
+            to_html_document_with_local_images_and_options("hello", "Options", None, &options);
+        assert!(report.missing.is_empty());
+        assert!(doc.contains("--bg: rgb(1, 2, 3);"));
+        assert!(doc.contains("--fg: rgb(4, 5, 6);"));
+        assert!(doc.contains("--accent: rgb(7, 8, 9);"));
+        assert!(doc.contains("--code-bg: rgb(10, 11, 12);"));
+        assert!(doc.contains("font-size: 18.0px;"));
+        assert!(doc.contains("line-height: 1.80;"));
+        assert!(doc.contains("max-width: 640px;"));
+        assert!(!doc.contains("prefers-color-scheme"));
     }
 
     #[test]

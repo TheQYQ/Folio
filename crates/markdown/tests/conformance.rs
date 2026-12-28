@@ -87,7 +87,11 @@ fn gfm_html_conformance_baseline() {
     let mut fail = 0u32;
 
     for ex in &examples {
-        let html_output = sodamd_markdown::export::to_html_gfm(&ex.markdown);
+        let html_output = if ex.section.ends_with("(extension)") {
+            sodamd_markdown::export::to_html_gfm(&ex.markdown)
+        } else {
+            sodamd_markdown::export::to_html_commonmark(&ex.markdown)
+        };
 
         if html_output == ex.html {
             pass += 1;
@@ -101,18 +105,16 @@ fn gfm_html_conformance_baseline() {
     }
 
     eprintln!(
-        "GFM HTML conformance (SodaMD GFM export): {pass} pass / {fail} fail / {} total",
+        "GFM HTML conformance (SodaMD HTML export): {pass} pass / {fail} fail / {} total",
         examples.len()
     );
-    // 664/672. The 8 remaining mismatches are extension-scope differences, not
-    // export defects: the fixture's non-extension "Autolinks" examples
-    // (#616/#619/#620) expect plain text where GFM autolink literals apply,
-    // and its non-extension "HTML blocks" examples (#140/#141/#142/#145/#147)
-    // expect raw <script>/<style> where the GFM tagfilter escapes them. With
-    // extensions enabled per spec section the same pipeline matches 672/672.
-    assert!(
-        pass >= 664,
-        "GFM HTML conformance regressed below the locked 664/672 baseline: {pass}/{}",
+    // Per GFM spec, extensions apply in the `(extension)` sections only; the
+    // non-extension sections run with CommonMark options. The baseline can
+    // only go up, so it is locked at 672/672.
+    assert_eq!(
+        fail,
+        0,
+        "GFM HTML conformance dropped below 672/672: {pass}/{}",
         examples.len()
     );
 }

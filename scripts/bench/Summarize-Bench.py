@@ -17,7 +17,15 @@ import statistics
 import sys
 from pathlib import Path
 
-SCENARIO_ORDER = ["empty", "file-100kb", "file-1mb", "file-2.5mb", "file-5mb", "dir-1000"]
+SCENARIO_ORDER = [
+    "empty",
+    "file-100kb",
+    "file-1mb",
+    "file-2.5mb",
+    "file-5mb",
+    "file-plain-5mb",
+    "dir-1000",
+]
 MIB = 1024.0 * 1024.0
 REQUIRED_COLUMNS = {
     "run_id",

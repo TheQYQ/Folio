@@ -52,10 +52,18 @@ pub struct Strings {
     pub item_export_html: &'static str,
     pub item_export_pdf: &'static str,
     pub item_print: &'static str,
+    pub item_compile_latex: &'static str,
+    pub latex_filter: &'static str,
     pub print_failed: &'static str,
     /// Title of the native dialog shown when the graphics renderer fails to start.
     pub startup_error_title: &'static str,
     pub item_close_tab: &'static str,
+    /// Close action label for the tab context menu.
+    pub item_close_others: &'static str,
+    /// Closes every tab without unsaved changes.
+    pub item_close_saved: &'static str,
+    /// Copies the active tab's file path to the clipboard.
+    pub item_copy_path: &'static str,
     pub item_next_tab: &'static str,
     pub item_prev_tab: &'static str,
 
@@ -64,6 +72,7 @@ pub struct Strings {
     pub item_redo: &'static str,
     pub item_cut: &'static str,
     pub item_copy: &'static str,
+    pub item_paste: &'static str,
     pub item_select_all: &'static str,
     pub item_delete_line: &'static str,
     pub item_jump_top: &'static str,
@@ -84,12 +93,18 @@ pub struct Strings {
     pub searching: &'static str,
     /// Status-bar text while a PDF is being rendered on a background thread.
     pub exporting_pdf: &'static str,
+    /// Status-bar text while HTML export runs on a background thread.
+    pub exporting_html: &'static str,
     /// Status-bar text while unused image attachments are being scanned.
     pub scanning_assets: &'static str,
 
     // ── Paragraph and Format menus ────────────────────────────────────
     pub menu_paragraph: &'static str,
     pub menu_format: &'static str,
+    /// Submenu title for inserting Markdown blocks from the editor context menu.
+    pub menu_insert: &'static str,
+    /// Header label of the `/` slash quick-insert popup.
+    pub slash_insert_title: &'static str,
     pub item_heading: &'static str,
     pub item_paragraph: &'static str,
     pub item_heading_up: &'static str,
@@ -99,10 +114,17 @@ pub struct Strings {
     pub item_task_list: &'static str,
     pub item_task_status: &'static str,
     pub item_block_quote: &'static str,
+    /// Action button revealed on code blocks to copy the block body.
+    pub copy_code: &'static str,
+    /// Temporary confirmation label shown after copying a code block.
+    pub copied_code: &'static str,
+    /// Label for fenced code blocks without a language tag.
+    pub code_language_plain: &'static str,
+    /// Tooltip for the clickable code-block language chip.
+    pub code_language_hint: &'static str,
     pub item_code_block: &'static str,
     pub item_math_block: &'static str,
     pub item_horizontal_rule: &'static str,
-    pub item_toc: &'static str,
     pub item_table: &'static str,
     pub item_table_row: &'static str,
     pub item_table_column: &'static str,
@@ -115,13 +137,9 @@ pub struct Strings {
     pub item_outdent: &'static str,
     pub item_bold: &'static str,
     pub item_italic: &'static str,
-    pub item_underline: &'static str,
     pub item_strikethrough: &'static str,
     pub item_inline_code: &'static str,
     pub item_inline_math: &'static str,
-    pub item_superscript: &'static str,
-    pub item_subscript: &'static str,
-    pub item_comment: &'static str,
     pub item_move_line_up: &'static str,
     pub item_move_line_down: &'static str,
     pub item_line_ending: &'static str,
@@ -169,7 +187,16 @@ pub struct Strings {
     pub item_zoom_out: &'static str,
     pub item_zoom_reset: &'static str,
     pub item_fullscreen: &'static str,
-    pub version_history: &'static str,
+    pub history_recovery: &'static str,
+    pub saved_versions: &'static str,
+    pub recovery_status: &'static str,
+    pub autosave_on: &'static str,
+    pub autosave_off: &'static str,
+    pub backup_idle: &'static str,
+    pub backup_ok: &'static str,
+    pub backup_failed: &'static str,
+    pub history_error: &'static str,
+    pub history_record_failed: &'static str,
     pub no_history: &'static str,
     pub restore: &'static str,
     pub item_new_folder: &'static str,
@@ -210,6 +237,40 @@ pub struct Strings {
     pub dark: &'static str,
     pub language: &'static str,
 
+    // ── LaTeX / TeX Live ──────────────────────────────────────────────
+    pub latex_section: &'static str,
+    pub latex_enable: &'static str,
+    pub latex_bin_dir: &'static str,
+    pub latex_bin_hint: &'static str,
+    pub latex_browse: &'static str,
+    pub latex_preamble: &'static str,
+    pub latex_preamble_hint: &'static str,
+    pub latex_document_engine: &'static str,
+    pub latex_engine_auto: &'static str,
+    pub latex_engine_pdflatex: &'static str,
+    pub latex_engine_xelatex: &'static str,
+    pub latex_engine_lualatex: &'static str,
+    pub latex_status: &'static str,
+    pub latex_status_ready: &'static str,
+    pub latex_status_formula_only: &'static str,
+    pub latex_status_document_only: &'static str,
+    pub latex_not_detected: &'static str,
+    pub latex_status_missing: &'static str,
+    pub latex_compile_title: &'static str,
+    pub latex_compiling: &'static str,
+    pub latex_compile_succeeded: &'static str,
+    pub latex_compile_failed: &'static str,
+    pub latex_compiled_and_opened: &'static str,
+    pub latex_open_failed: &'static str,
+    pub latex_recompile: &'static str,
+    pub latex_open_pdf: &'static str,
+    pub latex_open_log: &'static str,
+    pub latex_diagnostics: &'static str,
+    pub latex_no_diagnostics: &'static str,
+    pub latex_requires_file: &'static str,
+    pub latex_missing_engine: &'static str,
+    pub latex_log_tail: &'static str,
+
     // ── About dialog / general ────────────────────────────────────────
     pub about_title: &'static str,
     pub about_subtitle: &'static str,
@@ -224,6 +285,10 @@ pub struct Strings {
     pub discard: &'static str,
     /// Shown instead of an OS message when a file is not text.
     pub not_text: &'static str,
+    /// Shown when the file's encoding cannot represent the edited text.
+    pub encoding_unmappable: &'static str,
+    /// Shown when Save As targets a file another tab already has open.
+    pub already_open: &'static str,
     pub close: &'static str,
     pub save: &'static str,
     pub dont_save: &'static str,
@@ -246,6 +311,10 @@ pub struct Strings {
     pub character_count_suffix: &'static str,
     /// `1100 without spaces` / `1100 不含空格`.
     pub no_space_count_suffix: &'static str,
+    /// Tooltip for the clickable line-ending badge in the status bar.
+    pub status_toggle_eol_hint: &'static str,
+    /// Tooltip for the clickable zoom percentage badge in the status bar.
+    pub status_reset_zoom_hint: &'static str,
 
     // ── Editor empty state ────────────────────────────────────────────
     pub empty_state_title: &'static str,
@@ -334,6 +403,86 @@ impl Strings {
         }
     }
 
+    /// One-line TeX Live availability summary for the settings panel.
+    pub fn latex_status_line(
+        &self,
+        formula_ready: bool,
+        document_ready: bool,
+        missing: &[&str],
+    ) -> String {
+        if formula_ready && document_ready {
+            self.latex_status_ready.to_owned()
+        } else if formula_ready {
+            self.latex_status_formula_only.to_owned()
+        } else if document_ready {
+            self.latex_status_document_only.to_owned()
+        } else if missing.is_empty() {
+            self.latex_not_detected.to_owned()
+        } else {
+            let separator = match self.lang {
+                Lang::En => ", ",
+                Lang::Zh => "、",
+            };
+            format!("{}: {}", self.latex_status_missing, missing.join(separator))
+        }
+    }
+
+    /// Count of formulas that fell back to source during export.
+    pub fn math_fallbacks(&self, count: usize) -> String {
+        match self.lang {
+            Lang::En => format!("{count} formula(s) could not be rendered with TeX Live."),
+            Lang::Zh => format!("有 {count} 个公式未能用 TeX Live 渲染。"),
+        }
+    }
+
+    /// Explains PDF export warnings while keeping the exported file.
+    pub fn pdf_export_warnings(
+        &self,
+        missing: &[String],
+        raw_html: bool,
+        footnotes: bool,
+        save_warnings: &[String],
+        math_fallbacks: usize,
+    ) -> Option<String> {
+        let mut parts = Vec::new();
+        if math_fallbacks > 0 {
+            parts.push(self.math_fallbacks(math_fallbacks));
+        }
+        if !missing.is_empty() {
+            parts.push(match self.lang {
+                Lang::En => format!(
+                    "{} image(s) could not be embedded: {}",
+                    missing.len(),
+                    missing.join(", ")
+                ),
+                Lang::Zh => format!(
+                    "有 {} 张图片无法内嵌：{}",
+                    missing.len(),
+                    missing.join("、")
+                ),
+            });
+        }
+        if raw_html {
+            parts.push(match self.lang {
+                Lang::En => "Raw HTML was omitted from the PDF.".to_string(),
+                Lang::Zh => "PDF 已忽略原始 HTML。".to_string(),
+            });
+        }
+        if footnotes {
+            parts.push(match self.lang {
+                Lang::En => "Footnotes are not rendered as footnotes in the PDF.".to_string(),
+                Lang::Zh => "PDF 未按脚注格式渲染脚注。".to_string(),
+            });
+        }
+        if !save_warnings.is_empty() {
+            parts.push(match self.lang {
+                Lang::En => format!("PDF writer warnings: {}", save_warnings.join("; ")),
+                Lang::Zh => format!("PDF 写入器警告：{}", save_warnings.join("；")),
+            });
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
     /// Preview body for the unused-image cleanup dialog.
     pub fn asset_cleanup_body(&self, count: usize) -> String {
         match (self.lang, count) {
@@ -379,9 +528,14 @@ pub static EN: Strings = Strings {
     item_export_html: "Export HTML...",
     item_export_pdf: "Export PDF...",
     item_print: "Print...",
+    item_compile_latex: "Compile LaTeX Document",
+    latex_filter: "LaTeX",
     print_failed: "The system could not send this PDF to a printer. Export the PDF and print it from a PDF reader.",
     startup_error_title: "SodaMD failed to start",
     item_close_tab: "Close Tab",
+    item_close_others: "Close Others",
+    item_close_saved: "Close Saved",
+    item_copy_path: "Copy Path",
     item_next_tab: "Next Tab",
     item_prev_tab: "Previous Tab",
 
@@ -389,6 +543,7 @@ pub static EN: Strings = Strings {
     item_redo: "Redo",
     item_cut: "Cut",
     item_copy: "Copy",
+    item_paste: "Paste",
     item_select_all: "Select All",
     item_delete_line: "Delete Line",
     item_jump_top: "Jump to Top",
@@ -402,10 +557,13 @@ pub static EN: Strings = Strings {
     no_results: "No results",
     searching: "Searching...",
     exporting_pdf: "Exporting PDF...",
+    exporting_html: "Exporting HTML...",
     scanning_assets: "Scanning unused images...",
 
     menu_paragraph: "Paragraph",
     menu_format: "Format",
+    menu_insert: "Insert",
+    slash_insert_title: "Insert block",
     item_heading: "Heading",
     item_paragraph: "Paragraph",
     item_heading_up: "Increase Heading Level",
@@ -415,10 +573,13 @@ pub static EN: Strings = Strings {
     item_task_list: "Task List",
     item_task_status: "Task Status",
     item_block_quote: "Block Quote",
+    copy_code: "Copy",
+    copied_code: "Copied",
+    code_language_plain: "Plain Text",
+    code_language_hint: "Click to change language",
     item_code_block: "Code Block",
     item_math_block: "Math Block",
     item_horizontal_rule: "Horizontal Rule",
-    item_toc: "Table of Contents",
     item_table: "Table",
     item_table_row: "Insert Row",
     item_table_column: "Insert Column",
@@ -431,13 +592,9 @@ pub static EN: Strings = Strings {
     item_outdent: "Outdent",
     item_bold: "Bold",
     item_italic: "Italic",
-    item_underline: "Underline",
     item_strikethrough: "Strikethrough",
     item_inline_code: "Inline Code",
     item_inline_math: "Inline Math",
-    item_superscript: "Superscript",
-    item_subscript: "Subscript",
-    item_comment: "Comment",
     item_move_line_up: "Move Line Up",
     item_move_line_down: "Move Line Down",
     item_line_ending: "Line Endings",
@@ -469,7 +626,16 @@ pub static EN: Strings = Strings {
     item_zoom_out: "Zoom Out",
     item_zoom_reset: "Reset Zoom",
     item_fullscreen: "Fullscreen",
-    version_history: "Version History",
+    history_recovery: "History & Recovery",
+    saved_versions: "Saved Versions",
+    recovery_status: "Recovery & Autosave",
+    autosave_on: "Autosave is on",
+    autosave_off: "Autosave is off",
+    backup_idle: "Unsaved changes are backed up every 5 seconds.",
+    backup_ok: "The latest recovery backup was written.",
+    backup_failed: "The latest recovery backup failed",
+    history_error: "The latest history snapshot failed",
+    history_record_failed: "Could not record a history snapshot; the document was left unchanged.",
     no_history: "No versions yet. Saving the file records one.",
     restore: "Restore",
     item_new_folder: "New Folder",
@@ -504,6 +670,39 @@ pub static EN: Strings = Strings {
     dark: "Dark",
     language: "Language",
 
+    latex_section: "LaTeX / TeX Live",
+    latex_enable: "Use TeX Live for formulas",
+    latex_bin_dir: "TeX Live bin directory",
+    latex_bin_hint: "Auto-detect (PATH or leave empty)",
+    latex_browse: "Browse...",
+    latex_preamble: "Formula preamble",
+    latex_preamble_hint: r"\usepackage{amsmath,amssymb,mathtools,bm,xcolor}",
+    latex_document_engine: "Document engine",
+    latex_engine_auto: "Auto",
+    latex_engine_pdflatex: "pdfLaTeX",
+    latex_engine_xelatex: "XeLaTeX",
+    latex_engine_lualatex: "LuaLaTeX",
+    latex_status: "Status",
+    latex_status_ready: "TeX Live: formulas and documents ready",
+    latex_status_formula_only: "TeX Live: formulas ready; document engines missing",
+    latex_status_document_only: "TeX Live: document engines ready; formula tools missing",
+    latex_not_detected: "TeX Live not detected; using the built-in formula subset",
+    latex_status_missing: "TeX Live tools missing",
+    latex_compile_title: "LaTeX Compilation",
+    latex_compiling: "Compiling LaTeX...",
+    latex_compile_succeeded: "Compilation succeeded",
+    latex_compile_failed: "Compilation failed",
+    latex_compiled_and_opened: "LaTeX PDF compiled and opened",
+    latex_open_failed: "Could not open the generated PDF in the system viewer.",
+    latex_recompile: "Recompile",
+    latex_open_pdf: "Open PDF",
+    latex_open_log: "Open Log",
+    latex_diagnostics: "Diagnostics",
+    latex_no_diagnostics: "No diagnostics reported.",
+    latex_requires_file: "Open a saved .tex file to compile.",
+    latex_missing_engine: "No TeX Live PDF engine was found. Set the TeX Live bin directory in Settings.",
+    latex_log_tail: "Log",
+
     about_title: "SodaMD",
     about_subtitle: "Pure Rust, no Electron",
     about_tagline: "A calm, focused Markdown editor.",
@@ -513,6 +712,8 @@ pub static EN: Strings = Strings {
     recovery_unreadable: "The crash-recovery snapshot could not be read. SodaMD has left it untouched and will not overwrite it. Back it up or move it before restarting SodaMD to resume crash recovery.",
     discard: "Discard",
     not_text: "Not a text file",
+    encoding_unmappable: "This text contains characters the file's encoding cannot represent. Use Save As to save it as UTF-8.",
+    already_open: "That file is already open in another tab.",
     close: "Close",
     save: "Save",
     dont_save: "Don't Save",
@@ -530,6 +731,8 @@ pub static EN: Strings = Strings {
     word_count_suffix: "words",
     character_count_suffix: "characters",
     no_space_count_suffix: "without spaces",
+    status_toggle_eol_hint: "Click to switch line ending (LF / CRLF)",
+    status_reset_zoom_hint: "Click to reset zoom (Ctrl+0)",
 
     empty_state_title: "No document open",
 };
@@ -556,9 +759,14 @@ pub static ZH: Strings = Strings {
     item_export_html: "导出 HTML…",
     item_export_pdf: "导出 PDF…",
     item_print: "打印…",
+    item_compile_latex: "编译 LaTeX 文档",
+    latex_filter: "LaTeX",
     print_failed: "系统无法将 PDF 发送到打印机。请导出 PDF 后用 PDF 阅读器打印。",
     startup_error_title: "SodaMD 启动失败",
     item_close_tab: "关闭标签页",
+    item_close_others: "关闭其他标签页",
+    item_close_saved: "关闭已保存标签页",
+    item_copy_path: "复制路径",
     item_next_tab: "下一个标签页",
     item_prev_tab: "上一个标签页",
 
@@ -566,6 +774,7 @@ pub static ZH: Strings = Strings {
     item_redo: "重做",
     item_cut: "剪切",
     item_copy: "复制",
+    item_paste: "粘贴",
     item_select_all: "全选",
     item_delete_line: "删除当前行",
     item_jump_top: "跳转到文首",
@@ -579,10 +788,13 @@ pub static ZH: Strings = Strings {
     no_results: "没有匹配项",
     searching: "正在搜索…",
     exporting_pdf: "正在导出 PDF…",
+    exporting_html: "正在导出 HTML…",
     scanning_assets: "正在扫描未引用图片…",
 
     menu_paragraph: "段落",
     menu_format: "格式",
+    menu_insert: "插入",
+    slash_insert_title: "插入块",
     item_heading: "标题",
     item_paragraph: "正文",
     item_heading_up: "提升标题级别",
@@ -592,10 +804,13 @@ pub static ZH: Strings = Strings {
     item_task_list: "任务列表",
     item_task_status: "任务状态",
     item_block_quote: "引用",
+    copy_code: "复制",
+    copied_code: "已复制",
+    code_language_plain: "纯文本",
+    code_language_hint: "点击切换代码语言",
     item_code_block: "代码块",
     item_math_block: "公式块",
     item_horizontal_rule: "水平分割线",
-    item_toc: "内容目录",
     item_table: "表格",
     item_table_row: "插入行",
     item_table_column: "插入列",
@@ -608,13 +823,9 @@ pub static ZH: Strings = Strings {
     item_outdent: "减少缩进",
     item_bold: "粗体",
     item_italic: "斜体",
-    item_underline: "下划线",
     item_strikethrough: "删除线",
     item_inline_code: "行内代码",
     item_inline_math: "内联公式",
-    item_superscript: "上标",
-    item_subscript: "下标",
-    item_comment: "注释",
     item_move_line_up: "上移该行",
     item_move_line_down: "下移该行",
     item_line_ending: "换行符",
@@ -646,7 +857,16 @@ pub static ZH: Strings = Strings {
     item_zoom_out: "缩小",
     item_zoom_reset: "重置缩放",
     item_fullscreen: "全屏",
-    version_history: "版本历史",
+    history_recovery: "历史与恢复",
+    saved_versions: "已保存版本",
+    recovery_status: "自动保存与恢复",
+    autosave_on: "自动保存：已开启",
+    autosave_off: "自动保存：已关闭",
+    backup_idle: "未保存内容每 5 秒写入恢复快照。",
+    backup_ok: "最近一次恢复快照已写入。",
+    backup_failed: "最近一次恢复快照写入失败",
+    history_error: "最近一次历史快照记录失败",
+    history_record_failed: "无法保存历史快照；当前内容未被修改。",
     no_history: "暂无版本。保存文件时自动记录。",
     restore: "恢复",
     item_new_folder: "新建文件夹",
@@ -681,6 +901,39 @@ pub static ZH: Strings = Strings {
     dark: "深色",
     language: "语言",
 
+    latex_section: "LaTeX / TeX Live",
+    latex_enable: "公式优先使用 TeX Live",
+    latex_bin_dir: "TeX Live 可执行文件目录",
+    latex_bin_hint: "自动检测（PATH 或留空）",
+    latex_browse: "浏览…",
+    latex_preamble: "公式导言区",
+    latex_preamble_hint: r"\usepackage{amsmath,amssymb,mathtools,bm,xcolor}",
+    latex_document_engine: "文档引擎",
+    latex_engine_auto: "自动",
+    latex_engine_pdflatex: "pdfLaTeX",
+    latex_engine_xelatex: "XeLaTeX",
+    latex_engine_lualatex: "LuaLaTeX",
+    latex_status: "状态",
+    latex_status_ready: "TeX Live：公式与文档编译均可用",
+    latex_status_formula_only: "TeX Live：公式可用；缺少文档引擎",
+    latex_status_document_only: "TeX Live：文档引擎可用；缺少公式工具",
+    latex_not_detected: "未检测到 TeX Live，将使用内置公式子集",
+    latex_status_missing: "缺少 TeX Live 工具",
+    latex_compile_title: "LaTeX 编译",
+    latex_compiling: "正在编译 LaTeX…",
+    latex_compile_succeeded: "编译成功",
+    latex_compile_failed: "编译失败",
+    latex_compiled_and_opened: "LaTeX PDF 已编译并打开",
+    latex_open_failed: "无法用系统默认查看器打开生成的 PDF。",
+    latex_recompile: "重新编译",
+    latex_open_pdf: "打开 PDF",
+    latex_open_log: "打开日志",
+    latex_diagnostics: "诊断信息",
+    latex_no_diagnostics: "没有诊断信息。",
+    latex_requires_file: "请先打开已保存的 .tex 文件。",
+    latex_missing_engine: "未找到 TeX Live PDF 引擎，请在设置中配置 TeX Live 可执行文件目录。",
+    latex_log_tail: "日志",
+
     about_title: "SodaMD",
     about_subtitle: "纯 Rust，不含 Electron",
     about_tagline: "安静、专注的 Markdown 编辑器。",
@@ -690,6 +943,8 @@ pub static ZH: Strings = Strings {
     recovery_unreadable: "无法读取崩溃恢复快照。SodaMD 已保留该文件，不会覆盖它；请先备份或移走它，再重启 SodaMD，以恢复崩溃保护。",
     discard: "放弃",
     not_text: "不是文本文件",
+    encoding_unmappable: "文本包含当前文件编码无法表示的字符，请使用“另存为”以 UTF-8 保存。",
+    already_open: "该文件已在另一个标签页中打开。",
     close: "关闭",
     save: "保存",
     dont_save: "不保存",
@@ -707,6 +962,8 @@ pub static ZH: Strings = Strings {
     word_count_suffix: "词",
     character_count_suffix: "字符",
     no_space_count_suffix: "不含空格",
+    status_toggle_eol_hint: "点击切换换行符（LF / CRLF）",
+    status_reset_zoom_hint: "点击重置缩放（Ctrl+0）",
 
     empty_state_title: "没有打开的文档",
 };

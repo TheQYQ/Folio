@@ -32,6 +32,12 @@ pub struct Tab {
     wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// What the shell shows about the text; refreshed by [`Tab::edited`].
     pub outline: Vec<Heading>,
+    /// Line range currently visible in the editor viewport (updated each frame).
+    pub visible_lines: Option<std::ops::Range<usize>>,
+    /// Screen-space bounding rect of the current non-empty selection, if focused.
+    pub selection_rect: Option<eframe::egui::Rect>,
+    /// Screen-space caret rect while the editor widget has focus.
+    pub caret_rect: Option<eframe::egui::Rect>,
     pub lines: usize,
     pub words: usize,
     pub chars: usize,
@@ -53,6 +59,9 @@ impl Tab {
             watcher: None,
             wake: None,
             outline: Vec::new(),
+            visible_lines: None,
+            selection_rect: None,
+            caret_rect: None,
             lines: 0,
             words: 0,
             chars: 0,
@@ -142,6 +151,15 @@ impl Tab {
         self.edited();
     }
 
+    /// Whether this tab is a TeX document (`.tex`), edited as plain source.
+    pub fn is_tex(&self) -> bool {
+        self.path
+            .as_deref()
+            .and_then(Path::extension)
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tex"))
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -170,8 +188,26 @@ impl Tab {
         self.non_ws_chars = non_ws;
     }
 
+    /// Whether the buffer holds characters the file's encoding cannot write.
+    pub fn unencodable(&self) -> bool {
+        sodamd_fs::unencodable(&self.text, self.encoding)
+    }
+
+    /// Switches the next save to UTF-8 without a BOM, used when Save As has
+    /// to switch away from a legacy encoding that cannot hold the text.
+    pub fn use_utf8(&mut self) {
+        self.encoding = encoding_rs::UTF_8;
+        self.had_bom = false;
+    }
+
     /// Writes to `path` and marks the text saved.
     pub fn save(&mut self, path: PathBuf) -> io::Result<()> {
+        if self.unencodable() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the document contains characters this encoding cannot represent",
+            ));
+        }
         let text = if self.crlf {
             std::borrow::Cow::Owned(self.text.replace('\n', "\r\n"))
         } else {
@@ -215,11 +251,6 @@ impl Tab {
             }
             None => FileWatcher::new(path).ok(),
         });
-    }
-
-    /// Marks the text as not needing a save, for "don't save".
-    pub fn discard(&mut self) {
-        self.dirty = false;
     }
 }
 
@@ -331,7 +362,12 @@ pub fn list_tree(root: &Path, expanded: &BTreeSet<PathBuf>) -> Vec<TreeEntry> {
 fn is_document(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt"))
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "md" | "markdown" | "txt" | "tex"
+            )
+        })
 }
 
 /// The index of the legacy recovery layout, one line per unsaved buffer:
@@ -630,6 +666,36 @@ mod tests {
             index.push_str(&format!("{id}\t{path}\t{name}\n"));
         }
         fs::write(dir.join(RECOVERY_INDEX), index).unwrap();
+    }
+
+    #[test]
+    fn tex_files_are_workspace_documents_and_detect_as_tex_tabs() {
+        assert!(is_document(Path::new("paper.tex")));
+        assert!(is_document(Path::new("PAPER.TEX")));
+        assert!(!is_document(Path::new("paper.pdf")));
+        let mut tab = Tab::new(1);
+        assert!(!tab.is_tex());
+        tab.path = Some(PathBuf::from("notes.md"));
+        assert!(!tab.is_tex());
+        tab.path = Some(PathBuf::from("paper.TeX"));
+        assert!(tab.is_tex());
+    }
+
+    #[test]
+    fn unencodable_save_is_refused_without_writing() {
+        let dir = scratch("encoding");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gbk.md");
+        let mut tab = Tab::new(1);
+        tab.encoding = encoding_rs::GBK;
+        tab.text = "ok 😀".to_owned();
+        tab.edited();
+        assert!(tab.unencodable());
+        let error = tab.save(path.clone()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!path.exists());
+        assert!(tab.is_dirty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

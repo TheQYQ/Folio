@@ -12,6 +12,8 @@ mod chrome;
 mod commands;
 mod dialogs;
 mod editor;
+#[cfg(test)]
+mod editor_golden_tests;
 mod fonts;
 #[path = "../../i18n.rs"]
 mod i18n;
@@ -21,6 +23,7 @@ mod menus;
 mod pdf_export;
 mod style;
 mod tabs;
+mod tex;
 mod widgets;
 
 use std::{
@@ -45,7 +48,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 use i18n::{Lang, strings};
-use menus::menu_item;
+use menus::{menu_item, menu_separator};
 use sodamd_document::history::{HistoryEntry, VersionHistory};
 use sodamd_theme::Tokens;
 use tabs::{Tab, TreeEntry};
@@ -63,6 +66,10 @@ const INDENT: usize = 2;
 
 /// Font-size bounds for the settings stepper.
 const FONT_SIZE_RANGE: RangeInclusive<f32> = 8.0..=32.0;
+
+fn tab_source_mode(preferred: bool, tab: &Tab) -> bool {
+    preferred || tab.is_tex()
+}
 
 fn clamp_font_size(size: f32) -> f32 {
     if !size.is_finite() {
@@ -84,6 +91,51 @@ fn clamp_zoom_factor(factor: f32) -> f32 {
     }
     let clamped = factor.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
     (clamped * 1000.0).round() / 1000.0
+}
+
+/// Converts raw ctrl+wheel and pinch events into discrete `ZOOM_STEP` counts.
+///
+/// Reading raw events bypasses egui's multi-frame wheel smoothing, which would
+/// otherwise trigger dozens of fractional `set_zoom_factor` calls per notch.
+fn wheel_zoom_steps(events: &[egui::Event], modifiers: egui::Modifiers, accum: &mut f32) -> i32 {
+    let mut steps = 0i32;
+    let mut saw_zoom = false;
+    for event in events {
+        match event {
+            egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers: ev_mod,
+            } if ev_mod.ctrl || ev_mod.mac_cmd || ev_mod.command => match unit {
+                egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                    if delta.y > 0.0 {
+                        steps += 1;
+                    } else if delta.y < 0.0 {
+                        steps -= 1;
+                    }
+                    saw_zoom = true;
+                }
+                egui::MouseWheelUnit::Point => {
+                    *accum += delta.y / 40.0;
+                    saw_zoom = true;
+                }
+            },
+            egui::Event::Zoom(factor) if factor.is_finite() && *factor > 0.0 => {
+                *accum += factor.ln() / ZOOM_STEP;
+                saw_zoom = true;
+            }
+            _ => {}
+        }
+    }
+    let extra = accum.trunc() as i32;
+    if extra != 0 {
+        *accum -= extra as f32;
+        steps += extra;
+    }
+    if !saw_zoom && !(modifiers.ctrl || modifiers.mac_cmd || modifiers.command) {
+        *accum = 0.0;
+    }
+    steps
 }
 
 fn clamp_pref_line_height(value: f32) -> f32 {
@@ -248,6 +300,11 @@ enum SidebarTab {
 #[derive(Clone, PartialEq, Eq)]
 enum Pending {
     Close(u64),
+    /// Close every tab but `keep`, prompting dirty ones one at a time.
+    CloseOthers {
+        keep: u64,
+        id: u64,
+    },
     Quit,
     /// Open the delete confirmation once this path's unsaved tabs are settled.
     Delete(PathBuf),
@@ -291,6 +348,7 @@ enum Command {
     ExportHtml,
     ExportPdf,
     Print,
+    CompileLatex,
     Find,
     Replace,
     SearchFolder,
@@ -329,22 +387,17 @@ enum Command {
     MathBlock,
     Table,
     HorizontalRule,
-    TableOfContents,
     Indent,
     Outdent,
     // Format menu
     Bold,
     Italic,
-    Underline,
     Strikethrough,
     InlineCode,
     InlineMath,
-    Superscript,
-    Subscript,
     Link,
     Image,
     CleanupAssets,
-    Comment,
     // Edit menu
     Cut,
     Copy,
@@ -358,7 +411,7 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 75] = [
+    const ALL: [Command; 71] = [
         Command::Undo,
         Command::Redo,
         Command::New,
@@ -369,6 +422,7 @@ impl Command {
         Command::ExportHtml,
         Command::ExportPdf,
         Command::Print,
+        Command::CompileLatex,
         Command::Find,
         Command::Replace,
         Command::SearchFolder,
@@ -411,21 +465,16 @@ impl Command {
         Command::MathBlock,
         Command::Table,
         Command::HorizontalRule,
-        Command::TableOfContents,
         Command::Indent,
         Command::Outdent,
         Command::Bold,
         Command::Italic,
-        Command::Underline,
         Command::Strikethrough,
         Command::InlineCode,
         Command::InlineMath,
-        Command::Superscript,
-        Command::Subscript,
         Command::Link,
         Command::Image,
         Command::CleanupAssets,
-        Command::Comment,
         Command::Cut,
         Command::Copy,
         Command::SelectAll,
@@ -463,19 +512,14 @@ impl Command {
             Command::MathBlock => TextCommand::InsertBlock("$$\n\n$$", 3),
             Command::Table => TextCommand::Table,
             Command::HorizontalRule => TextCommand::InsertBlock("---", 3),
-            Command::TableOfContents => TextCommand::InsertBlock("[TOC]", 5),
             Command::Indent => TextCommand::Indent,
             Command::Outdent => TextCommand::Outdent,
             Command::Bold => TextCommand::Wrap("**", "**"),
             Command::Italic => TextCommand::Wrap("*", "*"),
-            Command::Underline => TextCommand::Wrap("<u>", "</u>"),
             Command::Strikethrough => TextCommand::Wrap("~~", "~~"),
             Command::InlineCode => TextCommand::Wrap("`", "`"),
             Command::InlineMath => TextCommand::Wrap("$", "$"),
-            Command::Superscript => TextCommand::Wrap("<sup>", "</sup>"),
-            Command::Subscript => TextCommand::Wrap("<sub>", "</sub>"),
             Command::Link => TextCommand::Link,
-            Command::Comment => TextCommand::Wrap("<!-- ", " -->"),
             Command::MoveLineUp => TextCommand::MoveLines(true),
             Command::MoveLineDown => TextCommand::MoveLines(false),
             Command::DeleteLine => TextCommand::DeleteLine,
@@ -497,6 +541,7 @@ impl Command {
             Command::ExportHtml => s.item_export_html.into(),
             Command::ExportPdf => s.item_export_pdf.into(),
             Command::Print => s.item_print.into(),
+            Command::CompileLatex => s.item_compile_latex.into(),
             Command::Find => s.item_find.into(),
             Command::Replace => s.item_replace.into(),
             Command::SearchFolder => s.item_search_folder.into(),
@@ -534,21 +579,16 @@ impl Command {
             Command::MathBlock => s.item_math_block.into(),
             Command::Table => s.item_table.into(),
             Command::HorizontalRule => s.item_horizontal_rule.into(),
-            Command::TableOfContents => s.item_toc.into(),
             Command::Indent => s.item_indent.into(),
             Command::Outdent => s.item_outdent.into(),
             Command::Bold => s.item_bold.into(),
             Command::Italic => s.item_italic.into(),
-            Command::Underline => s.item_underline.into(),
             Command::Strikethrough => s.item_strikethrough.into(),
             Command::InlineCode => s.item_inline_code.into(),
             Command::InlineMath => s.item_inline_math.into(),
-            Command::Superscript => s.item_superscript.into(),
-            Command::Subscript => s.item_subscript.into(),
             Command::Link => s.item_link.into(),
             Command::Image => s.item_image.into(),
             Command::CleanupAssets => s.item_cleanup_assets.into(),
-            Command::Comment => s.item_comment.into(),
             Command::Cut => s.item_cut.into(),
             Command::Copy => s.item_copy.into(),
             Command::SelectAll => s.item_select_all.into(),
@@ -649,14 +689,38 @@ enum BackgroundResult {
         path: PathBuf,
         result: io::Result<editor::assets::AssetCleanup>,
     },
+    HtmlExport {
+        path: PathBuf,
+        result: Result<sodamd_markdown::export::HtmlImageReport, String>,
+    },
     PdfExport {
         path: PathBuf,
-        result: Result<(), String>,
+        result: Result<pdf_export::PdfReport, String>,
     },
     PrintPdf {
         path: PathBuf,
-        result: Result<(), String>,
+        result: Result<pdf_export::PdfReport, String>,
     },
+    LatexCompile {
+        generation: u64,
+        path: PathBuf,
+        outcome: tex::document::CompileOutcome,
+    },
+}
+
+/// State of the `.tex` compilation dialog.
+#[derive(Clone)]
+pub(crate) enum LatexCompileStatus {
+    Compiling,
+    Done(tex::document::CompileOutcome),
+}
+
+#[derive(Clone)]
+pub(crate) struct LatexCompileState {
+    pub(crate) generation: u64,
+    pub(crate) tab_id: u64,
+    pub(crate) path: PathBuf,
+    pub(crate) status: LatexCompileStatus,
 }
 
 #[derive(Clone, Copy)]
@@ -693,6 +757,14 @@ struct Shell {
     line_height: f32,
     /// Width of the document column.
     content_width: f32,
+    /// Accumulated fractional wheel/pinch zoom steps not yet applied.
+    zoom_accum: f32,
+    /// Open position of the editor right-click context menu, if any.
+    editor_menu: Option<egui::Pos2>,
+    /// Persistent state for the `/` slash quick-insert popup.
+    slash: menus::SlashMenu,
+    /// Index of the tab currently being drag-reordered.
+    dragging_tab: Option<usize>,
     /// Asks for the keyboard focus to move to the editor.
     focus: bool,
     /// Whether an IME composition (preedit) is live.
@@ -700,6 +772,10 @@ struct Shell {
     /// Where the editor moves the caret to.
     jump: Option<editor::Jump>,
     prompt: Option<Pending>,
+    /// Tabs answered "Don't save" in the current prompt flow. They stay dirty
+    /// (so a cancelled flow still protects their edits) and are skipped while
+    /// the prompt walks through the other tabs.
+    discarded_prompt_tabs: BTreeSet<u64>,
     /// A failed file operation: the path and the error.
     error: Option<(PathBuf, String)>,
     /// A file changed on disk while its tab had unsaved edits.
@@ -723,6 +799,15 @@ struct Shell {
     titled: Option<u64>,
     /// Decoded images, kept for the life of the app.
     images: editor::images::Images,
+    /// Optional TeX Live formula renderer and document compiler.
+    tex: tex::service::TexService,
+    /// Status/diagnostics dialog for the current `.tex` compilation.
+    pub(crate) latex_compile: Option<LatexCompileState>,
+    /// Monotonic id used to discard stale `.tex` compilation results.
+    latex_compile_gen: u64,
+    /// Images inserted by this session, so undoing the insert can remove the
+    /// copied asset (and redo can restore it).
+    inserted_assets: Vec<InsertedAsset>,
     /// The find bar.
     find: Find,
     /// The folder-wide search window.
@@ -755,8 +840,15 @@ struct Shell {
     recovery_unreadable: bool,
     /// When the unsaved buffers were last written to the recovery folder.
     backup_at: std::time::Instant,
+    /// Outcome of the latest recovery snapshot attempt.
+    backup_state: BackupState,
+    /// Latest failure while recording a saved-version snapshot, if any.
+    history_error: Option<String>,
     /// When autosave last looked at the tabs.
     autosave_at: std::time::Instant,
+    /// Tab id and revision of a failed autosave; the tab is not retried until
+    /// its text changes again, so one failure does not re-pop the error dialog.
+    autosave_failed: std::collections::HashMap<u64, u64>,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
     /// Temporary print PDFs are removed on normal application exit.
@@ -780,6 +872,25 @@ struct Shell {
     asset_scan_gen: u64,
     /// True while an unused-image scan is running in the background.
     asset_scanning: bool,
+}
+
+/// An image copied into a document by this session.
+#[derive(Clone, Debug)]
+struct InsertedAsset {
+    tab_id: u64,
+    document: PathBuf,
+    path: PathBuf,
+    snippet: String,
+    quarantined: Option<PathBuf>,
+}
+
+/// Outcome of the latest recovery snapshot attempt.
+#[derive(Clone, Debug, Default)]
+enum BackupState {
+    #[default]
+    Idle,
+    Ok,
+    Failed(String),
 }
 
 impl Shell {
@@ -817,11 +928,19 @@ impl Shell {
         prefs.font_size = clamp_font_size(prefs.font_size);
         prefs.line_height = clamp_pref_line_height(prefs.line_height);
         prefs.content_width = clamp_pref_content_width(prefs.content_width);
-        let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
+        let theme_name = sodamd_theme::canonical_theme_name(&prefs.theme);
+        prefs.theme = theme_name.to_owned();
+        let tokens = Tokens::preset(theme_name).unwrap_or_else(Tokens::light);
         let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
         let (bg_tx, bg_rx) = mpsc::channel();
+        let tex_config = tex::service::TexConfig {
+            enabled: prefs.latex_enabled,
+            bin_dir: prefs.texlive_bin_dir.clone(),
+            preamble: prefs.latex_preamble.clone(),
+            document_engine: prefs.latex_document_engine.clone(),
+        };
         Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
@@ -844,10 +963,15 @@ impl Shell {
             font_size,
             line_height,
             content_width,
+            zoom_accum: 0.0,
+            editor_menu: None,
+            slash: menus::SlashMenu::default(),
+            dragging_tab: None,
             focus: false,
             ime_composing: false,
             jump: None,
             prompt: None,
+            discarded_prompt_tabs: BTreeSet::new(),
             error: None,
             conflict: None,
             pending_conflicts: std::collections::VecDeque::new(),
@@ -860,6 +984,10 @@ impl Shell {
             settings: false,
             titled: None,
             images: editor::images::Images::default(),
+            tex: tex::service::TexService::new(tex_config),
+            latex_compile: None,
+            latex_compile_gen: 0,
+            inserted_assets: Vec::new(),
             find: Find::default(),
             search: FolderSearch::default(),
             palette: Palette::default(),
@@ -881,7 +1009,10 @@ impl Shell {
             ),
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
+            backup_state: BackupState::default(),
+            history_error: None,
             autosave_at: std::time::Instant::now(),
+            autosave_failed: std::collections::HashMap::new(),
             window_size,
             print_temps: Vec::new(),
             export_status: None,
@@ -900,6 +1031,7 @@ impl Shell {
     fn set_repaint_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.repaint_wake = Some(Arc::clone(&wake));
         self.images.enable_async();
+        self.tex.enable_async();
         for tab in &mut self.tabs {
             tab.set_wake(Arc::clone(&wake));
         }
@@ -948,9 +1080,71 @@ impl Shell {
                         }
                     }
                 }
+                BackgroundResult::HtmlExport { path, result } => match result {
+                    Ok(report) => {
+                        self.export_status =
+                            Some(strings(self.lang).html_exported(report.embedded));
+                        let mut warnings = Vec::new();
+                        if !report.missing.is_empty() {
+                            warnings.push(strings(self.lang).html_missing_images(&report.missing));
+                        }
+                        if !report.math_fallbacks.is_empty() {
+                            warnings.push(
+                                strings(self.lang).math_fallbacks(report.math_fallbacks.len()),
+                            );
+                        }
+                        if !warnings.is_empty() {
+                            self.error = Some((path, warnings.join(" ")));
+                        }
+                    }
+                    Err(error) => {
+                        self.export_status = None;
+                        self.error = Some((path, error));
+                    }
+                },
+                BackgroundResult::LatexCompile {
+                    generation,
+                    path,
+                    outcome,
+                } => {
+                    let current = self
+                        .latex_compile
+                        .as_ref()
+                        .is_some_and(|state| state.generation == generation);
+                    if !current {
+                        continue;
+                    }
+                    if let Some(state) = self.latex_compile.as_mut() {
+                        state.status = LatexCompileStatus::Done(outcome.clone());
+                    }
+                    if outcome.success {
+                        self.export_status =
+                            Some(strings(self.lang).latex_compiled_and_opened.into());
+                        if let Some(pdf) = &outcome.pdf
+                            && let Err(error) = chrome::open_path(pdf)
+                        {
+                            let message =
+                                format!("{} {error}", strings(self.lang).latex_open_failed);
+                            self.error = Some((path, message));
+                        }
+                    } else {
+                        self.export_status = None;
+                    }
+                }
                 BackgroundResult::PdfExport { path, result } => match result {
-                    Ok(()) => {
+                    Ok(report) => {
                         self.export_status = Some(format!("PDF: {}", path.display()));
+                        if report.has_warnings()
+                            && let Some(message) = strings(self.lang).pdf_export_warnings(
+                                &report.missing_images,
+                                report.has_raw_html,
+                                report.has_footnotes,
+                                &report.save_warnings,
+                                report.math_fallbacks,
+                            )
+                        {
+                            self.error = Some((path, message));
+                        }
                     }
                     Err(error) => {
                         self.export_status = None;
@@ -958,7 +1152,7 @@ impl Shell {
                     }
                 },
                 BackgroundResult::PrintPdf { path, result } => match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.export_status = None;
                         if chrome::print_pdf(&path).is_err() {
                             let message = strings(self.lang).print_failed.to_string();
@@ -1028,6 +1222,9 @@ impl Shell {
         let id = editor::edit_id(tab.id);
         let selection = editor::selection(ctx, id);
         let outcome = match command {
+            TextCommand::Wrap("```\n", "\n```") if selection.is_empty() => Some(
+                commands::insert_isolated_block(&tab.text, selection, "```\n\n```", 4),
+            ),
             TextCommand::Wrap(prefix, suffix) => {
                 Some(commands::toggle_wrap(&tab.text, selection, prefix, suffix))
             }
@@ -1065,29 +1262,19 @@ impl Shell {
             TextCommand::DeleteLine => Some(commands::delete_lines(&tab.text, selection)),
             TextCommand::TaskStatus => Some(commands::toggle_task(&tab.text, selection)),
         };
-        self.apply_outcome(ctx, id, outcome);
+        self.apply_outcome(ctx, outcome);
     }
 
     /// Writes a text command's outcome into the active tab and tells the
     /// editor and its undo history about the edit made outside the TextEdit.
-    fn apply_outcome(
-        &mut self,
-        ctx: &egui::Context,
-        id: egui::Id,
-        outcome: Option<commands::Outcome>,
-    ) {
+    fn apply_outcome(&mut self, ctx: &egui::Context, outcome: Option<commands::Outcome>) {
         let Some(outcome) = outcome else {
             return;
         };
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
-        tab.text = outcome.text;
-        tab.edited();
-        editor::select_chars(ctx, id, outcome.selection, true);
-        editor::text_replaced(ctx, id, None);
-        // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(ctx, id, &tab.text);
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
     }
 
     /// Whether an image may be inserted into the active editor right now.
@@ -1223,13 +1410,21 @@ impl Shell {
         let Some(tab) = self.active_tab() else {
             return;
         };
-        if editor::edit_id(tab.id) != id {
+        let tab_id = tab.id;
+        if editor::edit_id(tab_id) != id {
             return;
         }
         let markdown = image_markdown(Some(document), saved);
         let selection = editor::selection(ctx, id);
         let outcome = insert_at(&tab.text, selection, &markdown);
-        self.apply_outcome(ctx, id, Some(outcome));
+        self.apply_outcome(ctx, Some(outcome));
+        self.inserted_assets.push(InsertedAsset {
+            tab_id,
+            document: document.to_path_buf(),
+            path: saved.to_path_buf(),
+            snippet: markdown,
+            quarantined: None,
+        });
     }
 
     /// Ctrl+V with an image-only clipboard saves a PNG beside the document and
@@ -1239,15 +1434,77 @@ impl Shell {
     /// `Event::Paste(text)`, but drops it entirely when the clipboard has no
     /// text. Image-only clipboard paste therefore only leaves the V keyup.
     fn is_image_paste_release(event: &Event) -> bool {
-        matches!(
-            event,
+        match event {
             Event::Key {
                 key: Key::V,
                 pressed: false,
                 modifiers,
                 ..
-            } if modifiers.command && !modifiers.shift && !modifiers.alt
-        )
+            } => modifiers.command && !modifiers.shift && !modifiers.alt,
+            Event::Key {
+                key: Key::Insert,
+                pressed: false,
+                modifiers,
+                ..
+            } => modifiers.shift && !modifiers.ctrl && !modifiers.command && !modifiers.alt,
+            _ => false,
+        }
+    }
+
+    /// Wraps non-empty selections on delimiter typing or web URL paste.
+    fn editor_text_hooks(&mut self, ctx: &egui::Context) {
+        if self.readonly
+            || self.source
+            || self.modal_open()
+            || self.palette.open
+            || self.ime_composing
+            || self.editor_menu.is_some()
+        {
+            return;
+        }
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        let id = editor::edit_id(tab_id);
+        if !editor::has_text_focus(ctx, id) {
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        if selection.start >= selection.end {
+            return;
+        }
+        let Some(text_snapshot) = self.active_tab().map(|tab| tab.text.clone()) else {
+            return;
+        };
+        let outcome = ctx.input_mut(|input| {
+            if let Some(pos) = input.events.iter().position(|event| {
+                matches!(event, Event::Paste(pasted)
+                    if paste_url_as_link(&text_snapshot, selection.clone(), pasted).is_some())
+            }) && let Event::Paste(pasted) = input.events.remove(pos)
+            {
+                return paste_url_as_link(&text_snapshot, selection.clone(), &pasted);
+            }
+            if let Some(pos) = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Text(ch) if wrap_pair(ch).is_some()))
+                && let Event::Text(ch) = input.events.remove(pos)
+                && let Some((open, close)) = wrap_pair(&ch)
+            {
+                return Some(wrap_selection_text(
+                    &text_snapshot,
+                    selection.clone(),
+                    open,
+                    close,
+                ));
+            }
+            None
+        });
+        if let Some(outcome) = outcome
+            && let Some(tab) = self.active_tab_mut()
+        {
+            editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+        }
     }
 
     fn paste_image(&mut self, ctx: &egui::Context) {
@@ -1278,6 +1535,16 @@ impl Shell {
         let Ok(image) = image else {
             return;
         };
+        self.save_clipboard_image(ctx, id, document, image);
+    }
+
+    fn save_clipboard_image(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        document: Option<PathBuf>,
+        image: arboard::ImageData<'_>,
+    ) {
         let Some(document) = document else {
             let message = strings(self.lang).image_requires_save;
             self.image_error(PathBuf::from("image"), message);
@@ -1309,6 +1576,48 @@ impl Shell {
         }
     }
 
+    /// Pastes clipboard text (or an image when there is no text) into the
+    /// active editor selection, recording an undo step.
+    fn paste_text_at(&mut self, ctx: &egui::Context, selection: Range<usize>, normalized: &str) {
+        let link_urls = !self.source;
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let outcome = link_urls
+            .then(|| paste_url_as_link(&tab.text, selection.clone(), normalized))
+            .flatten()
+            .unwrap_or_else(|| insert_at(&tab.text, selection, normalized));
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+    }
+
+    pub(crate) fn paste_clipboard(&mut self, ctx: &egui::Context) {
+        if self.readonly {
+            return;
+        }
+        let Some((id, document)) = self
+            .active_tab()
+            .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
+        else {
+            return;
+        };
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        if let Ok(raw_text) = clipboard.get_text()
+            && !raw_text.is_empty()
+        {
+            let normalized = raw_text.replace("\r\n", "\n");
+            let selection = editor::selection(ctx, id);
+            self.paste_text_at(ctx, selection, &normalized);
+            return;
+        }
+        if self.can_insert_image()
+            && let Ok(image) = clipboard.get_image()
+        {
+            self.save_clipboard_image(ctx, id, document, image);
+        }
+    }
+
     /// Copies the active editor's selection to the clipboard; with `cut`,
     /// also deletes it.
     fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
@@ -1326,28 +1635,20 @@ impl Shell {
         let bytes = byte_range(&tab.text, selection.clone());
         ctx.copy_text(tab.text[bytes.clone()].to_owned());
         if cut {
-            tab.text.replace_range(bytes, "");
-            tab.edited();
-            editor::select_chars(ctx, id, selection.start..selection.start, true);
-            editor::text_replaced(ctx, id, None);
-            // The cut came from outside the TextEdit; tell its undo history.
-            editor::feed_undo(ctx, id, &tab.text);
+            let mut next = tab.text.clone();
+            next.replace_range(bytes, "");
+            let after_selection = selection.start..selection.start;
+            editor::commit_external_edit(ctx, tab, next, after_selection);
         }
     }
 
     fn select_all(&mut self, ctx: &egui::Context) {
-        let Some(tab) = self.active_tab_mut() else {
+        let Some(tab) = self.active_tab() else {
             return;
         };
-        let id = editor::edit_id(tab.id);
         // In segmented mode the whole document is split across editors, so
         // "all" means the focused cell or text segment.
-        if let Some(range) = editor::active_range(ctx, id) {
-            editor::select_chars(ctx, id, range, true);
-            return;
-        }
-        let chars = tab.text.chars().count();
-        editor::select_chars(ctx, id, 0..chars, true);
+        editor::select_all(ctx, tab);
     }
 
     /// Switches the active tab between LF and CRLF; read-only mode leaves the
@@ -1377,7 +1678,10 @@ impl Shell {
     }
 
     fn pick_file(&mut self) {
-        let dialog = rfd::FileDialog::new().add_filter("Markdown", &["md", "markdown", "txt"]);
+        let s = strings(self.lang);
+        let dialog = rfd::FileDialog::new()
+            .add_filter("Markdown", &["md", "markdown", "txt"])
+            .add_filter(s.latex_filter, &["tex"]);
         if let Some(path) = dialog.pick_file() {
             self.open_file(path);
         }
@@ -1490,9 +1794,9 @@ impl Shell {
     }
 
     /// Reads a tab's file again, replacing its text.
-    fn reload(&mut self, index: usize, ctx: &egui::Context) {
+    fn reload(&mut self, index: usize, ctx: &egui::Context) -> bool {
         let Some(path) = self.tabs[index].path.clone() else {
-            return;
+            return false;
         };
         let id = self.tabs[index].id;
         match Tab::open_with_wake(id, path.clone(), self.repaint_wake.clone()) {
@@ -1503,8 +1807,12 @@ impl Shell {
                 self.tabs[index] = tab;
                 // The old cursor pointed into text that no longer exists.
                 editor::reset_state(ctx, editor::edit_id(id));
+                true
             }
-            Err(error) => self.error = Some((path, error.to_string())),
+            Err(error) => {
+                self.error = Some((path, error.to_string()));
+                false
+            }
         }
     }
 
@@ -1559,11 +1867,19 @@ impl Shell {
 
     fn activate(&mut self, index: usize) {
         self.active = Some(index);
+        self.editor_menu = None;
+        self.slash.dismissed = None;
+        // A pending jump belongs to the tab that queued it.
+        self.jump = None;
         self.focus = true;
     }
 
     fn new_file(&mut self) {
-        self.tabs.push(Tab::new(self.next_id));
+        let mut tab = Tab::new(self.next_id);
+        if let Some(wake) = self.repaint_wake.clone() {
+            tab.set_wake(wake);
+        }
+        self.tabs.push(tab);
         self.next_id += 1;
         self.activate(self.tabs.len() - 1);
     }
@@ -1589,6 +1905,32 @@ impl Shell {
         self.remove_tab(index);
     }
 
+    /// Closes every tab without unsaved changes.
+    fn close_saved_tabs(&mut self) {
+        for index in (0..self.tabs.len()).rev() {
+            if !self.tabs[index].is_dirty() {
+                self.remove_tab(index);
+            }
+        }
+    }
+
+    /// Closes all tabs except `keep_id`; dirty tabs still prompt before closing.
+    fn close_other_tabs(&mut self, keep_id: u64) {
+        for index in (0..self.tabs.len()).rev() {
+            if self.tabs[index].id != keep_id && !self.tabs[index].is_dirty() {
+                self.remove_tab(index);
+            }
+        }
+        if let Some(id) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id != keep_id && tab.is_dirty())
+            .map(|tab| tab.id)
+        {
+            self.prompt = Some(Pending::CloseOthers { keep: keep_id, id });
+        }
+    }
+
     fn tab_index(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.id == id)
     }
@@ -1604,9 +1946,34 @@ impl Shell {
         self.activate(next);
     }
 
+    /// Reorders the tab at `from` to `to`, keeping the active tab selected.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.active.map(|active| {
+            if active == from {
+                to
+            } else if from < active && active <= to {
+                active - 1
+            } else if to <= active && active < from {
+                active + 1
+            } else {
+                active
+            }
+        });
+    }
+
     fn remove_tab(&mut self, index: usize) {
+        self.dragging_tab = None;
+        self.jump = None;
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
+        self.autosave_failed.remove(&removed.id);
+        self.inserted_assets
+            .retain(|asset| asset.tab_id != removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
             Ordering::Greater => Some(active - 1),
             Ordering::Equal if self.tabs.is_empty() => None,
@@ -1635,6 +2002,39 @@ impl Shell {
     }
 
     fn save_to(&mut self, index: usize, path: PathBuf) {
+        self.save_to_inner(index, path, false);
+    }
+
+    /// Save As may switch a legacy-encoded document to UTF-8 when the text
+    /// grew characters its original encoding cannot represent.
+    fn save_as_to(&mut self, index: usize, path: PathBuf) {
+        self.save_to_inner(index, path, true);
+    }
+
+    fn save_to_inner(&mut self, index: usize, path: PathBuf, allow_utf8: bool) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let id = tab.id;
+        let plain = tabs::plain(&path);
+        if self
+            .tabs
+            .iter()
+            .any(|other| other.id != id && other.path.as_deref() == Some(plain.as_path()))
+        {
+            self.error = Some((path, strings(self.lang).already_open.to_owned()));
+            return;
+        }
+        if tab.unencodable() {
+            if allow_utf8 {
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.use_utf8();
+                }
+            } else {
+                self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
+                return;
+            }
+        }
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -1642,8 +2042,13 @@ impl Shell {
             self.error = Some((path, error.to_string()));
             return;
         }
+        self.autosave_failed.remove(&id);
         // Every save leaves a version behind, so the history can go back.
-        let _ = self.history.record(&path, &tab.text, None);
+        if let Err(error) = self.history.record(&path, &tab.text, None) {
+            self.history_error = Some(error.to_string());
+        } else {
+            self.history_error = None;
+        }
         self.remember(path);
         // A new file may have appeared in the listed folder.
         self.refresh_tree();
@@ -1659,7 +2064,9 @@ impl Shell {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        let mut dialog = rfd::FileDialog::new().add_filter("Markdown", &["md"]);
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Markdown", &["md"])
+            .add_filter(strings(self.lang).latex_filter, &["tex"]);
         dialog = match &tab.path {
             Some(path) => dialog
                 .set_directory(path.parent().unwrap_or(path))
@@ -1670,7 +2077,66 @@ impl Shell {
             return;
         };
         self.titled = None;
-        self.save_to(index, path);
+        self.save_as_to(index, path);
+    }
+
+    fn compile_latex(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if !tab.is_tex() || tab.path.is_none() {
+            self.export_status = Some(strings(self.lang).latex_requires_file.into());
+            return;
+        }
+        let tab_id = tab.id;
+        self.start_latex_compile(tab_id);
+    }
+
+    fn start_latex_compile(&mut self, tab_id: u64) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let Some(path) = tab.path.clone() else {
+            return;
+        };
+        if !self.tex.document_enabled() {
+            self.export_status = None;
+            self.error = Some((path, strings(self.lang).latex_missing_engine.to_owned()));
+            return;
+        }
+        let text = tab.text.clone();
+        let engine = self.tex.engine_setting().to_owned();
+        let config = self.tex.export_config();
+        self.latex_compile_gen = self.latex_compile_gen.wrapping_add(1);
+        let generation = self.latex_compile_gen;
+        self.latex_compile = Some(LatexCompileState {
+            generation,
+            tab_id,
+            path: path.clone(),
+            status: LatexCompileStatus::Compiling,
+        });
+        self.export_status = Some(strings(self.lang).latex_compiling.into());
+        let tx = self.bg_tx.clone();
+        let wake = self.repaint_wake.clone();
+        let worker_path = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-latex-compile".into())
+            .spawn(move || {
+                let outcome = config.compile_document(&worker_path, &text, &engine, None);
+                let _ = tx.send(BackgroundResult::LatexCompile {
+                    generation,
+                    path: worker_path,
+                    outcome,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if let Err(error) = spawned {
+            self.latex_compile = None;
+            self.export_status = None;
+            self.error = Some((path, error.to_string()));
+        }
     }
 
     fn export_html(&mut self) {
@@ -1686,18 +2152,75 @@ impl Shell {
         let Some(path) = dialog.save_file() else {
             return;
         };
-        let base = document.as_deref().and_then(Path::parent);
-        let (html, images) =
-            sodamd_markdown::export::to_html_document_with_local_images(&markdown, &title, base);
-        if let Err(error) = sodamd_fs::atomic_write(&path, html.as_bytes()) {
-            self.image_error(path, error.to_string());
-            return;
-        }
-        let strings = strings(self.lang);
-        self.export_status = Some(strings.html_exported(images.embedded));
-        if !images.missing.is_empty() {
-            let message = strings.html_missing_images(&images.missing);
-            self.image_error(path, message);
+        let base = document
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        let colors = self.tokens.colors;
+        let options = sodamd_markdown::export::HtmlExportOptions {
+            theme: sodamd_markdown::export::HtmlTheme {
+                background: css_color(colors.bg),
+                text: css_color(colors.text),
+                accent: css_color(colors.accent_text),
+                code_background: css_color(colors.code_bg),
+            },
+            font_size: self.font_size,
+            line_height: self.line_height,
+            content_width: self.content_width,
+            auto_dark: false,
+        };
+        let rgb = [colors.text.r, colors.text.g, colors.text.b];
+        let tex_config = self.tex.export_config();
+        let use_tex = tex_config.enabled && tex_config.tools.formula_ready();
+        self.export_status = Some(strings(self.lang).exporting_html.into());
+        let tx = self.bg_tx.clone();
+        let wake = self.repaint_wake.clone();
+        let worker_path = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-html-export".into())
+            .spawn(move || {
+                let (html, report) = if use_tex {
+                    let mut render =
+                        |tex: &str,
+                         display: bool|
+                         -> Option<sodamd_markdown::export::HtmlMathImage> {
+                            let rendered = tex_config.formula(tex, display, rgb).ok()?;
+                            Some(sodamd_markdown::export::HtmlMathImage {
+                                png: rendered.png,
+                                width_em: rendered.metrics.width_em,
+                                height_em: rendered.metrics.height_em,
+                                depth_em: rendered.metrics.depth_em,
+                            })
+                        };
+                    sodamd_markdown::export::to_html_document_with_local_images_options_and_math(
+                        &markdown,
+                        &title,
+                        base.as_deref(),
+                        &options,
+                        &mut render,
+                    )
+                } else {
+                    sodamd_markdown::export::to_html_document_with_local_images_and_options(
+                        &markdown,
+                        &title,
+                        base.as_deref(),
+                        &options,
+                    )
+                };
+                let result = sodamd_fs::atomic_write(&worker_path, html.as_bytes())
+                    .map(|()| report)
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(BackgroundResult::HtmlExport {
+                    path: worker_path,
+                    result,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if let Err(error) = spawned {
+            self.export_status = None;
+            self.error = Some((path, error.to_string()));
         }
     }
 
@@ -1720,14 +2243,28 @@ impl Shell {
             return;
         };
         self.export_status = Some(strings(self.lang).exporting_pdf.into());
+        let style = pdf_export::PdfStyle::from_settings(
+            &self.tokens,
+            self.font_size,
+            self.line_height,
+            self.content_width,
+        );
+        let tex_config = self.tex.export_config();
+        let use_tex = tex_config.enabled && tex_config.tools.formula_ready();
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sodamd-pdf-export".into())
             .spawn(move || {
-                let result =
-                    pdf_export::write_pdf(&markdown, &title, &worker_path, source.as_deref());
+                let result = pdf_export::write_pdf_with_style_and_math(
+                    &markdown,
+                    &title,
+                    &worker_path,
+                    source.as_deref(),
+                    &style,
+                    use_tex.then_some(&tex_config),
+                );
                 let _ = tx.send(BackgroundResult::PdfExport {
                     path: worker_path,
                     result,
@@ -1759,14 +2296,28 @@ impl Shell {
                 .unwrap_or(0)
         ));
         self.export_status = Some(strings(self.lang).exporting_pdf.into());
+        let style = pdf_export::PdfStyle::from_settings(
+            &self.tokens,
+            self.font_size,
+            self.line_height,
+            self.content_width,
+        );
+        let tex_config = self.tex.export_config();
+        let use_tex = tex_config.enabled && tex_config.tools.formula_ready();
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sodamd-pdf-print".into())
             .spawn(move || {
-                let result =
-                    pdf_export::write_pdf(&markdown, &title, &worker_path, source.as_deref());
+                let result = pdf_export::write_pdf_with_style_and_math(
+                    &markdown,
+                    &title,
+                    &worker_path,
+                    source.as_deref(),
+                    &style,
+                    use_tex.then_some(&tex_config),
+                );
                 let _ = tx.send(BackgroundResult::PrintPdf {
                     path: worker_path,
                     result,
@@ -1786,17 +2337,36 @@ impl Shell {
     /// The dirty tab the prompt asks about, if any is left.
     fn prompted(&self) -> Option<usize> {
         match self.prompt.as_ref()? {
-            Pending::Close(id) => self
+            Pending::Close(id) | Pending::CloseOthers { id, .. } => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
-            Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
-            Pending::Delete(path) => self.tabs.iter().position(|tab| {
-                tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
-            }),
+            Pending::Quit => self
+                .tabs
+                .iter()
+                .position(|tab| tab.is_dirty() && !self.discarded_prompt_tabs.contains(&tab.id)),
+            Pending::Delete(path) => self
+                .dirty_under(path)
+                .find(|&index| !self.discarded_prompt_tabs.contains(&self.tabs[index].id)),
             Pending::Reload(id) => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
         }
+    }
+
+    /// Indexes of the unsaved tabs holding a file under `path`.
+    fn dirty_under<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = usize> + 'a {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, tab)| {
+                (tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path)))
+                    .then_some(index)
+            })
+    }
+
+    /// Whether any unsaved tab holds a file under `path`.
+    fn has_dirty_under(&self, path: &Path) -> bool {
+        self.dirty_under(path).next().is_some()
     }
 
     /// Carries out what the prompt was waiting for.
@@ -1806,10 +2376,47 @@ impl Shell {
                 if let Some(index) = self.tab_index(id) {
                     self.remove_tab(index);
                 }
+                self.discarded_prompt_tabs.remove(&id);
             }
-            Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
-            Some(Pending::Delete(path)) => self.tree_delete = Some(path),
+            Some(Pending::CloseOthers { keep, id }) => {
+                if let Some(index) = self.tab_index(id) {
+                    self.remove_tab(index);
+                }
+                if let Some(next) = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id != keep && tab.is_dirty())
+                    .map(|tab| tab.id)
+                {
+                    self.prompt = Some(Pending::CloseOthers { keep, id: next });
+                }
+            }
+            Some(Pending::Quit) => {
+                if self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.is_dirty() && !self.discarded_prompt_tabs.contains(&tab.id))
+                {
+                    self.prompt = Some(Pending::Quit);
+                } else {
+                    self.discarded_prompt_tabs.clear();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+            Some(Pending::Delete(path)) => {
+                // Each unsaved tab under the folder gets its own answer first.
+                let remaining = self
+                    .dirty_under(&path)
+                    .any(|index| !self.discarded_prompt_tabs.contains(&self.tabs[index].id));
+                if remaining {
+                    self.prompt = Some(Pending::Delete(path));
+                } else {
+                    self.discarded_prompt_tabs.clear();
+                    self.tree_delete = Some(path);
+                }
+            }
             Some(Pending::Reload(id)) => {
+                self.discarded_prompt_tabs.clear();
                 if let Some(index) = self.tab_index(id) {
                     self.reload(index, ctx);
                 }
@@ -1873,6 +2480,15 @@ impl Shell {
                             .map(|moved| (index, moved))
                     })
                     .collect();
+                let moved_history: Vec<(PathBuf, PathBuf)> = moving
+                    .iter()
+                    .filter_map(|(index, moved)| {
+                        self.tabs[*index]
+                            .path
+                            .clone()
+                            .map(|old| (old, moved.clone()))
+                    })
+                    .collect();
                 // Windows directory watchers hold a handle inside watched folders,
                 // blocking parent folder renames until dropped.
                 for &(index, _) in &moving {
@@ -1880,9 +2496,14 @@ impl Shell {
                 }
                 match sodamd_fs::rename_path(&path, &to) {
                     Ok(()) => {
+                        for (old, new) in moved_history {
+                            let _ = self.history.relocate(&old, &new);
+                        }
                         for (index, moved) in moving {
                             self.tabs[index].moved_to(moved);
                         }
+                        // The file name is in the window title; let it refresh.
+                        self.titled = None;
                         self.expanded = self
                             .expanded
                             .iter()
@@ -1958,7 +2579,11 @@ impl Shell {
         }
         if self.tabs.iter().any(Tab::is_dirty) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if self.prompt.is_none() {
+            // A window-close request outranks a close/delete/reload prompt:
+            // remember the quit intent so the window closes once the dirty
+            // tabs are settled instead of letting them cancel it.
+            if !matches!(self.prompt, Some(Pending::Quit)) {
+                self.discarded_prompt_tabs.clear();
                 self.prompt = Some(Pending::Quit);
             }
         }
@@ -2013,18 +2638,37 @@ impl Shell {
         }
         self.autosave_at = std::time::Instant::now();
         for index in 0..self.tabs.len() {
-            let path = match &self.tabs[index] {
-                tab if tab.is_dirty() => tab.path.clone(),
-                _ => None,
-            };
-            let Some(path) = path else {
+            let Some((id, revision)) = self
+                .tabs
+                .get(index)
+                .filter(|tab| tab.is_dirty())
+                .map(|tab| (tab.id, tab.revision))
+            else {
                 continue;
             };
+            if self.autosave_failed.get(&id) == Some(&revision) {
+                // This exact text already failed to save; wait for an edit.
+                continue;
+            }
+            let Some(path) = self.tabs[index].path.clone() else {
+                continue;
+            };
+            if self.tabs[index].unencodable() {
+                self.autosave_failed.insert(id, revision);
+                self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
+                continue;
+            }
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
-            if let Err(error) = tab.save(path.clone()) {
-                self.error = Some((path, error.to_string()));
+            match tab.save(path.clone()) {
+                Ok(()) => {
+                    self.autosave_failed.remove(&id);
+                }
+                Err(error) => {
+                    self.autosave_failed.insert(id, revision);
+                    self.error = Some((path, error.to_string()));
+                }
             }
         }
     }
@@ -2075,6 +2719,39 @@ impl Shell {
         self.persist();
     }
 
+    fn sync_tex_config(&mut self) {
+        self.tex.apply_config(tex::service::TexConfig {
+            enabled: self.prefs.latex_enabled,
+            bin_dir: self.prefs.texlive_bin_dir.clone(),
+            preamble: self.prefs.latex_preamble.clone(),
+            document_engine: self.prefs.latex_document_engine.clone(),
+        });
+    }
+
+    fn set_latex_enabled(&mut self, enabled: bool) {
+        self.prefs.latex_enabled = enabled;
+        self.sync_tex_config();
+        self.persist();
+    }
+
+    fn set_texlive_bin_dir(&mut self, dir: String) {
+        self.prefs.texlive_bin_dir = dir;
+        self.sync_tex_config();
+        self.persist();
+    }
+
+    fn set_latex_preamble(&mut self, preamble: String) {
+        self.prefs.latex_preamble = preamble;
+        self.sync_tex_config();
+        self.persist();
+    }
+
+    fn set_latex_document_engine(&mut self, engine: String) {
+        self.prefs.latex_document_engine = engine;
+        self.sync_tex_config();
+        self.persist();
+    }
+
     /// Switches to the named theme preset and remembers it for the next run.
     fn set_theme(&mut self, name: &str) {
         let Some(tokens) = Tokens::preset(name) else {
@@ -2088,6 +2765,8 @@ impl Shell {
     fn set_lang(&mut self, lang: Lang) {
         self.lang = lang;
         self.prefs.lang = if lang == Lang::Zh { "zh" } else { "en" }.to_owned();
+        // The untitled name in the window title is localized; refresh it.
+        self.titled = None;
         self.persist();
     }
 
@@ -2109,9 +2788,10 @@ impl Shell {
         self.persist();
     }
 
-    /// Applies one keyboard zoom step.
+    /// Applies one keyboard zoom step, snapped to the `ZOOM_STEP` grid.
     fn zoom(&mut self, ctx: &egui::Context, step: f32) {
-        self.set_zoom(ctx, self.prefs.zoom_factor + step);
+        let snapped = ((self.prefs.zoom_factor + step) / ZOOM_STEP).round() * ZOOM_STEP;
+        self.set_zoom(ctx, snapped);
     }
 
     /// Back to 100%.
@@ -2119,11 +2799,15 @@ impl Shell {
         self.set_zoom(ctx, 1.0);
     }
 
-    /// Applies ctrl+wheel and pinch factors accumulated by egui this frame.
+    /// Applies discrete ctrl+wheel and pinch zoom steps from this frame's raw
+    /// events so each wheel notch triggers one zoom change instead of dozens
+    /// of fractional font-atlas rebuilds.
     fn wheel_zoom(&mut self, ctx: &egui::Context) {
-        let delta = ctx.input(|input| input.zoom_delta());
-        if delta != 1.0 {
-            self.set_zoom(ctx, self.prefs.zoom_factor * delta);
+        let steps = ctx.input(|input| {
+            wheel_zoom_steps(&input.raw.events, input.modifiers, &mut self.zoom_accum)
+        });
+        if steps != 0 {
+            self.zoom(ctx, steps as f32 * ZOOM_STEP);
         }
     }
 
@@ -2161,8 +2845,16 @@ impl Shell {
         let mut ime_frame = was_composing;
         for event in events.iter() {
             match event {
-                Event::Ime(egui::ImeEvent::Enabled | egui::ImeEvent::Preedit(_)) => {
+                Event::Ime(egui::ImeEvent::Enabled) => {
                     composing = true;
+                    ime_frame = true;
+                }
+                Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                    // Microsoft Pinyin often cancels composition (Esc or
+                    // backspacing all letters) with `Preedit("")` and no
+                    // trailing `Disabled`; clear composing so normal keys resume
+                    // on the next frame while still filtering this frame.
+                    composing = !text.is_empty();
                     ime_frame = true;
                 }
                 Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
@@ -2207,11 +2899,150 @@ impl Shell {
             )
         });
     }
+    /// Document-level shortcuts for block editors: Ctrl+A, cross-block arrow
+    /// navigation, and replacing a cross-block selection with typed text,
+    /// deletion or clipboard operations. Local widget selection stays with
+    /// `TextEdit` inside one block.
+    fn handle_block_selection_keys(&mut self, ctx: &egui::Context) {
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        let id = editor::edit_id(tab_id);
+        if !editor::is_segmented(ctx, id) {
+            return;
+        }
+        let focused = editor::has_editor_focus(ctx, id);
+        if focused
+            && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::A))
+            && let Some(tab) = self.active_tab()
+        {
+            editor::select_all(ctx, tab);
+            return;
+        }
+        let arrow = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Key {
+                        key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+        });
+        if arrow && focused {
+            let text = self
+                .active_tab()
+                .map(|tab| tab.text.clone())
+                .unwrap_or_default();
+            if editor::handle_block_navigation(ctx, &text, id) {
+                return;
+            }
+        }
+        let Some(selected) = editor::cross_selection(ctx, id) else {
+            return;
+        };
+        let copy = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Copy))?;
+            input.events.remove(pos);
+            Some(())
+        });
+        if copy.is_some() {
+            self.copy_selection(ctx, false);
+            return;
+        }
+        if self.readonly {
+            return;
+        }
+        let cut = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Cut))?;
+            input.events.remove(pos);
+            Some(())
+        });
+        if cut.is_some() {
+            self.copy_selection(ctx, true);
+            return;
+        }
+        let pasted = ctx.input_mut(|input| {
+            let pos = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Paste(_)))?;
+            match input.events.remove(pos) {
+                Event::Paste(text) => Some(text),
+                _ => None,
+            }
+        });
+        if let Some(pasted) = pasted {
+            self.paste_text_at(ctx, selected, &pasted.replace("\r\n", "\n"));
+            return;
+        }
+        let delete = ctx.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::Backspace)
+                || input.consume_key(Modifiers::NONE, Key::Delete)
+        });
+        if delete {
+            if let Some(tab) = self.active_tab_mut() {
+                let outcome = insert_at(&tab.text, selected, "");
+                editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+            }
+            return;
+        }
+        let typed: String = ctx.input_mut(|input| {
+            let mut text = String::new();
+            input.events.retain(|event| match event {
+                Event::Text(text_part) => {
+                    text.push_str(text_part);
+                    false
+                }
+                Event::Ime(egui::ImeEvent::Commit(text_part)) => {
+                    text.push_str(text_part);
+                    false
+                }
+                _ => true,
+            });
+            text
+        });
+        if !typed.is_empty()
+            && let Some(tab) = self.active_tab_mut()
+        {
+            let outcome = insert_at(&tab.text, selected, &typed);
+            editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.modal_open() || self.palette.open {
             return;
         }
+        self.handle_block_selection_keys(ctx);
         let cmd = Modifiers::COMMAND;
+        // Segmented widgets own document-level history; consuming the keys
+        // here routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z through that stack instead
+        // of letting egui undo only the focused cell.
+        if !self.readonly
+            && self.active_tab().is_some_and(|tab| {
+                let id = editor::edit_id(tab.id);
+                editor::is_segmented(ctx, id) && editor::has_editor_focus(ctx, id)
+            })
+        {
+            let redo = ctx.input_mut(|input| {
+                input.consume_key(cmd, Key::Y) || input.consume_key(cmd | Modifiers::SHIFT, Key::Z)
+            });
+            let undo = !redo && ctx.input_mut(|input| input.consume_key(cmd, Key::Z));
+            if redo {
+                self.history(ctx, true);
+            } else if undo {
+                self.history(ctx, false);
+            }
+        }
         // Most specific first: `consume_key` ignores extra Shift and Alt.
         let (
             save_as,
@@ -2234,6 +3065,7 @@ impl Shell {
             replace,
             print,
             palette,
+            compile_latex,
             indent,
             outdent,
             bold,
@@ -2264,6 +3096,7 @@ impl Shell {
                 input.consume_key(cmd, Key::H),
                 input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
                 input.consume_key(cmd | Modifiers::SHIFT, Key::P),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::L),
                 input.consume_key(cmd, Key::CloseBracket),
                 input.consume_key(cmd, Key::OpenBracket),
                 input.consume_key(cmd, Key::B),
@@ -2282,6 +3115,9 @@ impl Shell {
         }
         if print {
             self.print_pdf();
+        }
+        if compile_latex {
+            self.compile_latex();
         }
         if open {
             self.pick_file();
@@ -2391,15 +3227,24 @@ impl Shell {
         if !(backward || forward) {
             return;
         }
-        if segmented
-            && !self.readonly
-            && let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward)
-        {
-            if changed {
-                tab.edited();
-                editor::feed_undo(ctx, id, &tab.text);
+        if segmented && !self.readonly {
+            let before_text = tab.text.clone();
+            let before_selection = editor::selection(ctx, id);
+            if let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward) {
+                if changed {
+                    let after_selection = editor::selection(ctx, id);
+                    tab.edited();
+                    editor::feed_undo(
+                        ctx,
+                        id,
+                        &before_text,
+                        before_selection,
+                        &tab.text,
+                        after_selection,
+                    );
+                }
+                return;
             }
-            return;
         }
         let selection = editor::selection(ctx, id);
         let table = commands::in_table(&tab.text, selection);
@@ -2431,7 +3276,12 @@ impl Shell {
             return;
         };
         let id = editor::edit_id(tab.id);
-        if editor::is_segmented(ctx, id) || !ctx.memory(|memory| memory.has_focus(id)) {
+        let focused = if editor::is_segmented(ctx, id) {
+            editor::has_text_focus(ctx, id)
+        } else {
+            ctx.memory(|memory| memory.has_focus(id))
+        };
+        if !focused {
             return;
         }
         // `consume_key` ignores extra Shift/Alt, so require plain Enter and no
@@ -2448,17 +3298,13 @@ impl Shell {
             return;
         }
         let selection = editor::selection(ctx, id);
-        let Some(outcome) = commands::continue_block(&tab.text, selection) else {
+        let Some(outcome) = commands::continue_block(&tab.text, selection.clone()) else {
             return;
         };
         if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
             return;
         }
-        tab.text = outcome.text;
-        tab.edited();
-        editor::select_chars(ctx, id, outcome.selection, true);
-        // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(ctx, id, &tab.text);
+        editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
     }
 
     fn open_palette(&mut self) {
@@ -2580,7 +3426,9 @@ impl Shell {
                     let text_file = path
                         .extension()
                         .and_then(|extension| extension.to_str())
-                        .is_some_and(|extension| matches!(extension, "md" | "markdown" | "txt"));
+                        .is_some_and(|extension| {
+                            matches!(extension, "md" | "markdown" | "txt" | "tex")
+                        });
                     if !text_file {
                         continue;
                     }
@@ -2621,7 +3469,7 @@ impl Shell {
         self.find.open = false;
         self.find.focus = false;
         if let Some(tab) = self.active_tab() {
-            editor::focus(ctx, editor::edit_id(tab.id));
+            editor::focus(ctx, tab);
         }
     }
 
@@ -2739,9 +3587,21 @@ impl Shell {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         strip.spacing_mut().item_spacing.x = control.space_xs;
+        enum TabMenu {
+            Close(usize),
+            CloseOthers(u64),
+            CloseSaved,
+            Reveal(PathBuf),
+        }
+
         let (active, tabs) = (self.active, self.tabs.as_slice());
+        let has_saved = tabs.iter().any(|tab| !tab.is_dirty());
+        let has_others = tabs.len() > 1;
         let (mut activated, mut closing, mut new): (Option<usize>, Option<usize>, bool) =
             (None, None, false);
+        let mut tab_menu: Option<TabMenu> = None;
+        let mut tab_rects: Vec<Rect> = Vec::with_capacity(tabs.len());
+        let mut drag_start: Option<usize> = None;
         ScrollArea::horizontal()
             .auto_shrink([false; 2])
             .show(&mut strip, |ui| {
@@ -2755,19 +3615,60 @@ impl Shell {
                             tab.is_dirty(),
                             tokens,
                         );
+                        let response = if let Some(path) = &tab.path {
+                            tab_chip.response.on_hover_text(path.display().to_string())
+                        } else {
+                            tab_chip.response
+                        };
+                        tab_rects.push(response.rect);
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            drag_start = Some(index);
+                        }
+                        let tab_id = tab.id;
+                        let tab_path = tab.path.clone();
+                        response.context_menu(|ui| {
+                            if ui.add(menu_item(s.item_close_tab, "Ctrl+W")).clicked() {
+                                tab_menu = Some(TabMenu::Close(index));
+                            }
+                            if ui
+                                .add_enabled(has_others, menu_item(s.item_close_others, ""))
+                                .clicked()
+                            {
+                                tab_menu = Some(TabMenu::CloseOthers(tab_id));
+                            }
+                            if ui
+                                .add_enabled(has_saved, menu_item(s.item_close_saved, ""))
+                                .clicked()
+                            {
+                                tab_menu = Some(TabMenu::CloseSaved);
+                            }
+                            menu_separator(ui);
+                            if ui
+                                .add_enabled(tab_path.is_some(), menu_item(s.item_copy_path, ""))
+                                .clicked()
+                                && let Some(path) = &tab_path
+                            {
+                                ui.ctx().copy_text(path.display().to_string());
+                            }
+                            if ui
+                                .add_enabled(tab_path.is_some(), menu_item(s.item_reveal, ""))
+                                .clicked()
+                                && let Some(path) = tab_path.clone()
+                            {
+                                tab_menu = Some(TabMenu::Reveal(path));
+                            }
+                        });
                         if tab_chip.close.is_some_and(|close| close.clicked()) {
                             closing = Some(index);
-                        } else if tab_chip.response.middle_clicked() {
+                        } else if response.middle_clicked() {
                             // Middle click closes a tab, like every tabbed app.
                             closing = Some(index);
-                        } else if tab_chip.response.clicked() {
+                        } else if response.clicked() {
                             activated = Some(index);
                         }
                         // The active tab stays in view however many are open.
-                        if Some(index) == active
-                            && !ui.clip_rect().contains_rect(tab_chip.response.rect)
-                        {
-                            tab_chip.response.scroll_to_me(Some(Align::Center));
+                        if Some(index) == active && !ui.clip_rect().contains_rect(response.rect) {
+                            response.scroll_to_me(Some(Align::Center));
                         }
                     }
                     new = icon_button(ui, tokens, icons::plus)
@@ -2775,6 +3676,36 @@ impl Shell {
                         .clicked();
                 });
             });
+        if let Some(index) = drag_start {
+            self.dragging_tab = Some(index);
+        }
+        if let Some(from) = self.dragging_tab {
+            if ui.input(|input| input.pointer.primary_down()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let Some(pos) = ui.ctx().pointer_interact_pos()
+                    && let Some(to) = tab_rects
+                        .iter()
+                        .position(|rect| rect.x_range().contains(pos.x))
+                    && to != from
+                {
+                    self.move_tab(from, to);
+                    self.dragging_tab = Some(to);
+                }
+            } else {
+                self.dragging_tab = None;
+            }
+        }
+        match tab_menu {
+            Some(TabMenu::Close(index)) => self.close_tab(index),
+            Some(TabMenu::CloseOthers(id)) => self.close_other_tabs(id),
+            Some(TabMenu::CloseSaved) => self.close_saved_tabs(),
+            Some(TabMenu::Reveal(path)) => {
+                if let Err(error) = sodamd_fs::reveal_in_explorer(&path) {
+                    self.error = Some((path, error.to_string()));
+                }
+            }
+            None => {}
+        }
         if let Some(index) = closing {
             self.close_tab(index);
         }
@@ -2950,15 +3881,8 @@ impl Shell {
                 self.tree_focus = true;
             }
             Some(TreeMenu::Delete(path)) => {
-                // A tab with unsaved edits asks before its file goes.
-                let dirty = self.tabs.iter().any(|tab| {
-                    tab.is_dirty()
-                        && tab
-                            .path
-                            .as_ref()
-                            .is_some_and(|open| open.starts_with(&path))
-                });
-                if dirty {
+                // Tabs with unsaved edits ask before their files go.
+                if self.has_dirty_under(&path) {
                     self.prompt = Some(Pending::Delete(path));
                 } else {
                     self.tree_delete = Some(path);
@@ -3007,14 +3931,16 @@ impl Shell {
                 });
             return;
         }
-        // The section the caret is in: its heading is the last one above it.
+        // The section the caret is in when visible, otherwise the top visible line.
         let line = self.active_tab().map_or(0, |tab| {
             let caret = editor::selection(ui.ctx(), editor::edit_id(tab.id)).start;
-            tab.text
+            let caret_line = tab
+                .text
                 .chars()
                 .take(caret)
                 .filter(|char| *char == '\n')
-                .count()
+                .count();
+            active_outline_line(caret_line, tab.visible_lines.as_ref())
         });
         let current = headings
             .iter()
@@ -3034,7 +3960,11 @@ impl Shell {
                     }
                 }
             });
-        self.jump = jump;
+        // An outline click is the only jump this frame can offer; a jump
+        // queued by the find bar, folder search or undo/redo must survive.
+        if jump.is_some() {
+            self.jump = jump;
+        }
     }
 
     // ── Page and footer ───────────────────────────────────────────────
@@ -3081,18 +4011,20 @@ impl Shell {
         if let Some(tab) = tab {
             // Find matches jump while the query field keeps the keyboard.
             if jump.is_some() && !self.find.open {
-                editor::focus(ui.ctx(), editor::edit_id(tab.id));
+                editor::focus(ui.ctx(), tab);
             }
             let page = editor::Page {
                 jump,
                 found,
-                source: self.source,
+                source: tab_source_mode(self.source, tab),
                 focus: self.focus_mode,
                 typewriter: self.typewriter,
                 readonly: self.readonly,
                 virtualize: true,
+                lang: self.lang,
             };
             let images = &mut self.images;
+            let tex = &mut self.tex;
             // The whole sheet, margins and all, moves through one viewport so
             // its top can leave the window like a document page.
             egui::ScrollArea::vertical()
@@ -3109,15 +4041,24 @@ impl Shell {
                         })
                         .show(ui, |ui| {
                             ui.set_width(sheet_width);
-                            editor::show(ui, tab, tokens, font_size, &page, images);
+                            editor::show(ui, tab, tokens, font_size, &page, images, tex);
                             let sheet = ui.min_rect();
-                            let bottom = (sheet.top() + sheet_min_height).max(sheet.bottom());
+                            let scroll_past_end = (area.height() * 0.45).max(160.0);
+                            let bottom = (sheet.top() + sheet_min_height)
+                                .max(sheet.bottom() + scroll_past_end);
                             ui.expand_to_include_rect(Rect::from_min_max(
                                 sheet.left_top(),
                                 egui::pos2(sheet.right(), bottom),
                             ));
                         });
                 });
+            if !self.modal_open()
+                && ui.ctx().input(|input| input.pointer.secondary_clicked())
+                && let Some(pos) = ui.ctx().input(|input| input.pointer.interact_pos())
+                && area.contains(pos)
+            {
+                self.editor_menu = Some(pos);
+            }
             self.find_bar(ui, tokens);
             return;
         }
@@ -3359,12 +4300,23 @@ impl Shell {
                     None => return,
                 }
             };
+            let id = editor::edit_id(tab.id);
+            let before_text = tab.text.clone();
+            let before_selection = editor::selection(ctx, id);
             if editor::find::replace(&mut tab.text, &ranges, &self.find.replace) == 0 {
                 return;
             }
             tab.edited();
-            editor::text_replaced(ctx, editor::edit_id(tab.id), None);
-            editor::feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
+            editor::text_replaced(ctx, id, None);
+            let after_selection = editor::selection(ctx, id);
+            editor::feed_undo(
+                ctx,
+                id,
+                &before_text,
+                before_selection,
+                &tab.text,
+                after_selection,
+            );
         }
         if every {
             self.find.current = 0;
@@ -3464,18 +4416,7 @@ impl Shell {
                     RichText::new("·").text_style(TextStyle::Small).color(sep),
                 ));
             };
-            counts.add(count(&s.lines(tab.lines)));
-            dot(&mut counts);
-            counts.add(count(&s.words(tab.words)));
-            dot(&mut counts);
-            counts.add(count(tab.encoding_name()));
-            dot(&mut counts);
-            counts.add(count(tab.line_ending_name()));
-            if let Some(status) = &self.export_status {
-                dot(&mut counts);
-                counts.add(count(status));
-            }
-            // Hovering the counts gives the rest of the numbers.
+            let eol_name = tab.line_ending_name();
             let details = [
                 s.lines(tab.lines),
                 s.words(tab.words),
@@ -3483,12 +4424,40 @@ impl Shell {
                 s.characters_no_spaces(tab.non_ws_chars),
             ]
             .join("\n");
+            counts.add(count(&s.lines(tab.lines)));
+            dot(&mut counts);
+            counts.add(count(&s.words(tab.words)));
+            dot(&mut counts);
+            counts.add(count(tab.encoding_name()));
+            dot(&mut counts);
+            let eol_clicked = counts
+                .add_enabled(
+                    !self.readonly,
+                    egui::Button::new(
+                        RichText::new(eol_name)
+                            .text_style(TextStyle::Small)
+                            .color(muted),
+                    )
+                    .frame(false)
+                    .min_size(egui::Vec2::ZERO),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(s.status_toggle_eol_hint)
+                .clicked();
+            if let Some(status) = &self.export_status {
+                dot(&mut counts);
+                counts.add(count(status));
+            }
+            // Hovering the counts gives the rest of the numbers.
             let response = counts.interact(
                 counts.min_rect(),
                 egui::Id::new("counts details"),
                 Sense::hover(),
             );
             response.on_hover_text(details);
+            if eol_clicked {
+                self.toggle_line_ending();
+            }
         }
         let mut corner = ui.new_child(
             UiBuilder::new()
@@ -3547,6 +4516,59 @@ impl Shell {
         if theme_toggle.clicked() {
             self.set_dark(!dark);
         }
+
+        let zoom_pct = (self.prefs.zoom_factor * 100.0).round() as u32;
+        let zoom_color = style::color(if zoom_pct != 100 {
+            colors.accent_text
+        } else {
+            colors.text_muted
+        });
+        if corner
+            .add(
+                egui::Button::new(
+                    RichText::new(format!("{zoom_pct}%"))
+                        .text_style(TextStyle::Small)
+                        .color(zoom_color),
+                )
+                .frame(false)
+                .min_size(egui::Vec2::ZERO),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(s.status_reset_zoom_hint)
+            .clicked()
+        {
+            self.reset_zoom(ui.ctx());
+        }
+
+        let modes = [
+            (s.item_readonly_mode, self.readonly, 0u8),
+            (s.item_typewriter_mode, self.typewriter, 1u8),
+            (s.item_focus_mode, self.focus_mode, 2u8),
+            (s.item_source_mode, self.source, 3u8),
+        ];
+        for (label, enabled, kind) in modes {
+            if enabled
+                && corner
+                    .add(
+                        egui::Button::new(
+                            RichText::new(label)
+                                .text_style(TextStyle::Small)
+                                .color(style::color(colors.accent_text)),
+                        )
+                        .frame(false)
+                        .min_size(egui::Vec2::ZERO),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                match kind {
+                    0 => self.readonly = !self.readonly,
+                    1 => self.typewriter = !self.typewriter,
+                    2 => self.focus_mode = !self.focus_mode,
+                    _ => self.source = !self.source,
+                }
+            }
+        }
     }
 
     // ── Dialogs ───────────────────────────────────────────────────────
@@ -3562,6 +4584,24 @@ impl Shell {
         self.versions_open = true;
     }
 
+    /// Saves the current buffer as a version before replacing it. A failed
+    /// snapshot is reported and blocks the destructive step, so the edits in
+    /// memory are never lost without a copy.
+    fn preserve_current_version(&mut self, path: &Path, text: &str) -> bool {
+        match self.history.record(path, text, None) {
+            Ok(_) => {
+                self.history_error = None;
+                true
+            }
+            Err(error) => {
+                self.history_error = Some(error.to_string());
+                let message = format!("{} ({error})", strings(self.lang).history_record_failed);
+                self.error = Some((path.to_path_buf(), message));
+                false
+            }
+        }
+    }
+
     /// Puts a saved version back into the active tab, keeping the text it
     /// replaces as a version of its own.
     fn restore_version(&mut self, id: &str, ctx: &egui::Context) {
@@ -3571,10 +4611,17 @@ impl Shell {
         let Some(path) = self.tabs[index].path.clone() else {
             return;
         };
-        let Ok(text) = self.history.read(&path, id) else {
-            return;
+        let text = match self.history.read(&path, id) {
+            Ok(text) => text,
+            Err(error) => {
+                self.error = Some((path, error.to_string()));
+                return;
+            }
         };
-        let _ = self.history.record(&path, &self.tabs[index].text, None);
+        let current = self.tabs[index].text.clone();
+        if !self.preserve_current_version(&path, &current) {
+            return;
+        }
         let tab = &mut self.tabs[index];
         tab.text = text;
         tab.edited();
@@ -3582,6 +4629,29 @@ impl Shell {
         editor::reset_state(ctx, editor::edit_id(tab.id));
         self.versions = self.history.list(&path);
         self.focus = true;
+    }
+
+    /// Replaces a conflicted tab with the disk copy after keeping the local
+    /// edits in version history. Refuses the reload when that copy fails.
+    pub(crate) fn reload_from_conflict(&mut self, index: usize, ctx: &egui::Context) -> bool {
+        let Some(path) = self.tabs.get(index).and_then(|tab| tab.path.clone()) else {
+            return false;
+        };
+        let Some(current) = self.tabs.get(index).map(|tab| tab.text.clone()) else {
+            return false;
+        };
+        if !self.preserve_current_version(&path, &current) {
+            return false;
+        }
+        self.reload(index, ctx)
+    }
+
+    /// Remembers whether the latest recovery snapshot could be written.
+    fn record_backup_result(&mut self, result: std::io::Result<()>) {
+        self.backup_state = match result {
+            Ok(()) => BackupState::Ok,
+            Err(error) => BackupState::Failed(error.to_string()),
+        };
     }
 
     /// Whether a modal dialog is covering the editor, so shortcuts that edit
@@ -3598,6 +4668,7 @@ impl Shell {
             || self.tree_edit.is_some()
             || self.tree_delete.is_some()
             || self.asset_cleanup.is_some()
+            || self.latex_compile.is_some()
             || !self.recovered.is_empty()
     }
 
@@ -3615,16 +4686,30 @@ impl Shell {
 
     /// Reopens a buffer from the recovery folder: in its file when that still
     /// exists, as a new document otherwise.
-    fn restore(&mut self, entry: tabs::Recovered) {
+    fn restore(&mut self, entry: tabs::Recovered, ctx: &egui::Context) {
         if let Some(path) = entry.path.filter(|path| path.is_file()) {
+            let plain = tabs::plain(&path);
             self.open_file(path);
-            if let Some(tab) = self.active_tab_mut() {
+            // Only the tab holding this file may take the recovered text. A
+            // failed open leaves another tab active (and reports why), so the
+            // buffer falls through to a new document instead.
+            if let Some(tab) = self
+                .active_tab_mut()
+                .filter(|tab| tab.path.as_deref() == Some(plain.as_path()))
+            {
                 tab.text = entry.text;
                 tab.edited();
+                let id = tab.id;
+                // The old cursor, selection and undo history belong to the
+                // pre-recovery buffer.
+                editor::reset_state(ctx, editor::edit_id(id));
+                return;
             }
-            return;
         }
         let mut tab = Tab::new(self.next_id);
+        if let Some(wake) = self.repaint_wake.clone() {
+            tab.set_wake(wake);
+        }
         self.next_id += 1;
         tab.text = entry.text;
         tab.edited();
@@ -3773,7 +4858,7 @@ impl Shell {
         self.palette.open = false;
         self.palette.focus = false;
         if let Some(tab) = self.active_tab() {
-            editor::focus(ctx, editor::edit_id(tab.id));
+            editor::focus(ctx, tab);
         }
     }
 
@@ -3808,18 +4893,81 @@ impl Shell {
         if self.readonly {
             return;
         }
-        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
+        let Some(index) = self.active else {
             return;
         };
-        let id = editor::edit_id(tab.id);
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let (tab_id, id, before_text) = (tab.id, editor::edit_id(tab.id), tab.text.clone());
         if !editor::history_step(ctx, id, &mut tab.text, redo) {
             return;
         }
-        self.edit_history_cache = None;
         tab.edited();
+        let after_text = tab.text.clone();
         let selection = editor::selection(ctx, id);
-        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
+        self.edit_history_cache = None;
+        self.jump = Some(editor::Jump::Range(byte_range(&after_text, selection)));
         self.focus = true;
+        if redo {
+            self.restore_undone_images(tab_id, &after_text);
+        } else {
+            self.quarantine_undone_images(tab_id, &before_text, &after_text);
+        }
+    }
+
+    /// Moves assets inserted by this session out of the document's assets
+    /// directory when an undo removes their reference, keeping them
+    /// recoverable and restorable by redo.
+    fn quarantine_undone_images(&mut self, tab_id: u64, before: &str, after: &str) {
+        for asset in &mut self.inserted_assets {
+            if asset.tab_id != tab_id || asset.quarantined.is_some() {
+                continue;
+            }
+            if !before.contains(&asset.snippet) || after.contains(&asset.snippet) {
+                continue;
+            }
+            if !asset.path.is_file() {
+                continue;
+            }
+            let Ok(done) =
+                sodamd_fs::quarantine_images(&asset.document, std::slice::from_ref(&asset.path))
+            else {
+                continue;
+            };
+            if let Some(name) = asset.path.file_name() {
+                asset.quarantined = Some(done.directory.join(name));
+            }
+        }
+    }
+
+    /// Restores an asset quarantined by [`Self::quarantine_undone_images`]
+    /// when redo puts its reference back in the document.
+    fn restore_undone_images(&mut self, tab_id: u64, after: &str) {
+        for asset in &mut self.inserted_assets {
+            if asset.tab_id != tab_id {
+                continue;
+            }
+            let Some(backup) = asset.quarantined.clone() else {
+                continue;
+            };
+            if !after.contains(&asset.snippet) {
+                continue;
+            }
+            if asset.path.exists() {
+                asset.quarantined = None;
+                continue;
+            }
+            if let Some(parent) = asset.path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::rename(&backup, &asset.path).is_ok() {
+                if let Some(directory) = backup.parent() {
+                    let _ = std::fs::remove_dir(directory);
+                }
+                asset.quarantined = None;
+            }
+        }
     }
 
     /// Runs a palette command; the menus offer the same actions.
@@ -3835,6 +4983,7 @@ impl Shell {
             Command::ExportHtml => self.export_html(),
             Command::ExportPdf => self.export_pdf(),
             Command::Print => self.print_pdf(),
+            Command::CompileLatex => self.compile_latex(),
             Command::Find => self.open_find(),
             Command::Replace => self.open_replace(),
             Command::SearchFolder => self.open_search(),
@@ -3920,6 +5069,21 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+/// A design-token colour as a CSS colour value for the HTML exporter.
+fn css_color(color: sodamd_theme::Rgba8) -> String {
+    if color.a == 255 {
+        format!("rgb({}, {}, {})", color.r, color.g, color.b)
+    } else {
+        format!(
+            "rgba({}, {}, {}, {:.3})",
+            color.r,
+            color.g,
+            color.b,
+            f32::from(color.a) / 255.0
+        )
+    }
 }
 
 /// A millisecond timestamp as a relative age.
@@ -4077,6 +5241,88 @@ fn image_alt(image: &Path) -> String {
     }
 }
 
+/// Returns the opening/closing delimiters when `ch` triggers selection auto-wrap.
+fn wrap_pair(ch: &str) -> Option<(&'static str, &'static str)> {
+    match ch {
+        "`" => Some(("`", "`")),
+        "*" => Some(("*", "*")),
+        "~" => Some(("~", "~")),
+        "$" => Some(("$", "$")),
+        "\"" => Some(("\"", "\"")),
+        "[" => Some(("[", "]")),
+        "(" => Some(("(", ")")),
+        _ => None,
+    }
+}
+
+fn is_web_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() > 10
+        && (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !trimmed.chars().any(char::is_whitespace)
+}
+
+/// Wraps `selection` with `open` / `close` while keeping the inner text selected.
+fn wrap_selection_text(
+    text: &str,
+    selection: Range<usize>,
+    open: &str,
+    close: &str,
+) -> commands::Outcome {
+    let chars = text.chars().count();
+    let start = selection.start.min(selection.end).min(chars);
+    let end = selection.start.max(selection.end).min(chars);
+    let bytes = byte_range(text, start..end);
+    let inner = &text[bytes.clone()];
+    let replacement = format!("{open}{inner}{close}");
+    let mut out = text.to_owned();
+    out.replace_range(bytes, &replacement);
+    let open_chars = open.chars().count();
+    commands::Outcome {
+        text: out,
+        selection: (start + open_chars)..(end + open_chars),
+    }
+}
+
+/// Turns pasting a web URL over a single-line non-URL selection into a Markdown link.
+fn paste_url_as_link(
+    text: &str,
+    selection: Range<usize>,
+    pasted: &str,
+) -> Option<commands::Outcome> {
+    if !is_web_url(pasted) {
+        return None;
+    }
+    let chars = text.chars().count();
+    let start = selection.start.min(selection.end).min(chars);
+    let end = selection.start.max(selection.end).min(chars);
+    if start >= end {
+        return None;
+    }
+    let bytes = byte_range(text, start..end);
+    let label = &text[bytes.clone()];
+    if label.contains(['\n', '\r']) || is_web_url(label) {
+        return None;
+    }
+    let url = pasted.trim();
+    let replacement = format!("[{label}]({url})");
+    let caret = start + replacement.chars().count();
+    let mut out = text.to_owned();
+    out.replace_range(bytes, &replacement);
+    Some(commands::Outcome {
+        text: out,
+        selection: caret..caret,
+    })
+}
+
+/// Uses the caret line when visible, otherwise the first line in the viewport.
+fn active_outline_line(caret_line: usize, visible: Option<&Range<usize>>) -> usize {
+    match visible {
+        Some(vis) if !vis.contains(&caret_line) => vis.start,
+        _ => caret_line,
+    }
+}
+
 /// Replaces the selected chars with `insert` and leaves the caret after it.
 fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Outcome {
     let chars = text.chars().count();
@@ -4115,6 +5361,7 @@ impl eframe::App for Shell {
         }
         self.flush_evicted_tabs(ctx);
         self.images.poll(ctx);
+        self.tex.poll(ctx);
         self.poll_background();
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
@@ -4138,7 +5385,8 @@ impl eframe::App for Shell {
                 && !self.recovery_unreadable
                 && (self.tabs.iter().any(Tab::is_dirty) || dir.join(&self.recovery_name).exists())
             {
-                let _ = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
+                let result = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
+                self.record_backup_result(result);
             }
         }
         self.sync_theme(ctx);
@@ -4149,18 +5397,21 @@ impl eframe::App for Shell {
         self.check_external_change(ctx);
         self.autosave();
         self.schedule_dirty_repaints(ctx);
+        self.handle_slash_keys(ctx);
         self.shortcuts(ctx);
+        self.editor_text_hooks(ctx);
         self.paste_image(ctx);
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
-                let id = editor::edit_id(tab.id);
-                editor::focus(ctx, id);
+                editor::focus(ctx, tab);
             }
             self.focus = false;
         }
 
         let tokens = self.tokens();
-        self.window_resize(ctx, &tokens);
+        if !cfg!(windows) || !self.chrome_applied {
+            self.window_resize(ctx, &tokens);
+        }
         self.dropped_files(ctx, &tokens);
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
 
@@ -4215,28 +5466,45 @@ impl eframe::App for Shell {
                 let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
                 window_buttons(&mut chrome, &tokens, maximized);
 
-                // What the menus left free drags the window.
-                let handle = Rect::from_min_max(
-                    egui::pos2(
-                        menus.min_rect().right().min(rect.right() - controls),
-                        rect.top(),
-                    ),
-                    egui::pos2(rect.right() - controls, rect.bottom()),
-                );
-                let drag =
-                    ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
-                // A double click fills the window, the way the system title
-                // bar used to. egui counts clicks by time alone, so the
-                // pointer has to be over the handle to mean it.
-                if ctx.input(|i| {
-                    i.pointer
-                        .button_double_clicked(egui::PointerButton::Primary)
-                }) && handle.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
-                {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                }
-                if drag.drag_started() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                let ppp = ctx.pixels_per_point();
+                let caption_left = menus.min_rect().right().min(rect.right() - controls);
+                let caption_right = rect.right() - controls;
+                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                chrome::update_metrics(chrome::TitleBarMetrics {
+                    menubar_height: (layout.menubar_height * ppp).round() as i32,
+                    caption_left: (caption_left * ppp).round() as i32,
+                    caption_right: (caption_right * ppp).round() as i32,
+                    resize_border: (layout.resize_edge * ppp).round().max(6.0) as i32,
+                    disable_caption: self.modal_open()
+                        || self.palette.open
+                        || self.editor_menu.is_some()
+                        || ctx.memory(|m| m.any_popup_open()),
+                    fullscreen,
+                });
+
+                // What the menus left free drags the window when native
+                // `WM_NCHITTEST` caption handling is not active.
+                if !cfg!(windows) || !self.chrome_applied {
+                    let handle = Rect::from_min_max(
+                        egui::pos2(caption_left, rect.top()),
+                        egui::pos2(caption_right, rect.bottom()),
+                    );
+                    let drag =
+                        ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
+                    // A double click fills the window, the way the system title
+                    // bar used to. egui counts clicks by time alone, so the
+                    // pointer has to be over the handle to mean it.
+                    if ctx.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                    }) && handle
+                        .contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
                 }
             });
 
@@ -4299,6 +5567,9 @@ impl eframe::App for Shell {
                 );
             });
 
+        self.selection_toolbar(ctx, &tokens);
+        self.slash_menu(ctx, &tokens);
+        self.editor_context_menu(ctx, &tokens);
         self.dialogs(ctx, &tokens);
         self.palette(ctx, &tokens);
         self.sync_title(ctx);
@@ -4363,13 +5634,9 @@ mod tests {
 
         assert_eq!(wrap(Command::Bold), ("**", "**"));
         assert_eq!(wrap(Command::Italic), ("*", "*"));
-        assert_eq!(wrap(Command::Underline), ("<u>", "</u>"));
         assert_eq!(wrap(Command::Strikethrough), ("~~", "~~"));
         assert_eq!(wrap(Command::InlineCode), ("`", "`"));
         assert_eq!(wrap(Command::InlineMath), ("$", "$"));
-        assert_eq!(wrap(Command::Superscript), ("<sup>", "</sup>"));
-        assert_eq!(wrap(Command::Subscript), ("<sub>", "</sub>"));
-        assert_eq!(wrap(Command::Comment), ("<!-- ", " -->"));
         assert_eq!(wrap(Command::CodeBlock), ("```\n", "\n```"));
         assert_eq!(line_prefix(Command::BulletList), "- ");
         assert_eq!(line_prefix(Command::OrderedList), "1. ");
@@ -4377,7 +5644,6 @@ mod tests {
         assert_eq!(line_prefix(Command::BlockQuote), "> ");
         assert_eq!(insert_block(Command::MathBlock), ("$$\n\n$$", 3));
         assert_eq!(insert_block(Command::HorizontalRule), ("---", 3));
-        assert_eq!(insert_block(Command::TableOfContents), ("[TOC]", 5));
 
         assert!(matches!(
             Command::Heading(2).text_command(),
@@ -4421,12 +5687,53 @@ mod tests {
         assert_eq!(outcome.text, "**abc**");
     }
 
+    #[test]
+    fn code_block_inserts_on_own_lines_when_empty_and_wraps_selection() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(40, "hello world");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 5..5, true)
+        });
+        shell.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell.tabs[0].text, "hello\n\n```\n\n```\n\n world");
+        let sel = editor::selection(&ctx, id);
+        let caret_byte = byte_range(&shell.tabs[0].text, sel).start;
+        assert_eq!(&shell.tabs[0].text[caret_byte..caret_byte + 1], "\n");
+
+        let (mut shell_between, id_between) =
+            shell_with_tab(42, "## 1. 线上服务地址\n\n- 项目目录");
+        let caret_pos = "## 1. 线上服务地址\n".chars().count();
+        editor_frame(&ctx, &mut shell_between, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id_between, caret_pos..caret_pos, true)
+        });
+        shell_between.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(
+            shell_between.tabs[0].text,
+            "## 1. 线上服务地址\n\n```\n\n```\n\n- 项目目录"
+        );
+
+        let (mut shell_empty, id_empty) = shell_with_tab(43, "");
+        editor_frame(&ctx, &mut shell_empty, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id_empty, 0..0, true)
+        });
+        shell_empty.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell_empty.tabs[0].text, "```\n\n```");
+
+        let (mut shell2, id2) = shell_with_tab(41, "let x = 1;");
+        editor_frame(&ctx, &mut shell2, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id2, 0..10, true)
+        });
+        shell2.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell2.tabs[0].text, "```\nlet x = 1;\n```");
+    }
+
     /// Every command is either mapped to a text edit or handled by
     /// `run_command` itself. None may be handled twice, and none may fall
     /// through both.
     #[test]
     fn every_command_is_handled_exactly_once() {
-        const DIRECT: [Command; 34] = [
+        const DIRECT: [Command; 35] = [
             Command::Undo,
             Command::Redo,
             Command::New,
@@ -4437,6 +5744,7 @@ mod tests {
             Command::ExportHtml,
             Command::ExportPdf,
             Command::Print,
+            Command::CompileLatex,
             Command::Find,
             Command::Replace,
             Command::SearchFolder,
@@ -4584,7 +5892,15 @@ mod tests {
                     jump: Some(editor::Jump::Range(0..0)),
                     ..editor::Page::default()
                 };
-                editor::show(ui, &mut shell.tabs[0], &tokens, 16.0, &page, &mut images);
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &page,
+                    &mut images,
+                    &mut crate::tex::service::TexService::default(),
+                );
             });
         });
         let Some(update) = output.platform_output.accesskit_update else {
@@ -4842,7 +6158,7 @@ mod tests {
         let out_ok = PathBuf::from("report.pdf");
         let _ = shell.bg_tx.send(BackgroundResult::PdfExport {
             path: out_ok.clone(),
-            result: Ok(()),
+            result: Ok(pdf_export::PdfReport::default()),
         });
         shell.poll_background();
         assert_eq!(shell.export_status.as_deref(), Some("PDF: report.pdf"));
@@ -5118,30 +6434,52 @@ mod tests {
     }
 
     #[test]
-    fn image_paste_recognizes_only_command_v_keyup() {
+    fn image_paste_recognizes_only_command_v_or_shift_insert_keyup() {
         let ctrl = egui::Modifiers {
             command: true,
             ..egui::Modifiers::CTRL
         };
-        let key = |pressed, modifiers| egui::Event::Key {
-            key: Key::V,
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
             physical_key: None,
             pressed,
             repeat: false,
             modifiers,
         };
-        assert!(Shell::is_image_paste_release(&key(false, ctrl)));
-        assert!(!Shell::is_image_paste_release(&key(true, ctrl)));
+        assert!(Shell::is_image_paste_release(&key(Key::V, false, ctrl)));
+        assert!(!Shell::is_image_paste_release(&key(Key::V, true, ctrl)));
         assert!(!Shell::is_image_paste_release(&key(
+            Key::V,
             false,
             egui::Modifiers::NONE
         )));
         assert!(!Shell::is_image_paste_release(&key(
+            Key::V,
             false,
             egui::Modifiers {
                 shift: true,
                 ..ctrl
             }
+        )));
+        assert!(Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::SHIFT
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            true,
+            egui::Modifiers::SHIFT
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::NONE
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            Key::Insert,
+            false,
+            egui::Modifiers::SHIFT | egui::Modifiers::CTRL
         )));
     }
 
@@ -5169,6 +6507,271 @@ mod tests {
         assert!(zoom_delta(ctrl, 1.0) > 1.0);
         assert!(zoom_delta(ctrl, -1.0) < 1.0);
         assert_eq!(zoom_delta(egui::Modifiers::NONE, 1.0), 1.0);
+    }
+
+    #[test]
+    fn close_saved_tabs_keeps_dirty_tabs_and_close_others_prompts() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut t0 = Tab::new(1);
+        t0.text = "keep".into();
+        let mut t1 = Tab::new(2);
+        t1.text = "clean".into();
+        let mut t2 = Tab::new(3);
+        t2.text = "dirty".into();
+        t2.edited();
+        shell.tabs = vec![t0, t1, t2];
+        shell.active = Some(0);
+
+        shell.close_saved_tabs();
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3], "only dirty tab remains after close_saved");
+
+        let mut clean_other = Tab::new(4);
+        clean_other.text = "other clean".into();
+        shell.tabs.push(clean_other);
+        shell.active = Some(1);
+        shell.close_other_tabs(4);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3, 4], "dirty other tab is not dropped");
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 4, id: 3 })
+        ));
+    }
+
+    #[test]
+    fn close_others_prompts_every_dirty_tab() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut t0 = Tab::new(1);
+        t0.text = "keep".into();
+        let mut t1 = Tab::new(2);
+        t1.text = "dirty one".into();
+        t1.edited();
+        let mut t2 = Tab::new(3);
+        t2.text = "dirty two".into();
+        t2.edited();
+        shell.tabs = vec![t0, t1, t2];
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        shell.close_other_tabs(1);
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 1, id: 2 })
+        ));
+        shell.resolve_prompt(&ctx);
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 1, id: 3 })
+        ));
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt.is_none());
+        assert_eq!(
+            shell.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn editor_context_menu_opens_and_closes_on_escape() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.new_file();
+        shell.editor_menu = Some(egui::pos2(120.0, 120.0));
+        let tokens = shell.tokens();
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            shell.editor_context_menu(ctx, &tokens);
+        });
+        assert!(shell.editor_menu.is_some());
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("editor context menu")))
+            .expect("context menu area rect");
+        assert!(
+            (rect.width() - 220.0).abs() <= 16.0,
+            "context menu width should stay fixed near 220px, got {}",
+            rect.width()
+        );
+
+        let esc = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(esc, |ctx| {
+            shell.editor_context_menu(ctx, &tokens);
+        });
+        assert!(shell.editor_menu.is_none());
+    }
+
+    #[test]
+    fn slash_trigger_filters_and_applies_blocks() {
+        let trig = menus::slash_trigger("/", 1..1).expect("bare slash triggers");
+        assert_eq!(trig.query, "");
+        assert_eq!(trig.slash_char, 0);
+
+        assert!(menus::slash_trigger("hello /", 7..7).is_none());
+        assert!(menus::slash_trigger("```\n/\n```", 5..5).is_none());
+        assert!(menus::slash_trigger("---\ntitle: a\n/\n---\n", 14..14).is_none());
+        assert!(menus::slash_trigger("/with space", 11..11).is_none());
+
+        let zh = menus::slash_matches(Lang::Zh, "表格");
+        assert_eq!(zh.len(), 1);
+        assert_eq!(zh[0].action, menus::SlashAction::Table);
+
+        let code = menus::slash_matches(Lang::En, "code");
+        assert!(
+            code.iter()
+                .any(|i| i.action == menus::SlashAction::CodeBlock)
+        );
+
+        let trig_tbl = menus::slash_trigger("intro\n/ta", 9..9).expect("query trigger");
+        let applied = menus::apply_slash_text("intro\n/ta", &trig_tbl, menus::SlashAction::Table)
+            .expect("table outcome");
+        assert!(applied.text.contains("| ") && !applied.text.contains("/ta"));
+
+        let trig_h2 = menus::slash_trigger("/h2", 3..3).expect("h2 trigger");
+        let h2 = menus::apply_slash_text("/h2", &trig_h2, menus::SlashAction::Heading(2))
+            .expect("heading outcome");
+        assert_eq!(h2.text, "## ");
+        assert_eq!(h2.selection, 3..3);
+
+        let trig_task = menus::slash_trigger("/todo", 5..5).expect("task trigger");
+        let task = menus::apply_slash_text("/todo", &trig_task, menus::SlashAction::TaskList)
+            .expect("task outcome");
+        assert_eq!(task.text, "- [ ] ");
+        assert_eq!(task.selection, 6..6);
+
+        let trig_img = menus::slash_trigger("/img", 4..4).expect("img trigger");
+        assert!(
+            menus::apply_slash_text("/img", &trig_img, menus::SlashAction::Image).is_none(),
+            "image action delegates to picker"
+        );
+    }
+
+    #[test]
+    fn wrap_selection_and_double_star_preserve_inner_selection() {
+        let first = wrap_selection_text("hello world", 0..5, "*", "*");
+        assert_eq!(first.text, "*hello* world");
+        assert_eq!(first.selection, 1..6);
+        let second = wrap_selection_text(&first.text, first.selection, "*", "*");
+        assert_eq!(second.text, "**hello** world");
+        assert_eq!(second.selection, 2..7);
+    }
+
+    #[test]
+    fn paste_url_as_link_handles_valid_and_rejected_cases() {
+        let linked = paste_url_as_link("click docs now", 6..10, "https://example.com/guide")
+            .expect("should link");
+        assert_eq!(linked.text, "click [docs](https://example.com/guide) now");
+        assert_eq!(linked.selection.start, linked.selection.end);
+        assert!(paste_url_as_link("docs", 0..4, "plain text").is_none());
+        assert!(paste_url_as_link("a\nb", 0..3, "https://example.com").is_none());
+        assert!(
+            paste_url_as_link("https://a.example", 0..17, "https://b.example").is_none(),
+            "do not wrap a URL with another URL"
+        );
+    }
+
+    #[test]
+    fn active_outline_line_tracks_scroll_when_caret_leaves_viewport() {
+        assert_eq!(active_outline_line(5, Some(&(2..12))), 5);
+        assert_eq!(active_outline_line(2, Some(&(10..30))), 10);
+        assert_eq!(active_outline_line(40, Some(&(10..30))), 10);
+        assert_eq!(active_outline_line(7, None), 7);
+    }
+
+    #[test]
+    fn move_tab_reorders_tabs_and_preserves_active_tab() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.tabs = vec![Tab::new(1), Tab::new(2), Tab::new(3)];
+        shell.active = Some(1);
+
+        shell.move_tab(0, 2);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![2, 3, 1]);
+        assert_eq!(shell.active, Some(0), "active tab id 2 moved from 1 to 0");
+
+        shell.move_tab(0, 2);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3, 1, 2]);
+        assert_eq!(shell.active, Some(2), "active tab id 2 moved from 0 to 2");
+    }
+
+    #[test]
+    fn wheel_zoom_steps_are_discrete_and_do_not_repeat() {
+        let ctrl = egui::Modifiers::CTRL;
+        let wheel = |unit, y, modifiers| egui::Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, y),
+            modifiers,
+        };
+        let mut accum = 0.0;
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Line, 1.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            1
+        );
+        // Empty follow-up frame must not emit smoothed steps.
+        assert_eq!(wheel_zoom_steps(&[], ctrl, &mut accum), 0);
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Line, -1.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            -1
+        );
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(
+                    egui::MouseWheelUnit::Line,
+                    1.0,
+                    egui::Modifiers::NONE
+                )],
+                egui::Modifiers::NONE,
+                &mut accum,
+            ),
+            0
+        );
+        // Smooth point deltas accumulate until reaching one step threshold.
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 25.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            0
+        );
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 20.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            1
+        );
+        // Releasing Ctrl clears any leftover fractional delta.
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 20.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            0
+        );
+        assert_eq!(wheel_zoom_steps(&[], egui::Modifiers::NONE, &mut accum), 0);
+        assert_eq!(accum, 0.0);
     }
 
     #[test]
@@ -5263,6 +6866,48 @@ mod tests {
 
         assert_eq!(shell.tabs[0].text, "before ![pic](notes.assets/pic.png)");
         assert!(shell.tabs[0].is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undoing_image_insert_quarantines_asset_and_redo_restores_it() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-image-undo-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(dir.join("notes.assets")).unwrap();
+        let document = dir.join("notes.md");
+        let image = dir.join("notes.assets").join("pic.png");
+        std::fs::write(&document, "before").unwrap();
+        std::fs::write(&image, [1, 2, 3]).unwrap();
+
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let (mut shell, id) = shell_with_tab(72, "before");
+        shell.tabs[0].path = Some(document.clone());
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        let _ = ctx.run(raw_input(Vec::new()), |ctx| {
+            editor::select_chars(ctx, id, 6..6, false);
+            shell.insert_local_image(ctx, id, &document, &image);
+        });
+        let inserted = shell.tabs[0].text.clone();
+        assert_eq!(inserted, "before![pic](notes.assets/pic.png)");
+        assert!(image.is_file());
+
+        shell.history(&ctx, false);
+        assert_eq!(shell.tabs[0].text, "before");
+        assert!(!image.exists(), "undo should remove the asset from .assets");
+        assert!(
+            dir.join("notes.assets").join(".sodamd-trash").exists(),
+            "the asset is kept in quarantine"
+        );
+
+        shell.history(&ctx, true);
+        assert_eq!(shell.tabs[0].text, inserted);
+        assert!(image.is_file(), "redo should restore the quarantined asset");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5406,6 +7051,38 @@ mod tests {
     }
 
     #[test]
+    fn tex_documents_force_source_mode_and_require_saved_tex_to_compile() {
+        let mut tab = Tab::new(1);
+        assert!(!tab_source_mode(false, &tab));
+        assert!(tab_source_mode(true, &tab));
+        tab.path = Some(PathBuf::from("paper.tex"));
+        assert!(tab_source_mode(false, &tab));
+
+        let ctx = egui::Context::default();
+        let (mut shell, _) = shell_with_tab(2, "documentclass");
+        shell.run_command(Command::CompileLatex, &ctx);
+        assert!(shell.latex_compile.is_none());
+        assert_eq!(
+            shell.export_status.as_deref(),
+            Some(strings(Lang::En).latex_requires_file)
+        );
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.tex = tex::service::TexService::default();
+        let mut tab = Tab::new(3);
+        tab.path = Some(PathBuf::from("paper.tex"));
+        tab.text = r"\documentclass{article}".to_owned();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.compile_latex();
+        assert!(shell.latex_compile.is_none());
+        assert_eq!(
+            shell.error.as_ref().map(|(_, message)| message.as_str()),
+            Some(strings(Lang::En).latex_missing_engine)
+        );
+    }
+
+    #[test]
     fn enter_is_left_to_the_text_edit_when_no_marker_continues() {
         let ctx = egui::Context::default();
         let (mut shell, id) = shell_with_tab(1, "hello");
@@ -5518,6 +7195,7 @@ mod tests {
                     16.0,
                     &editor::Page::default(),
                     images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
         });
@@ -5863,6 +7541,7 @@ mod tests {
                     16.0,
                     &editor::Page::default(),
                     &mut images,
+                    &mut crate::tex::service::TexService::default(),
                 );
             });
         });
@@ -5910,6 +7589,416 @@ mod tests {
         assert!(matches!(events[1], egui::Event::Ime(_)));
     }
 
+    /// One frame with slash key handling + shortcuts + editor + slash popup.
+    fn slash_editor_frame(
+        ctx: &egui::Context,
+        shell: &mut Shell,
+        images: &mut editor::images::Images,
+        events: Vec<egui::Event>,
+        prepare: impl Fn(&egui::Context),
+    ) {
+        let tokens = sodamd_theme::Tokens::light();
+        let mut input = raw_input(events);
+        shell.filter_ime_input(&mut input.events, input.focused);
+        let _ = ctx.run(input, |ctx| {
+            prepare(ctx);
+            shell.handle_slash_keys(ctx);
+            shell.shortcuts(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &editor::Page::default(),
+                    images,
+                    &mut crate::tex::service::TexService::default(),
+                );
+            });
+            shell.slash_menu(ctx, &tokens);
+        });
+    }
+
+    #[test]
+    fn ime_ms_pinyin_candidate_arrow_and_enter_commit() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(30, "- ");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 2..2, false)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("nihao".into())),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Selecting candidates with arrows stays inside IME.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::ArrowDown),
+                key_press(egui::Key::ArrowUp),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Enter commits the chosen Chinese word without continuing the list.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("你好".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+        assert!(!shell.ime_composing);
+        assert_eq!(shell.tabs[0].text, "- 你好");
+        // Plain Enter afterwards resumes normal list continuation.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Enter)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "- 你好\n- ");
+    }
+
+    #[test]
+    fn ime_ms_pinyin_esc_empty_preedit_without_disabled_clears_state() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(31, "hello");
+        shell.open_palette();
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("pinyin".into())),
+            ],
+        );
+        assert!(shell.ime_composing);
+        // Microsoft Pinyin may emit Preedit("") without a trailing Disabled.
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                key_press(egui::Key::Escape),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+            ],
+        );
+        assert!(shell.palette.open, "first Escape only cancels preedit");
+        assert!(
+            !shell.ime_composing,
+            "empty preedit must clear composing state so future keys are not stuck"
+        );
+        palette_frame(&ctx, &mut shell, vec![key_press(egui::Key::Escape)]);
+        assert!(!shell.palette.open, "next plain Escape closes the palette");
+    }
+
+    #[test]
+    fn ime_continuous_sentence_commit_then_preedit_stays_composing() {
+        let (mut shell, _) = shell_with_tab(32, "");
+        let mut events = vec![
+            ime_event(egui::ImeEvent::Enabled),
+            ime_event(egui::ImeEvent::Commit("你".into())),
+            ime_event(egui::ImeEvent::Preedit("hao".into())),
+            key_press(egui::Key::Enter),
+        ];
+        shell.filter_ime_input(&mut events, true);
+        assert!(shell.ime_composing);
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    ..
+                }
+            )),
+            "Enter must remain filtered while the next preedit is live"
+        );
+    }
+
+    #[test]
+    fn ime_ms_pinyin_does_not_conflict_with_slash_menu() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(33, "/");
+        shell.lang = Lang::Zh;
+        let mut images = editor::images::Images::default();
+        slash_editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 1..1, false)
+        });
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("biaoge".into())),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Escape with empty preedit cancels IME only, without dismissing the slash menu.
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::Escape),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+            ],
+            |_| {},
+        );
+        assert!(!shell.ime_composing);
+        assert!(shell.slash.dismissed.is_none());
+        // Type pinyin again, press Enter to commit Chinese keyword; it must NOT insert yet.
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("biaoge".into())),
+            ],
+            |_| {},
+        );
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::ArrowDown),
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("表格".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "/表格");
+        // Now plain Enter inserts the Markdown table matched by "/表格".
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Enter)],
+            |_| {},
+        );
+        assert!(
+            shell.tabs[0].text.contains("| ") && !shell.tabs[0].text.contains("/表格"),
+            "expected inserted table, got {:?}",
+            shell.tabs[0].text
+        );
+    }
+
+    #[test]
+    fn selection_toolbar_is_suppressed_during_ime_composition() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(34, "selected text");
+        let tokens = sodamd_theme::Tokens::light();
+        shell.tabs[0].selection_rect = Some(egui::Rect::from_min_size(
+            egui::pos2(120.0, 160.0),
+            egui::vec2(80.0, 20.0),
+        ));
+        shell.ime_composing = true;
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            shell.selection_toolbar(ctx, &tokens);
+        });
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::new("selection format toolbar")))
+                .is_none(),
+            "floating toolbar must stay hidden while IME is composing"
+        );
+
+        shell.ime_composing = false;
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            shell.selection_toolbar(ctx, &tokens);
+        });
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::new("selection format toolbar")))
+                .is_some(),
+            "floating toolbar appears once IME composition ends"
+        );
+    }
+
+    /// One frame of the editor with the floating selection toolbar on top, in
+    /// the same order `Shell::update` draws them.
+    fn toolbar_frame(
+        ctx: &egui::Context,
+        shell: &mut Shell,
+        images: &mut editor::images::Images,
+        events: Vec<egui::Event>,
+    ) {
+        let tokens = sodamd_theme::Tokens::light();
+        let mut input = raw_input(events);
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        ));
+        shell.filter_ime_input(&mut input.events, input.focused);
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &editor::Page::default(),
+                    images,
+                    &mut crate::tex::service::TexService::default(),
+                );
+            });
+            shell.selection_toolbar(ctx, &tokens);
+        });
+    }
+
+    /// Clicks a toolbar button the way a user does: settle a frame so the bar
+    /// is laid out, press, then release on the same spot.
+    fn click_toolbar_button(
+        ctx: &egui::Context,
+        shell: &mut Shell,
+        images: &mut editor::images::Images,
+        marker: &'static str,
+    ) {
+        toolbar_frame(ctx, shell, images, vec![]);
+        let pos = ctx
+            .read_response(egui::Id::new(("selection toolbar", marker)))
+            .unwrap_or_else(|| panic!("toolbar button {marker:?} was laid out"))
+            .rect
+            .center();
+        toolbar_frame(
+            ctx,
+            shell,
+            images,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        toolbar_frame(
+            ctx,
+            shell,
+            images,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+
+    #[test]
+    fn selection_toolbar_click_formats_and_keeps_the_selection() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(52, "hello world");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 0..5, true)
+        });
+        toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
+        click_toolbar_button(&ctx, &mut shell, &mut images, "B");
+        // Segmented widgets receive the pending focus on the next frame.
+        toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
+        assert_eq!(shell.tabs[0].text, "**hello** world");
+        assert_eq!(editor::selection(&ctx, id), 2..7);
+        assert!(
+            editor::has_text_focus(&ctx, id),
+            "the editor must take focus back after a toolbar click"
+        );
+    }
+
+    #[test]
+    fn selection_toolbar_converts_selection_to_lists_and_quote() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(53, "one\ntwo\nthree");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 0..13, true)
+        });
+        toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
+        click_toolbar_button(&ctx, &mut shell, &mut images, "1.");
+        assert_eq!(shell.tabs[0].text, "1. one\n2. two\n3. three");
+        click_toolbar_button(&ctx, &mut shell, &mut images, "•");
+        assert_eq!(shell.tabs[0].text, "- one\n- two\n- three");
+        click_toolbar_button(&ctx, &mut shell, &mut images, "[ ]");
+        assert_eq!(shell.tabs[0].text, "- [ ] one\n- [ ] two\n- [ ] three");
+        click_toolbar_button(&ctx, &mut shell, &mut images, ">");
+        assert_eq!(
+            shell.tabs[0].text,
+            "> - [ ] one\n> - [ ] two\n> - [ ] three"
+        );
+    }
+
+    #[test]
+    fn selection_toolbar_click_works_on_table_documents() {
+        let ctx = ime_test_ctx();
+        let text = "plain text\n\n| a | b |\n| --- | --- |\n| c | d |\n";
+        let (mut shell, id) = shell_with_tab(55, text);
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        editor::select_chars(&ctx, id, 0..5, true);
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
+        click_toolbar_button(&ctx, &mut shell, &mut images, "B");
+        assert!(shell.tabs[0].text.starts_with("**plain** text"));
+        assert_eq!(editor::selection(&ctx, id), 2..7);
+        toolbar_frame(&ctx, &mut shell, &mut images, vec![]);
+        assert!(
+            editor::has_text_focus(&ctx, id),
+            "the focused segment must take focus back after a toolbar click"
+        );
+    }
+
+    #[test]
+    fn selection_formats_report_inline_styles_covering_the_selection() {
+        let ctx = ime_test_ctx();
+        let (shell, _) = shell_with_tab(54, "**bold** *em* `code` $x$");
+        let mut formats = editor::SelectionFormats::default();
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            formats = editor::selection_formats(ctx, &shell.tabs[0], 2..6);
+        });
+        assert!(formats.strong && !formats.emphasis && !formats.inline_code);
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            formats = editor::selection_formats(ctx, &shell.tabs[0], 10..12);
+        });
+        assert!(formats.emphasis && !formats.strong);
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            formats = editor::selection_formats(ctx, &shell.tabs[0], 15..19);
+        });
+        assert!(formats.inline_code && !formats.inline_math);
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            formats = editor::selection_formats(ctx, &shell.tabs[0], 22..23);
+        });
+        assert!(formats.inline_math);
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            formats = editor::selection_formats(ctx, &shell.tabs[0], 2..11);
+        });
+        assert!(
+            !formats.strong && !formats.emphasis,
+            "a selection mixing styled and plain text is not fully formatted"
+        );
+    }
+
     #[test]
     fn pending_close_survives_earlier_tab_removal_without_panic() {
         let mut shell = Shell::blank(sodamd_config::Preferences::default());
@@ -5926,7 +8015,6 @@ mod tests {
         // Closing tab 0 while the prompt for tab 1 is open shifts tab 1 down.
         shell.remove_tab(0);
         assert_eq!(shell.prompted(), Some(0));
-        shell.tabs[0].discard();
         shell.resolve_prompt(&ctx);
         assert!(shell.tabs.is_empty());
 
@@ -6003,6 +8091,352 @@ mod tests {
         assert_eq!(disk.as_deref(), Some("updated"));
         assert!(shell.prompt.is_none());
         assert_eq!(shell.tree_delete, Some(path));
+    }
+
+    #[test]
+    fn pending_delete_prompts_for_every_dirty_tab_under_the_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-pending-delete-many-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let first = dir.join("one.md");
+        let second = dir.join("two.md");
+        std::fs::write(&first, "one").expect("seed file");
+        std::fs::write(&second, "two").expect("seed file");
+        let folder = tabs::plain(&dir);
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(first.clone());
+        shell.open_file(second.clone());
+        for tab in &mut shell.tabs {
+            tab.text.push_str(" edited");
+            tab.edited();
+        }
+        shell.prompt = Some(Pending::Delete(folder.clone()));
+        let ctx = egui::Context::default();
+
+        // "Don't save" on the first tab keeps the prompt for the second and
+        // leaves the first tab dirty until the delete actually happens.
+        let first_id = shell.tabs[0].id;
+        shell.discarded_prompt_tabs.insert(first_id);
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt == Some(Pending::Delete(folder.clone())));
+        assert!(shell.tree_delete.is_none());
+        assert!(
+            shell.tabs[0].is_dirty(),
+            "cancelling later keeps edits dirty"
+        );
+
+        let second_id = shell.tabs[1].id;
+        shell.discarded_prompt_tabs.insert(second_id);
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt.is_none());
+        assert!(shell.tree_delete == Some(folder));
+        assert!(shell.tabs.iter().all(Tab::is_dirty));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conflict_dialog_requires_an_explicit_choice() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(1);
+        tab.path = Some(PathBuf::from("draft.md"));
+        tab.text = "mine".into();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.conflict = Some(PathBuf::from("draft.md"));
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = shell.tokens();
+        dialogs_frame(&ctx, &mut shell, &tokens, vec![key_press(Key::Escape)]);
+        assert_eq!(
+            shell.conflict,
+            Some(PathBuf::from("draft.md")),
+            "Escape must not silently keep the local edits"
+        );
+    }
+
+    #[test]
+    fn switching_tabs_drops_a_pending_jump_and_language_refreshes_title() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.tabs = vec![Tab::new(1), Tab::new(2)];
+        shell.active = Some(0);
+        shell.jump = Some(editor::Jump::Range(0..1));
+        shell.activate(1);
+        assert!(shell.jump.is_none(), "a jump belongs to its tab");
+
+        let id = shell.tabs[0].id;
+        shell.titled = Some(id);
+        shell.set_lang(crate::i18n::Lang::Zh);
+        assert!(shell.titled.is_none(), "localized title refreshes");
+    }
+
+    #[test]
+    fn outline_keeps_a_pending_jump() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(1);
+        tab.text = "# Alpha\n\ntext\n".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.sidebar_tab = SidebarTab::Outline;
+        shell.jump = Some(editor::Jump::Line(0));
+
+        let tokens = shell.tokens();
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                shell.outline(ui, &tokens);
+            });
+        });
+        assert!(shell.jump.is_some(), "the pending jump must survive");
+    }
+
+    #[test]
+    fn save_as_switches_an_unencodable_legacy_document_to_utf8() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-encoding-save-as-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let gbk_path = dir.join("legacy.md");
+        let bytes = sodamd_fs::encode_text("中文", encoding_rs::GBK, false);
+        std::fs::write(&gbk_path, &bytes).expect("seed gbk");
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(gbk_path);
+        assert_eq!(shell.tabs[0].encoding_name(), "GBK");
+        shell.tabs[0].text.push('😀');
+        shell.tabs[0].edited();
+
+        // Saving in place refuses and keeps the legacy file untouched.
+        shell.save_to(0, shell.tabs[0].path.clone().unwrap());
+        assert!(shell.error.is_some());
+        assert!(shell.tabs[0].is_dirty());
+
+        // Save As converts the new copy to UTF-8 and succeeds.
+        shell.error = None;
+        let utf8_path = dir.join("utf8.md");
+        shell.save_as_to(0, utf8_path.clone());
+        assert!(shell.error.is_none());
+        assert!(!shell.tabs[0].is_dirty());
+        assert_eq!(shell.tabs[0].encoding_name(), "UTF-8");
+        let saved = sodamd_fs::read_text_file(&utf8_path).expect("saved utf8");
+        assert_eq!(saved.text, "中文😀");
+        assert_eq!(saved.encoding, encoding_rs::UTF_8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_as_refuses_a_path_another_tab_already_has_open() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-save-duplicate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let first = dir.join("first.md");
+        std::fs::write(&first, "original").expect("seed");
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(first.clone());
+        shell.new_file();
+        if let Some(tab) = shell.tabs.get_mut(1) {
+            tab.text = "second".into();
+            tab.edited();
+        }
+        shell.save_to(1, first.clone());
+        assert!(shell.error.is_some(), "saving onto an open path is refused");
+        assert_eq!(shell.tabs[1].text, "second");
+        assert!(shell.tabs[1].is_dirty());
+        assert!(
+            shell
+                .tabs
+                .get(1)
+                .and_then(|tab| tab.path.as_ref())
+                .is_none()
+        );
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "original");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renaming_the_active_file_refreshes_the_window_title() {
+        let dir = std::env::temp_dir().join(format!("sodamd-rename-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        // The tree spells paths the way `tabs::plain` does; Windows can hand
+        // out a short (8.3) temp path that canonicalization expands.
+        let dir = tabs::plain(&dir);
+        let old = dir.join("old.md");
+        std::fs::write(&old, "text").expect("seed file");
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(old.clone());
+        shell.titled = Some(shell.tabs[0].id);
+        shell.apply_tree_edit(
+            TreeEdit::Rename {
+                path: old.clone(),
+                name: "old.md".to_owned(),
+            },
+            "new.md",
+        );
+        assert!(shell.titled.is_none());
+        assert_eq!(shell.tabs[0].name("untitled"), "new.md");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autosave_reports_a_failing_save_once_until_the_text_changes() {
+        let dir = std::env::temp_dir().join(format!("sodamd-autosave-fail-{}", std::process::id()));
+        let prefs = sodamd_config::Preferences {
+            autosave: true,
+            ..sodamd_config::Preferences::default()
+        };
+        let mut shell = Shell::blank(prefs);
+        let mut tab = Tab::new(1);
+        // The folder does not exist, so every save fails.
+        tab.path = Some(dir.join("missing").join("note.md"));
+        tab.text = "draft".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let due = || std::time::Instant::now() - std::time::Duration::from_secs(3);
+
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_some(), "the first failure is reported");
+
+        shell.error = None;
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_none(), "the same text is not retried");
+        assert!(shell.tabs[0].is_dirty());
+
+        shell.tabs[0].edited();
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_some(), "an edit retries the save");
+    }
+
+    #[test]
+    fn restore_keeps_unopenable_recovered_text_as_a_new_document() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-restore-binary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let binary = dir.join("binary.md");
+        std::fs::write(&binary, b"a\0b").expect("seed binary");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut open = Tab::new(1);
+        open.text = "keep me".to_owned();
+        shell.tabs.push(open);
+        shell.active = Some(0);
+        shell.next_id = 2;
+
+        let ctx = egui::Context::default();
+        shell.restore(
+            tabs::Recovered {
+                id: 7,
+                path: Some(binary.clone()),
+                name: "binary.md".to_owned(),
+                text: "recovered text".to_owned(),
+            },
+            &ctx,
+        );
+        assert!(shell.error.is_some(), "the failed open is reported");
+        assert_eq!(shell.tabs[0].text, "keep me");
+        assert_eq!(shell.tabs.len(), 2);
+        let tab = &shell.tabs[1];
+        assert_eq!(tab.text, "recovered text");
+        assert!(tab.path.is_none());
+        assert!(tab.is_dirty());
+        assert_eq!(shell.active, Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_puts_the_recovered_text_into_its_file() {
+        let dir = std::env::temp_dir().join(format!("sodamd-restore-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("note.md");
+        std::fs::write(&path, "on disk").expect("seed file");
+        let plain = tabs::plain(&path);
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let ctx = egui::Context::default();
+        // The session may already have the file open with a caret and state.
+        shell.open_file(path.clone());
+        let id = editor::edit_id(shell.tabs[0].id);
+        editor::select_chars(&ctx, id, 2..2, true);
+        assert_eq!(editor::selection(&ctx, id), 2..2);
+        shell.restore(
+            tabs::Recovered {
+                id: 7,
+                path: Some(path.clone()),
+                name: "note.md".to_owned(),
+                text: "recovered".to_owned(),
+            },
+            &ctx,
+        );
+        assert_eq!(shell.tabs.len(), 1);
+        assert_eq!(shell.tabs[0].text, "recovered");
+        assert_eq!(shell.tabs[0].path.as_deref(), Some(plain.as_path()));
+        assert!(shell.tabs[0].is_dirty());
+        assert!(shell.error.is_none());
+        assert_eq!(editor::selection(&ctx, id), 0..0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segmented_external_rewrite_is_undoable_from_the_keyboard() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let original = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let (mut shell, id) = shell_with_tab(141, original);
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        let c_char = original.chars().position(|ch| ch == 'c').unwrap();
+        editor::select_chars(&ctx, id, c_char..c_char + 1, true);
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        assert_eq!(editor::selection(&ctx, id), c_char..c_char + 1);
+
+        shell.apply_command(&ctx, TextCommand::Wrap("**", "**"));
+        assert!(
+            shell.tabs[0].text.contains("**c**"),
+            "{}",
+            shell.tabs[0].text
+        );
+        let changed = shell.tabs[0].text.clone();
+        assert!(changed != original);
+        // The rewritten cell gets focus on the next drawn frame.
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+
+        let ctrl = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![ctrl(egui::Key::Z)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, original);
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![ctrl(egui::Key::Y)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, changed);
     }
 
     #[test]
@@ -6084,6 +8518,125 @@ mod tests {
 
         find.query = "bar".to_owned();
         assert_eq!(find.matches_for(&tab).len(), 1);
+    }
+
+    #[test]
+    fn legacy_theme_names_are_normalized_when_the_shell_starts() {
+        for (stored, expected) in [("Dracula (Prism)", "Dracula"), ("Academic", "Light")] {
+            let prefs = sodamd_config::Preferences {
+                theme: stored.to_owned(),
+                ..Default::default()
+            };
+            let shell = Shell::blank(prefs);
+            assert_eq!(shell.prefs.theme, expected);
+            assert_eq!(shell.tokens.name, expected);
+        }
+    }
+
+    #[test]
+    fn restore_version_aborts_when_the_current_buffer_cannot_be_preserved() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-history-restore-fail-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let doc = dir.join("draft.md");
+        std::fs::write(&doc, "current").expect("seed doc");
+        let history_root = dir.join("history");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.history = VersionHistory::new(&history_root);
+        let entry = shell
+            .history
+            .record(&doc, "older", None)
+            .expect("seed history");
+        let mut tab = Tab::new(1);
+        tab.path = Some(doc.clone());
+        tab.text = "current".to_owned();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        // Push the recorded timestamp into the future so the next snapshot id
+        // is deterministic, then block that body path with a directory. Reads
+        // still work; recording the current buffer fails.
+        let doc_dir = std::fs::read_dir(&history_root)
+            .expect("history root")
+            .next()
+            .expect("one history document")
+            .expect("history document dir")
+            .path();
+        let index_path = doc_dir.join("index.json");
+        let mut index = std::fs::read_to_string(&index_path).expect("index");
+        let marker = "\"timestamp\": ";
+        let start = index.find(marker).expect("timestamp field") + marker.len();
+        let end = index[start..]
+            .find(',')
+            .map(|offset| start + offset)
+            .expect("timestamp end");
+        index.replace_range(start..end, "4000000000000");
+        std::fs::write(&index_path, index).expect("rewrite index");
+        std::fs::create_dir(doc_dir.join("4000000000001-0000.md")).expect("block body path");
+
+        shell.restore_version(&entry.id, &ctx);
+        assert_eq!(shell.tabs[0].text, "current");
+        assert!(shell.error.is_some(), "the failed preservation is shown");
+        assert!(shell.history_error.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conflict_reload_keeps_a_version_and_aborts_when_it_cannot() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-history-conflict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let doc = dir.join("note.md");
+        std::fs::write(&doc, "disk version").expect("seed doc");
+        let history_root = dir.join("history");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.history = VersionHistory::new(&history_root);
+        let mut tab = Tab::new(1);
+        tab.path = Some(doc.clone());
+        tab.text = "local edits".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        // A broken history root refuses the destructive reload.
+        shell.history = VersionHistory::new(&dir.join("history-is-a-file"));
+        std::fs::write(dir.join("history-is-a-file"), "not a directory").expect("seed blocker");
+        assert!(!shell.reload_from_conflict(0, &ctx));
+        assert_eq!(shell.tabs[0].text, "local edits");
+        assert!(shell.error.is_some());
+
+        // A working history keeps the local edits as a version before reload.
+        shell.error = None;
+        shell.history = VersionHistory::new(&history_root);
+        assert!(shell.reload_from_conflict(0, &ctx));
+        assert_eq!(shell.tabs[0].text, "disk version");
+        let versions = shell.history.list(&doc);
+        assert_eq!(versions.len(), 1);
+        assert_eq!(
+            shell.history.read(&doc, &versions[0].id).expect("kept"),
+            "local edits"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_state_tracks_success_and_failure() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.record_backup_result(Err(std::io::Error::other("disk full")));
+        assert!(matches!(
+            &shell.backup_state,
+            BackupState::Failed(message) if message.contains("disk full")
+        ));
+        shell.record_backup_result(Ok(()));
+        assert!(matches!(shell.backup_state, BackupState::Ok));
     }
 
     #[test]

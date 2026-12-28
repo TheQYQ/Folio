@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
-use eframe::egui::{Align, Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
+use eframe::egui::{Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
 use sodamd_theme::Tokens;
 
 use super::markdown::{CodeToken, Span, Style};
@@ -42,6 +42,12 @@ pub fn job_revealing(
 
     // Spans are sorted and non-overlapping, so one forward cursor finds the
     // span covering the current piece; gaps fall back to body text.
+    let front_end = spans
+        .iter()
+        .take_while(|span| span.style.front_matter)
+        .last()
+        .map(|span| span.range.end);
+    let front_revealed = front_end.is_some_and(|end| reveal.start < end);
     let mut covering = 0;
     for pair in edges.windows(2) {
         let (start, end) = (pair[0], pair[1]);
@@ -53,9 +59,12 @@ pub fn job_revealing(
         }
         let span = spans.get(covering).filter(|span| span.range.start <= start);
         let mut style = span.map_or_else(Style::default, |span| span.style);
-        // A marker on the caret's line is source to be edited, not chrome.
-        let revealed =
-            span.is_some_and(|span| span.range.start < reveal.end && reveal.start < span.range.end);
+        // A marker on the caret's line (or inside front matter) is source to
+        // be edited, not chrome.
+        let revealed = span.is_some_and(|span| {
+            (span.range.start < reveal.end && reveal.start < span.range.end)
+                || (front_revealed && span.style.front_matter)
+        });
         if revealed {
             style.revealed = true;
         }
@@ -68,22 +77,35 @@ pub fn job_revealing(
         }
         job.append(piece, 0.0, format);
     }
-    shrink_blank_rows(&mut job, text, spans, tokens);
+    shrink_blank_rows(&mut job, text, spans, tokens, font_size, reveal);
     job
 }
 
+/// Compact line-height multiplier for a blank line holding the caret: tall
+/// enough to show the caret clearly without punching down into the next line.
+const CARET_BLANK_LINE_HEIGHT: f32 = 1.25;
+
 /// A blank line is source structure, not content: its row shrinks to the
 /// spacing between the blocks around it, so paragraphs read as spaced text
-/// instead of rows of nothing. Blank lines inside a code block are content and
-/// keep their height.
-fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &Tokens) {
+/// instead of rows of nothing. Blank lines inside a code block or front matter
+/// are content and keep their height. A blank line holding the caret uses a
+/// compact height (`font_size * 1.25`) so the caret does not look oversized or
+/// press into the next line.
+fn shrink_blank_rows(
+    job: &mut LayoutJob,
+    text: &str,
+    spans: &[Span],
+    tokens: &Tokens,
+    font_size: f32,
+    reveal: &Range<usize>,
+) {
     let bytes = text.as_bytes();
     // The newline that opens an empty paragraph: the previous byte is a
     // newline too. The code block ranges are walked alongside the bytes;
     // asking every span about every byte is quadratic on a large document.
     let code: Vec<Range<usize>> = spans
         .iter()
-        .filter(|span| span.style.code_block)
+        .filter(|span| span.style.code_block || span.style.front_matter)
         .map(|span| span.range.clone())
         .collect();
     let mut blank = Vec::new();
@@ -150,7 +172,12 @@ fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &T
                 row += 1;
             }
             if row < rows.len() && rows[row].0 == start && end == start + 1 {
-                format.line_height = Some(rows[row].1);
+                let has_caret = reveal.start == start && reveal.end == start;
+                format.line_height = Some(if has_caret {
+                    font_size * CARET_BLANK_LINE_HEIGHT
+                } else {
+                    rows[row].1
+                });
                 row += 1;
             }
             sections.push(LayoutSection {
@@ -241,233 +268,6 @@ fn below_heading(level: u8, tokens: &Tokens) -> f32 {
         3 => space.space_sm,
         _ => space.space_xs,
     }
-}
-
-/// One table's columns as laid out: where each column starts and how wide its
-/// widest cell is, in text x space. The decorations draw the table's column
-/// lines from this geometry instead of from the air between glyphs, so a line
-/// stays put even when a column is empty or the window is narrow.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TableColumns {
-    /// Source lines of the table's first and last rows that hold cells.
-    pub first_line: usize,
-    pub last_line: usize,
-    /// Left edge of each column: where a left-aligned cell starts.
-    pub starts: Vec<f32>,
-    /// Width of each column: its widest cell.
-    pub widths: Vec<f32>,
-}
-
-impl TableColumns {
-    /// The x of the line between `column` and the next: midway between the
-    /// widest cell of each, so it has air on both sides by construction.
-    pub fn separator(&self, column: usize) -> Option<f32> {
-        let start = *self.starts.get(column)?;
-        let width = *self.widths.get(column)?;
-        let next = *self.starts.get(column + 1)?;
-        Some((start + width + next) / 2.0)
-    }
-}
-
-/// Pads every table cell so that a column starts at the same x on every row,
-/// and reports the columns it laid out.
-///
-/// The widths come from `measure`, the same font the text is drawn with, and
-/// the cells are the runs of [`Style::table_cell`] spans (a cell with inline
-/// formatting is several spans in a row).
-pub fn align_tables(
-    job: &mut LayoutJob,
-    spans: &[Span],
-    tokens: &Tokens,
-    measure: &dyn Fn(&str, &TextFormat) -> f32,
-) -> Vec<TableColumns> {
-    // Cells, in text order: a run of contiguous cell spans, on one line.
-    let mut cells: Vec<(Range<usize>, usize, usize)> = Vec::new();
-    for span in spans.iter().filter(|span| span.style.table_cell) {
-        let line = job.text[..span.range.start]
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count();
-        match cells.last_mut() {
-            Some((range, last_line, _)) if *last_line == line && range.end == span.range.start => {
-                range.end = span.range.end;
-            }
-            Some((_, last_line, last_column)) if *last_line == line => {
-                let column = *last_column + 1;
-                cells.push((span.range.clone(), line, column));
-            }
-            _ => cells.push((span.range.clone(), line, 0)),
-        }
-    }
-    if cells.is_empty() {
-        return Vec::new();
-    }
-
-    // Where each cell starts as the text stands, and how wide it is.
-    let mut starts = vec![0.0_f32; cells.len()];
-    let mut widths = vec![0.0_f32; cells.len()];
-    let mut x = 0.0;
-    let mut next = 0;
-    let mut current: Option<usize> = None;
-    for section in &job.sections {
-        if next < cells.len() && cells[next].0.start == section.byte_range.start {
-            starts[next] = x;
-            current = Some(next);
-            next += 1;
-        }
-        let piece = &job.text[section.byte_range.clone()];
-        let width = measure(piece, &section.format);
-        if piece.contains('\n') {
-            x = 0.0;
-            current = None;
-        } else {
-            x += width;
-            if let Some(index) = current {
-                if cells[index].0.contains(&section.byte_range.start) {
-                    widths[index] += width;
-                } else {
-                    current = None;
-                }
-            }
-        }
-    }
-
-    // One row per table line, each holding its cells by column.
-    let mut rows: Vec<Vec<(f32, f32)>> = Vec::new();
-    let mut row_lines: Vec<usize> = Vec::new();
-    let mut row_of: Vec<usize> = Vec::with_capacity(cells.len());
-    let mut line = usize::MAX;
-    for ((_, cell_line, column), (start, width)) in cells.iter().zip(starts.iter().zip(&widths)) {
-        if *cell_line != line {
-            rows.push(Vec::new());
-            row_lines.push(*cell_line);
-            line = *cell_line;
-        }
-        let index = rows.len() - 1;
-        row_of.push(index);
-        let row = &mut rows[index];
-        row.resize(*column + 1, (0.0, 0.0));
-        row[*column] = (*start, *width);
-    }
-
-    // Rows of one table are consecutive lines, with the delimiter row (which
-    // has no cells) between the header and the body. A gap that is not the
-    // delimiter row starts another table, which gets its own columns.
-    let delimiter_lines: Vec<usize> = spans
-        .iter()
-        .filter(|span| span.style.table_header && span.style.marker && !span.style.table_cell)
-        .map(|span| job.text[..span.range.start].matches('\n').count())
-        .collect();
-    let mut tables: Vec<Vec<usize>> = Vec::new();
-    for (index, line) in row_lines.iter().enumerate() {
-        let continues = tables.last().is_some_and(|table| {
-            let previous = row_lines[*table.last().expect("a table has rows")];
-            *line == previous + 1
-                || (*line == previous + 2 && delimiter_lines.contains(&(previous + 1)))
-        });
-        if continues {
-            tables.last_mut().expect("checked above").push(index);
-        } else {
-            tables.push(vec![index]);
-        }
-    }
-
-    // Pads: every row is pushed to its column's start, one column at a time,
-    // so a row's later cells count the pads of its earlier ones.
-    let gap = tokens.control.space_lg + tokens.control.space_xs;
-    let mut pads: Vec<Vec<f32>> = rows.iter().map(|row| vec![0.0; row.len()]).collect();
-    let mut geometry = Vec::with_capacity(tables.len());
-    for table in &tables {
-        // Column starts: a column begins where its widest row would begin, but
-        // never closer than a gap to the previous column. Every column but the
-        // first is pushed off its `|` so the column line has air on both sides.
-        let columns = table
-            .iter()
-            .map(|&index| rows[index].len())
-            .max()
-            .unwrap_or(0);
-        let mut starts = Vec::with_capacity(columns);
-        let mut widths: Vec<f32> = Vec::with_capacity(columns);
-        for column in 0..columns {
-            let cells = || table.iter().filter_map(|&index| rows[index].get(column));
-            let widest = cells().fold(0.0_f32, |width, cell| width.max(cell.1));
-            let natural = cells().fold(0.0_f32, |start, cell| start.max(cell.0));
-            let floor = starts
-                .last()
-                .zip(widths.last())
-                .map_or(0.0, |(start, width)| start + width + gap);
-            let pad = if column == 0 {
-                0.0
-            } else {
-                tokens.control.space_sm
-            };
-            starts.push(natural.max(floor) + pad);
-            widths.push(widest);
-        }
-        // GFM alignment markers: `:---` left, `---:` right, `:---:` center.
-        let aligns = delimiter_lines
-            .iter()
-            .find(|line| **line == row_lines[table[0]] + 1)
-            .map_or_else(Vec::new, |line| {
-                column_alignments(line_text(&job.text, *line))
-            });
-        let mut pushed = vec![0.0_f32; table.len()];
-        for column in 0..columns {
-            for (position, &index) in table.iter().enumerate() {
-                if let Some((start, width)) = rows[index].get(column) {
-                    let pad = match aligns.get(column) {
-                        Some(Align::Max) => {
-                            starts[column] + widths[column] - (start + width + pushed[position])
-                        }
-                        Some(Align::Center) => {
-                            starts[column] + widths[column] / 2.0
-                                - (start + width / 2.0 + pushed[position])
-                        }
-                        _ => starts[column] - (start + pushed[position]),
-                    };
-                    pads[index][column] = pad.max(0.0);
-                    pushed[position] += pads[index][column];
-                }
-            }
-        }
-        geometry.push(TableColumns {
-            first_line: row_lines[table[0]],
-            last_line: row_lines[*table.last().expect("a table has rows")],
-            starts: starts.clone(),
-            widths: widths.clone(),
-        });
-    }
-
-    // Apply: a cell's first section is padded.
-    let mut next = 0;
-    for section in &mut job.sections {
-        if next < cells.len() && cells[next].0.start == section.byte_range.start {
-            section.leading_space = pads[row_of[next]][cells[next].2];
-            next += 1;
-        }
-    }
-    geometry
-}
-
-/// The alignment of each column of a table, from its delimiter row.
-fn column_alignments(line: &str) -> Vec<Align> {
-    line.trim()
-        .trim_matches('|')
-        .split('|')
-        .map(|cell| {
-            let cell = cell.trim();
-            match (cell.starts_with(':'), cell.ends_with(':')) {
-                (true, true) => Align::Center,
-                (false, true) => Align::Max,
-                _ => Align::Min,
-            }
-        })
-        .collect()
-}
-
-/// The `line`th line of `text`, counting from 0, without its line break.
-fn line_text(text: &str, line: usize) -> &str {
-    text.split('\n').nth(line).unwrap_or_default()
 }
 
 /// Fades every line but the one the caret is on, for focus mode. Sections are
@@ -787,6 +587,7 @@ pub fn hang_fitted(
         return hung;
     }
     let mut best = hung;
+    let mut best_raw = raw.clone();
     let mut best_over = hang_overflow(&raw, &best, width);
     let mut wrap = width;
     let mut shift = hang_shift(&raw, &best, width);
@@ -810,8 +611,23 @@ pub fn hang_fitted(
         best_over = over;
         wrap = next;
         shift = hang_shift(&raw, &best, width);
+        best_raw = raw;
+    }
+    // An ultra-narrow page cannot fit the hanging indent at all. Keep the
+    // un-hung layout when it overflows less so the marker and continuation
+    // rows stay inside the available width instead of being pushed right.
+    if best_over > 0.0 && row_overflow(&best_raw, width) < row_overflow(&best, width) {
+        return best_raw;
     }
     best
+}
+
+fn row_overflow(galley: &Galley, width: f32) -> f32 {
+    galley
+        .rows
+        .iter()
+        .map(|row| row.rect.max.x - width)
+        .fold(0.0, f32::max)
 }
 
 /// How far the rows [`hang`] moved end past `width` (negative when they fit).
@@ -852,6 +668,7 @@ fn is_prefix(style: &Style) -> bool {
             && !style.link
             && !style.image
             && !style.code_block
+            && !style.front_matter
             && !style.thematic_break
             && !style.table_header
             && !style.table_cell
@@ -930,6 +747,11 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.font_id = FontId::new(code_size, FontFamily::Monospace);
         format.line_height = Some(code_size * t.line_height_code);
     }
+    if markdown.front_matter {
+        format.font_id = FontId::new(code_size, FontFamily::Monospace);
+        format.line_height = Some(code_size * t.line_height_code);
+        format.color = style::color(c.text_secondary);
+    }
     if let Some(token) = markdown.code_token {
         format.color = code_color(c, token);
         if token == CodeToken::Comment {
@@ -971,7 +793,9 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         if !markdown.revealed {
             format.font_id.size = 1.0;
             format.color = Color32::TRANSPARENT;
-            if !markdown.code_block {
+            if markdown.front_matter {
+                format.line_height = Some(tokens.control.space_xs);
+            } else if !markdown.code_block {
                 format.line_height = Some(t.body * t.line_height_body);
             }
         }
@@ -1022,7 +846,14 @@ mod tests {
 
     /// Shorthand for tests that are not about the caret's line.
     fn job(text: &str, spans: &[Span], tokens: &Tokens, font_size: f32, width: f32) -> LayoutJob {
-        job_revealing(text, spans, tokens, font_size, width, &(0..0))
+        job_revealing(
+            text,
+            spans,
+            tokens,
+            font_size,
+            width,
+            &(text.len()..text.len()),
+        )
     }
 
     fn tokens() -> Tokens {
@@ -1048,104 +879,6 @@ mod tests {
         let laid_out = job(text, &[span(0..text.len(), style)], &tokens(), 16.0, 300.0);
         assert_eq!(laid_out.sections.len(), 1);
         laid_out.sections[0].format.clone()
-    }
-
-    #[test]
-    fn table_cells_align_across_rows() {
-        let theme = tokens();
-        let text = "| ab | c |\n| --- | --- |\n| d | e |\n";
-        let spans = markdown::spans(text);
-        let mut laid_out = job(text, &spans, &theme, 16.0, 400.0);
-        align_tables(&mut laid_out, &spans, &theme, &measured);
-
-        let xs = cell_xs(&laid_out, &spans);
-        assert_eq!(xs.len(), 4, "two cells on each of two rows");
-        assert_eq!(xs[0], xs[2], "column 0 starts at one x");
-        assert_eq!(xs[1], xs[3], "column 1 starts at one x");
-    }
-
-    #[test]
-    fn column_geometry_puts_the_line_between_the_cells() {
-        let theme = tokens();
-        let text = "| a | b |\n| --- | --- |\n| a long cell | c |\n";
-        let spans = markdown::spans(text);
-        let mut laid_out = job(text, &spans, &theme, 16.0, 400.0);
-        let tables = align_tables(&mut laid_out, &spans, &theme, &measured);
-
-        assert_eq!(tables.len(), 1, "one table");
-        let table = &tables[0];
-        assert_eq!(table.starts.len(), 2, "two columns");
-        let line = table.separator(0).expect("a line between two columns");
-        assert!(
-            line > table.starts[0] + table.widths[0],
-            "air after the widest cell of column 0"
-        );
-        assert!(line < table.starts[1], "air before column 1");
-        assert_eq!(table.separator(1), None, "no line after the last column");
-    }
-
-    /// The x where each table cell starts, in text order, as drawn.
-    fn cell_xs(laid_out: &LayoutJob, spans: &[Span]) -> Vec<f32> {
-        // A cell starts at the first span of a run of contiguous cell spans.
-        let mut cells = Vec::new();
-        let mut end = 0;
-        for span in spans.iter().filter(|span| span.style.table_cell) {
-            if cells.is_empty() || span.range.start > end {
-                cells.push(span.range.start);
-            }
-            end = span.range.end;
-        }
-        let mut xs = Vec::new();
-        let mut x = 0.0;
-        for section in &laid_out.sections {
-            let piece = &laid_out.text[section.byte_range.clone()];
-            x += section.leading_space;
-            if cells.contains(&section.byte_range.start) {
-                xs.push(x);
-            }
-            if piece.contains('\n') {
-                x = 0.0;
-            } else {
-                x += measured(piece, &section.format);
-            }
-        }
-        xs
-    }
-
-    #[test]
-    fn each_table_aligns_on_its_own() {
-        let theme = tokens();
-        let text =
-            "| a wide one | b |\n| --- | --- |\n| x | y |\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n";
-        let spans = markdown::spans(text);
-        let mut laid_out = job(text, &spans, &theme, 16.0, 600.0);
-        let tables = align_tables(&mut laid_out, &spans, &theme, &measured);
-        assert_eq!(tables.len(), 2, "each table has its own columns");
-
-        let xs = cell_xs(&laid_out, &spans);
-        assert_eq!(xs.len(), 8, "two cells on each of four rows");
-        // The second table's column 1 follows its own short column 0 instead
-        // of the first table's wide one.
-        assert!(xs[5] < xs[1], "{} < {}", xs[5], xs[1]);
-        assert!(xs[7] < xs[3], "{} < {}", xs[7], xs[3]);
-    }
-
-    #[test]
-    fn aligned_columns_follow_their_markers() {
-        let theme = tokens();
-        let text = "| left | right | center |\n| --- | ---: | :---: |\n| a | b | c |\n";
-        let spans = markdown::spans(text);
-        let mut laid_out = job(text, &spans, &theme, 16.0, 600.0);
-        align_tables(&mut laid_out, &spans, &theme, &measured);
-
-        // Header cells first, then the body's: ` b ` and ` c `.
-        let xs = cell_xs(&laid_out, &spans);
-        assert_eq!(xs.len(), 6);
-        // Left: the body starts where the header does. Right and center: the
-        // narrower body cell moves in, which a left-aligned column never does.
-        assert_eq!(xs[3], xs[0]);
-        assert!(xs[4] > xs[1], "{} > {}", xs[4], xs[1]);
-        assert!(xs[5] > xs[2], "{} > {}", xs[5], xs[2]);
     }
 
     #[test]
@@ -1404,6 +1137,70 @@ mod tests {
             space.space_md,
             "list to paragraph"
         );
+    }
+
+    #[test]
+    fn blank_line_with_caret_uses_compact_line_height() {
+        let theme = tokens();
+        let text = "intro\n\n1. item\n";
+        let spans = markdown::spans(text);
+        let at = blank_newlines(text)[0];
+        let body_height = 16.0 * theme.typography.line_height_body;
+
+        let without_caret = job_revealing(text, &spans, &theme, 16.0, 600.0, &(0..5));
+        assert_eq!(line_height_at(&without_caret, at), theme.control.space_md);
+
+        let with_caret = job_revealing(text, &spans, &theme, 16.0, 600.0, &(at..at));
+        let compact = line_height_at(&with_caret, at);
+        assert_eq!(compact, 16.0 * CARET_BLANK_LINE_HEIGHT);
+        assert!(compact >= 16.0 && compact < body_height);
+
+        let larger = job_revealing(text, &spans, &theme, 20.0, 600.0, &(at..at));
+        assert_eq!(line_height_at(&larger, at), 20.0 * CARET_BLANK_LINE_HEIGHT);
+
+        let heading_text = "intro\n\n# Heading\n";
+        let heading_spans = markdown::spans(heading_text);
+        let heading_at = blank_newlines(heading_text)[0];
+        let heading_caret = job_revealing(
+            heading_text,
+            &heading_spans,
+            &theme,
+            16.0,
+            600.0,
+            &(heading_at..heading_at),
+        );
+        assert_eq!(
+            line_height_at(&heading_caret, heading_at),
+            16.0 * CARET_BLANK_LINE_HEIGHT
+        );
+    }
+
+    #[test]
+    fn front_matter_collapses_delimiters_when_caret_is_outside() {
+        let theme = tokens();
+        let text = "---\ntitle: Hello\n---\nbody\n";
+        let spans = markdown::spans(text);
+
+        let outside = job_revealing(text, &spans, &theme, 16.0, 600.0, &(21..25));
+        let open_outside = outside
+            .sections
+            .iter()
+            .find(|s| s.byte_range == (0..4))
+            .expect("opening fence section");
+        assert_eq!(open_outside.format.color, Color32::TRANSPARENT);
+        assert_eq!(
+            open_outside.format.line_height,
+            Some(theme.control.space_xs)
+        );
+
+        let inside = job_revealing(text, &spans, &theme, 16.0, 600.0, &(4..16));
+        let open_inside = inside
+            .sections
+            .iter()
+            .find(|s| s.byte_range == (0..4))
+            .expect("opening fence section");
+        assert_ne!(open_inside.format.color, Color32::TRANSPARENT);
+        assert!(open_inside.format.font_id.size > 1.0);
     }
 
     #[test]
@@ -2532,7 +2329,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_that_does_not_improve_ends_the_retries() {
+    fn a_layout_that_does_not_improve_falls_back_to_the_unhung_rows() {
         use std::cell::Cell;
 
         let text = "- one two three four five six seven eight nine ten eleven twelve";
@@ -2545,10 +2342,7 @@ mod tests {
             raw.clone()
         });
         assert_eq!(calls.get(), 2, "one retry, then the same overflow ends it");
-        assert!(
-            galley.rows.iter().any(|row| row.rect.max.x > width),
-            "the best attempt is kept when no retry fits better"
-        );
+        assert_fits(&galley, width);
     }
 
     #[test]

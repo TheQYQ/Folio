@@ -12,8 +12,8 @@ use super::widgets::{
     segmented, text_input, version_row,
 };
 use super::{
-    Decision, FONT_SIZE_RANGE, Shell, TREE_INPUT_ID, TreeEdit, editor, fonts, icons, size, style,
-    time_ago,
+    BackupState, Decision, FONT_SIZE_RANGE, Pending, Shell, TREE_INPUT_ID, TreeEdit, editor, fonts,
+    icons, size, style, tabs, time_ago,
 };
 use crate::i18n::{Lang, strings};
 
@@ -32,6 +32,7 @@ pub fn show(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
     tree_edit(shell, ctx, tokens, escape);
     tree_delete(shell, ctx, tokens, escape);
     asset_cleanup(shell, ctx, tokens, escape);
+    latex_compile(shell, ctx, tokens, escape);
 }
 
 /// The document has unsaved changes and something wants to close it.
@@ -84,10 +85,24 @@ fn unsaved_prompt(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _esca
         decision = Some(Decision::Cancel);
     }
     match decision {
-        Some(Decision::Cancel) => shell.prompt = None,
+        Some(Decision::Cancel) => {
+            shell.prompt = None;
+            shell.discarded_prompt_tabs.clear();
+        }
         Some(Decision::Discard) => {
-            shell.tabs[index].discard();
-            shell.resolve_prompt(ctx);
+            let id = shell.tabs[index].id;
+            match shell.prompt {
+                Some(Pending::Close(_))
+                | Some(Pending::CloseOthers { .. })
+                | Some(Pending::Reload(_)) => shell.resolve_prompt(ctx),
+                Some(Pending::Quit) | Some(Pending::Delete(_)) => {
+                    // Keep the tab dirty: if the remaining flow is cancelled
+                    // or fails, its edits must still be treated as unsaved.
+                    shell.discarded_prompt_tabs.insert(id);
+                    shell.resolve_prompt(ctx);
+                }
+                None => {}
+            }
         }
         Some(Decision::Save) => shell.save_prompted(ctx, index),
         None => {}
@@ -143,19 +158,26 @@ fn error(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
 }
 
 /// The file changed on disk while its tab held unsaved edits.
-fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) {
+///
+/// Reload and Keep mine are the only ways out: Escape and the title-bar close
+/// button are ignored so neither can silently pick "keep mine" by accident.
+fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _escape: bool) {
     let s = strings(shell.lang);
+    // A failed reload keeps the conflict pending; show its error first so
+    // the user can dismiss it before choosing again.
+    if shell.error.is_some() {
+        return;
+    }
     let Some(path) = shell.conflict.clone() else {
         return;
     };
-    let mut dismiss = escape;
     let (mut reload, mut keep) = (false, false);
-    let shown = overlay_dialog(
+    let _ = overlay_dialog(
         ctx,
         tokens,
         "file conflict",
         s.conflict_title,
-        s.close,
+        "",
         tokens.layout.sidebar_width * 1.7,
         |ui| {
             ui.add(
@@ -178,23 +200,25 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
             });
         },
     );
-    if shown.is_some_and(|(_, closed)| closed) {
-        dismiss = true;
-    }
-    if reload || keep || dismiss {
-        shell.conflict = None;
+    if reload || keep {
         if let Some(index) = shell
             .tabs
             .iter()
             .position(|tab| tab.path.as_deref() == Some(path.as_path()))
         {
             if reload {
-                shell.reload(index, ctx);
+                if !shell.reload_from_conflict(index, ctx) {
+                    // Keep the conflict so autosave stays blocked and the
+                    // user can retry after the error is dismissed.
+                    shell.conflict = Some(path);
+                    return;
+                }
             } else {
                 // Keep the edits; watch for the next change.
                 shell.tabs[index].rearm();
             }
         }
+        shell.conflict = None;
         shell.promote_next_conflict();
     }
 }
@@ -294,6 +318,7 @@ fn shortcuts(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
                 ShortcutRow::Action(s.item_export_html, "Ctrl+Shift+E"),
                 ShortcutRow::Action(s.item_export_pdf, ""),
                 ShortcutRow::Action(s.item_print, "Ctrl+Shift+Alt+P"),
+                ShortcutRow::Action(s.item_compile_latex, "Ctrl+Shift+L"),
                 ShortcutRow::Action(s.item_close_tab, "Ctrl+W"),
                 ShortcutRow::Action(s.item_next_tab, "Ctrl+Tab"),
                 ShortcutRow::Action(s.item_prev_tab, "Ctrl+Shift+Tab"),
@@ -358,6 +383,16 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
     let (mut font_size, mut line_height, mut content_width) =
         (shell.font_size, shell.line_height, shell.content_width);
     let mut autosave = shell.prefs.autosave;
+    let mut latex_enabled = shell.prefs.latex_enabled;
+    let mut texlive_bin_dir = shell.prefs.texlive_bin_dir.clone();
+    let mut latex_preamble = shell.prefs.latex_preamble.clone();
+    let mut latex_engine = shell.prefs.latex_document_engine.clone();
+    let tex_tools = shell.tex.tools().clone();
+    let tex_status = s.latex_status_line(
+        tex_tools.formula_ready(),
+        tex_tools.document_ready(),
+        &tex_tools.missing_formula(),
+    );
     let mut close = escape;
     let body_max_height = (ctx.screen_rect().height()
         - tokens.control.space_xl * 5.0
@@ -426,6 +461,82 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
                     switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
                     ui.add_space(tokens.control.space_lg);
                     switch_row(ui, tokens, s.autosave, &mut autosave);
+                    ui.add_space(tokens.control.space_lg);
+                    settings_label(ui, tokens, s.latex_section);
+                    ui.add_space(tokens.control.space_sm);
+                    switch_row(ui, tokens, s.latex_enable, &mut latex_enabled);
+                    ui.add_space(tokens.control.space_sm);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}: {}", s.latex_status, tex_status))
+                                .font(FontId::proportional(tokens.typography.caption))
+                                .color(style::color(tokens.colors.text_secondary)),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(tokens.control.space_sm);
+                    settings_label(ui, tokens, s.latex_bin_dir);
+                    ui.horizontal(|ui| {
+                        let button_width = tokens.control.space_xl * 3.4;
+                        let field_width =
+                            (ui.available_width() - button_width - tokens.control.space_sm)
+                                .max(80.0);
+                        text_input(
+                            ui,
+                            tokens,
+                            &mut texlive_bin_dir,
+                            TextInputOptions {
+                                id: "settings texlive bin",
+                                hint: s.latex_bin_hint,
+                                width: field_width,
+                                font_size: tokens.typography.ui,
+                                leading: None,
+                            },
+                        );
+                        if style::secondary_button(ui, tokens, s.latex_browse, egui::Vec2::ZERO)
+                            .clicked()
+                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                        {
+                            texlive_bin_dir = folder.to_string_lossy().into_owned();
+                        }
+                    });
+                    ui.add_space(tokens.control.space_sm);
+                    settings_label(ui, tokens, s.latex_preamble);
+                    ui.add(
+                        egui::TextEdit::multiline(&mut latex_preamble)
+                            .id_salt("settings latex preamble")
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(4)
+                            .hint_text(s.latex_preamble_hint)
+                            .font(FontId::monospace(tokens.typography.caption))
+                            .text_color(style::color(tokens.colors.text)),
+                    );
+                    ui.add_space(tokens.control.space_sm);
+                    settings_label(ui, tokens, s.latex_document_engine);
+                    let engine_index = match latex_engine.as_str() {
+                        "pdflatex" => 1,
+                        "xelatex" => 2,
+                        "lualatex" => 3,
+                        _ => 0,
+                    };
+                    if let Some(index) = segmented(
+                        ui,
+                        tokens,
+                        &[
+                            s.latex_engine_auto,
+                            s.latex_engine_pdflatex,
+                            s.latex_engine_xelatex,
+                            s.latex_engine_lualatex,
+                        ],
+                        engine_index,
+                    ) {
+                        latex_engine = match index {
+                            1 => "pdflatex".to_owned(),
+                            2 => "xelatex".to_owned(),
+                            3 => "lualatex".to_owned(),
+                            _ => "auto".to_owned(),
+                        };
+                    }
                 });
             dialog_footer(ui, tokens, |ui| {
                 if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
@@ -458,8 +569,197 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
     if autosave != shell.prefs.autosave {
         shell.set_autosave(autosave);
     }
+    if latex_enabled != shell.prefs.latex_enabled {
+        shell.set_latex_enabled(latex_enabled);
+    }
+    if texlive_bin_dir != shell.prefs.texlive_bin_dir {
+        shell.set_texlive_bin_dir(texlive_bin_dir);
+    }
+    if latex_preamble != shell.prefs.latex_preamble {
+        shell.set_latex_preamble(latex_preamble);
+    }
+    if latex_engine != shell.prefs.latex_document_engine {
+        shell.set_latex_document_engine(latex_engine);
+    }
     if close {
         shell.settings = false;
+    }
+}
+
+/// Compilation progress, diagnostics, and actions for a `.tex` document.
+fn latex_compile(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) {
+    let s = strings(shell.lang);
+    let Some(state) = shell.latex_compile.clone() else {
+        return;
+    };
+    let mut close = escape;
+    let mut recompile = false;
+    let mut open_pdf = None;
+    let mut open_log = None;
+    let width = tokens.layout.sidebar_width * 2.2;
+    let body_max_height = (ctx.screen_rect().height()
+        - tokens.control.space_xl * 5.0
+        - tokens.typography.h4 * 2.0
+        - tokens.control.button_height)
+        .max(tokens.control.space_xl * 6.0);
+    let shown = overlay_dialog(
+        ctx,
+        tokens,
+        "latex compile",
+        s.latex_compile_title,
+        s.close,
+        width,
+        |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("latex compile body")
+                .max_height(body_max_height)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(state.path.to_string_lossy())
+                                .font(FontId::monospace(tokens.typography.caption))
+                                .color(style::color(tokens.colors.text_secondary)),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(tokens.control.space_sm);
+                    match &state.status {
+                        crate::LatexCompileStatus::Compiling => {
+                            dialog_copy(ui, tokens, s.latex_compiling);
+                        }
+                        crate::LatexCompileStatus::Done(outcome) => {
+                            let title = if outcome.success {
+                                s.latex_compile_succeeded
+                            } else {
+                                s.latex_compile_failed
+                            };
+                            ui.add(egui::Label::new(
+                                RichText::new(title)
+                                    .font(FontId::new(
+                                        tokens.typography.ui,
+                                        FontFamily::Name(fonts::BOLD.into()),
+                                    ))
+                                    .color(style::color(if outcome.success {
+                                        tokens.colors.text
+                                    } else {
+                                        tokens.colors.error_text
+                                    })),
+                            ));
+                            ui.add_space(tokens.control.space_sm);
+                            dialog_copy(ui, tokens, &outcome.summary);
+                            ui.add_space(tokens.control.space_md);
+                            if outcome.diagnostics.is_empty() {
+                                dialog_copy(ui, tokens, s.latex_no_diagnostics);
+                            } else {
+                                settings_label(ui, tokens, s.latex_diagnostics);
+                                ui.add_space(tokens.control.space_xs);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("latex diagnostics")
+                                    .max_height(body_max_height * 0.35)
+                                    .show(ui, |ui| {
+                                        for diagnostic in &outcome.diagnostics {
+                                            let location = match (&diagnostic.file, diagnostic.line)
+                                            {
+                                                (Some(file), Some(line)) => {
+                                                    format!("{file}:{line}")
+                                                }
+                                                (Some(file), None) => file.clone(),
+                                                (None, Some(line)) => format!("line {line}"),
+                                                (None, None) => String::new(),
+                                            };
+                                            let text = if location.is_empty() {
+                                                diagnostic.message.clone()
+                                            } else {
+                                                format!("{location}: {}", diagnostic.message)
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(text)
+                                                        .font(FontId::monospace(
+                                                            tokens.typography.caption,
+                                                        ))
+                                                        .color(style::color(
+                                                            tokens.colors.text_secondary,
+                                                        )),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                    });
+                            }
+                            if !outcome.log_tail.is_empty() {
+                                ui.add_space(tokens.control.space_md);
+                                egui::CollapsingHeader::new(s.latex_log_tail)
+                                    .default_open(!outcome.success)
+                                    .show(ui, |ui| {
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("latex log tail")
+                                            .max_height(body_max_height * 0.4)
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&outcome.log_tail)
+                                                            .font(FontId::monospace(
+                                                                tokens.typography.caption,
+                                                            ))
+                                                            .color(style::color(
+                                                                tokens.colors.text_secondary,
+                                                            )),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
+                                    });
+                            }
+                        }
+                    }
+                });
+            dialog_footer(ui, tokens, |ui| {
+                if let crate::LatexCompileStatus::Done(outcome) = &state.status {
+                    if let Some(pdf) = &outcome.pdf
+                        && style::primary_button(ui, tokens, s.latex_open_pdf, egui::Vec2::ZERO)
+                            .clicked()
+                    {
+                        open_pdf = Some(pdf.clone());
+                    }
+                    if let Some(log) = &outcome.log
+                        && style::secondary_button(ui, tokens, s.latex_open_log, egui::Vec2::ZERO)
+                            .clicked()
+                    {
+                        open_log = Some(log.clone());
+                    }
+                    if style::secondary_button(ui, tokens, s.latex_recompile, egui::Vec2::ZERO)
+                        .clicked()
+                    {
+                        recompile = true;
+                    }
+                }
+                if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                    close = true;
+                }
+            });
+        },
+    );
+    if shown.is_some_and(|(_, closed)| closed) {
+        close = true;
+    }
+    if recompile {
+        shell.start_latex_compile(state.tab_id);
+    }
+    if let Some(pdf) = open_pdf
+        && let Err(error) = crate::chrome::open_path(&pdf)
+    {
+        let message = format!("{} {error}", s.latex_open_failed);
+        shell.error = Some((pdf, message));
+    }
+    if let Some(log) = open_log
+        && let Err(error) = crate::chrome::open_path(&log)
+    {
+        let message = format!("{} {error}", s.latex_open_failed);
+        shell.error = Some((log, message));
+    }
+    if close {
+        shell.latex_compile = None;
     }
 }
 
@@ -574,6 +874,7 @@ fn tree_delete(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: 
         shell.delete_tree_path(path);
     } else if cancel {
         shell.tree_delete = None;
+        shell.discarded_prompt_tabs.clear();
     }
 }
 
@@ -698,7 +999,7 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
     );
     if restore {
         for entry in std::mem::take(&mut shell.recovered) {
-            shell.restore(entry);
+            shell.restore(entry, ctx);
         }
         super::tabs::clear_recovered(
             &super::recovery_root(),
@@ -856,11 +1157,11 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
         return response;
     }
     let track_rect = egui::Rect::from_center_size(rect.center(), track);
-    let color = if on {
-        tokens.colors.accent_fill
-    } else {
-        tokens.colors.border_strong
-    };
+    let on_t = style::motion(ui.ctx(), response.id, on, tokens);
+    let color = tokens
+        .colors
+        .border_strong
+        .mix(tokens.colors.accent_fill, on_t);
     ui.painter().rect_filled(
         track_rect,
         egui::Rounding::same(track.y / 2.0),
@@ -875,7 +1176,7 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
     }
     let radius = (track.y - control.space_xs) / 2.0;
     let travel = track.x / 2.0 - track.y / 2.0;
-    let x = rect.center().x + if on { travel } else { -travel };
+    let x = rect.center().x + egui::lerp(-travel..=travel, on_t);
     ui.painter().circle_filled(
         egui::pos2(x, rect.center().y),
         radius,
@@ -1014,37 +1315,51 @@ impl Shell {
         }
         if let Some((path, line)) = opened {
             self.search.open = false;
-            self.open_file(path);
-            self.jump = Some(editor::Jump::Line(line));
+            self.open_file(path.clone());
+            let plain = tabs::plain(&path);
+            if self.active_tab().and_then(|tab| tab.path.as_deref()) == Some(plain.as_path()) {
+                self.jump = Some(editor::Jump::Line(line));
+            }
         }
     }
 
-    /// The active document's saved versions, with a way back.
+    /// The active document's saved versions plus the recovery/autosave status.
     pub(crate) fn versions(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         if !self.versions_open {
             return;
         }
         let s = strings(self.lang);
+        let autosave_line = if self.prefs.autosave {
+            s.autosave_on
+        } else {
+            s.autosave_off
+        };
+        let backup_line = match &self.backup_state {
+            BackupState::Idle => s.backup_idle.to_owned(),
+            BackupState::Ok => s.backup_ok.to_owned(),
+            BackupState::Failed(error) => format!("{}: {error}", s.backup_failed),
+        };
+        let history_error = self.history_error.clone();
         let mut restore = None;
         let mut close = false;
         let shown = overlay_dialog(
             ctx,
             tokens,
-            "version history",
-            s.version_history,
+            "history recovery",
+            s.history_recovery,
             s.close,
             tokens.layout.sidebar_width * 1.8,
             |ui| {
+                settings_label(ui, tokens, s.saved_versions);
+                ui.add_space(tokens.control.space_xs);
                 if self.versions.is_empty() {
-                    ui.add_space(tokens.control.space_lg);
                     ui.vertical_centered(|ui| {
                         dialog_copy(ui, tokens, s.no_history);
                     });
-                    ui.add_space(tokens.control.space_lg);
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt("version list")
-                        .max_height(tokens.layout.sidebar_width * 1.7)
+                        .max_height(tokens.layout.sidebar_width * 1.4)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
                             for entry in &self.versions {
@@ -1054,6 +1369,20 @@ impl Shell {
                                 }
                             }
                         });
+                }
+                ui.add_space(tokens.control.space_lg);
+                settings_label(ui, tokens, s.recovery_status);
+                ui.add_space(tokens.control.space_xs);
+                dialog_copy(ui, tokens, autosave_line);
+                dialog_copy(ui, tokens, &backup_line);
+                if let Some(error) = history_error.as_deref() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}: {error}", s.history_error))
+                                .color(style::color(tokens.colors.error_text)),
+                        )
+                        .wrap(),
+                    );
                 }
                 dialog_footer(ui, tokens, |ui| {
                     if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {

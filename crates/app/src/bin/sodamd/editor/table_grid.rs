@@ -5,6 +5,7 @@
 //! ranges, so padding, delimiters and every byte outside a cell stay intact.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui::TextBuffer;
 use eframe::egui::text::{CCursor, LayoutJob, LayoutSection};
@@ -20,8 +21,10 @@ use crate::commands::table_model::{
     CellLocation, TableBlock, TableCell, TableRow, escape_cell_input, tables,
 };
 use crate::style;
+use crate::tex::service::TexService;
 
-use super::view::char_index;
+use super::history::DocumentHistory;
+use super::view::{Found, char_index, edit_cursor_rects, paint_matches};
 use super::{layout, markdown, math};
 
 const CELL_PAD_X: f32 = 10.0;
@@ -34,9 +37,10 @@ pub struct PendingSelection {
     pub focus: bool,
 }
 
-/// Per-tab table state stored in egui memory.
+/// Per-tab editor state stored in egui memory: selection, focus and undo
+/// history shared by the block view and its table cells.
 #[derive(Clone, Default)]
-pub struct GridState {
+pub struct EditorState {
     pub(super) epoch: u64,
     pub segmented: bool,
     pub selection: Option<Range<usize>>,
@@ -51,6 +55,72 @@ pub struct GridState {
     /// Segment and cell widget ids rendered in the current epoch, purged when
     /// the epoch advances or the tab closes so old `TextEditState`s do not leak.
     pub(super) tracked: Vec<Id>,
+    /// Document-level undo stack for segmented views. Each step is a byte-range
+    /// delta with the document-char selections before and after it.
+    pub(super) document_history: DocumentHistory,
+    /// True while the canonical selection spans more than one widget; the
+    /// focused widget's local cursor is then only a caret endpoint.
+    pub(super) cross_selection: bool,
+    /// The fixed end of a cross-widget selection.
+    pub(super) selection_anchor: Option<usize>,
+    /// Document char where a pointer drag started, kept across frames.
+    pub(super) drag_anchor: Option<usize>,
+}
+
+/// Records a whole-document text change (external rewrite) as one undo step.
+pub(super) fn record_text_change(
+    grid: &mut EditorState,
+    before_text: &str,
+    before_selection: Range<usize>,
+    after_text: &str,
+    after_selection: Range<usize>,
+) {
+    grid.document_history.record_text_change(
+        before_text,
+        before_selection,
+        after_text,
+        after_selection,
+    );
+}
+
+/// Records non-overlapping source replacements as one undo step.
+pub(super) fn record_replacements(
+    grid: &mut EditorState,
+    text: &str,
+    replacements: &[(Range<usize>, String)],
+    before_selection: Range<usize>,
+    after_selection: Range<usize>,
+) {
+    grid.document_history.record_replacements(
+        text,
+        replacements,
+        before_selection,
+        after_selection,
+    );
+}
+
+/// Whether the segmented document history has undo/redo steps.
+pub(super) fn document_history_available(ctx: &egui::Context, id: Id) -> (bool, bool) {
+    load_state(ctx, id).document_history.available()
+}
+
+/// Applies one undo or redo step to `text`, returning the restored document
+/// selection. Leaves the history stacks consistent with the restored text.
+pub(super) fn step_document_history(
+    ctx: &egui::Context,
+    id: Id,
+    text: &mut String,
+    redo: bool,
+) -> Option<Range<usize>> {
+    let mut grid = load_state(ctx, id);
+    let selection = grid.document_history.step(text, redo)?;
+    grid.selection = Some(selection.clone());
+    grid.pending = Some(PendingSelection {
+        range: selection.clone(),
+        focus: true,
+    });
+    store_state(ctx, id, grid);
+    Some(selection)
 }
 
 /// The widget text and document span an undo history belongs to.
@@ -72,19 +142,34 @@ pub struct CellEdit {
     pub encoded: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableToolbarAction {
+    AddRow,
+    DeleteRow,
+    AddColumn,
+    DeleteColumn,
+    Align(crate::commands::ColumnAlign),
+}
+
 #[derive(Default)]
 pub struct TableOutput {
     pub edits: Vec<CellEdit>,
     pub handled: bool,
     pub scroll: Option<Rect>,
+    pub action: Option<TableToolbarAction>,
+    /// Screen-space selection and caret rectangles of the focused cell.
+    pub selection_rect: Option<Rect>,
+    pub caret_rect: Option<Rect>,
+    /// Whole-document character offset of the focused cell's caret.
+    pub caret_char: Option<usize>,
 }
 
 fn state_id(id: Id) -> Id {
     id.with("table-grid-state")
 }
 
-pub fn load_state(ctx: &egui::Context, id: Id) -> GridState {
-    ctx.data(|data| data.get_temp::<GridState>(state_id(id)))
+pub fn load_state(ctx: &egui::Context, id: Id) -> EditorState {
+    ctx.data(|data| data.get_temp::<EditorState>(state_id(id)))
         .unwrap_or_default()
 }
 
@@ -98,10 +183,13 @@ pub(super) fn history_key(ctx: &egui::Context, id: Id) -> u64 {
         .active_cell
         .map(|cell| (cell.table, cell.row, cell.col))
         .hash(&mut hasher);
+    let (undo, redo) = state.document_history.lengths();
+    undo.hash(&mut hasher);
+    redo.hash(&mut hasher);
     hasher.finish()
 }
 
-pub fn store_state(ctx: &egui::Context, id: Id, state: GridState) {
+pub fn store_state(ctx: &egui::Context, id: Id, state: EditorState) {
     ctx.data_mut(|data| data.insert_temp(state_id(id), state));
 }
 
@@ -109,10 +197,13 @@ pub fn request_selection(ctx: &egui::Context, id: Id, range: Range<usize>, focus
     let mut state = load_state(ctx, id);
     state.selection = Some(range.clone());
     state.pending = Some(PendingSelection { range, focus });
+    state.cross_selection = false;
+    state.selection_anchor = None;
+    state.drag_anchor = None;
     store_state(ctx, id, state);
 }
 
-pub(super) fn track_widget(state: &mut GridState, widget: Id) {
+pub(super) fn track_widget(state: &mut EditorState, widget: Id) {
     if !state.tracked.contains(&widget) {
         state.tracked.push(widget);
     }
@@ -125,6 +216,7 @@ fn purge_tracked(ctx: &egui::Context, tracked: Vec<Id>) {
     ctx.data_mut(|data| {
         for widget in tracked {
             data.remove::<TextEditState>(widget);
+            data.remove::<CachedCellSpans>(widget.with("cell-spans"));
         }
     });
 }
@@ -132,11 +224,11 @@ fn purge_tracked(ctx: &egui::Context, tracked: Vec<Id>) {
 /// Removes all persisted table/segment state and tracked widget buffers for `id`.
 pub fn clear(ctx: &egui::Context, id: Id) {
     let tracked = ctx
-        .data_mut(|data| data.get_temp::<GridState>(state_id(id)))
+        .data_mut(|data| data.get_temp::<EditorState>(state_id(id)))
         .map(|state| state.tracked)
         .unwrap_or_default();
     purge_tracked(ctx, tracked);
-    ctx.data_mut(|data| data.remove::<GridState>(state_id(id)));
+    ctx.data_mut(|data| data.remove::<EditorState>(state_id(id)));
 }
 
 /// Invalidates widget ids after a command changed the table's shape or source.
@@ -149,10 +241,24 @@ pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) 
     state.active_segment = None;
     state.active_range = None;
     state.history = None;
+    state.cross_selection = false;
+    state.selection_anchor = None;
+    state.drag_anchor = None;
     if let Some(range) = selection {
         state.selection = Some(range.clone());
         state.pending = Some(PendingSelection { range, focus: true });
     }
+    store_state(ctx, id, state);
+}
+
+/// Drops the segmented document history when the page surface takes over.
+///
+/// Page/source edits use the page widget's own undoer, so keeping the
+/// segmented delta stack would make undo look available while its steps refer
+/// to text that has since changed.
+pub(super) fn clear_document_history(ctx: &egui::Context, id: Id) {
+    let mut state = load_state(ctx, id);
+    state.document_history = DocumentHistory::default();
     store_state(ctx, id, state);
 }
 
@@ -163,9 +269,9 @@ pub fn reset(ctx: &egui::Context, id: Id) {
     store_state(
         ctx,
         id,
-        GridState {
+        EditorState {
             epoch,
-            ..GridState::default()
+            ..EditorState::default()
         },
     );
     TextEditState::default().store(ctx, id);
@@ -183,20 +289,6 @@ pub fn cell_id(id: Id, epoch: u64, location: CellLocation) -> Id {
 
 pub fn segment_id(id: Id, epoch: u64, index: usize) -> Id {
     id.with(("document-segment", epoch, index))
-}
-
-pub fn focus_editor(ctx: &egui::Context, id: Id) {
-    let state = load_state(ctx, id);
-    if !state.segmented {
-        ctx.memory_mut(|memory| memory.request_focus(id));
-        return;
-    }
-    // Only a widget drawn in this frame can take focus. The whole-text widget
-    // is hidden in segmented mode, so a direct request would leave the
-    // accessibility tree with a focused id it cannot resolve.
-    if let Some(range) = state.selection {
-        request_selection(ctx, id, range, true);
-    }
 }
 
 /// Moves to the next/previous editable cell. The last cell appends a row and
@@ -338,14 +430,75 @@ pub fn show_table(
     tokens: &Tokens,
     font_size: f32,
     width: f32,
-    state: &mut GridState,
+    state: &mut EditorState,
     pending: Option<&PendingSelection>,
     readonly: bool,
+    lang: crate::Lang,
+    found: Option<&Found>,
+    focus_mode: bool,
+    links: &[markdown::Link],
+    tex: &mut TexService,
 ) -> TableOutput {
     let mut output = TableOutput::default();
     let columns = block.column_count().max(1);
     let column_width = width / columns as f32;
     ui.add_space(tokens.control.space_xs);
+
+    if !readonly
+        && state
+            .active_cell
+            .is_some_and(|cell| cell.table == table_index)
+    {
+        let s = crate::strings(lang);
+        let muted = style::color(tokens.colors.text_muted);
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens.control.space_xs;
+            let btn = |ui: &mut Ui, label: &str| {
+                ui.add(
+                    eframe::egui::Button::new(
+                        eframe::egui::RichText::new(label).small().color(muted),
+                    )
+                    .frame(false),
+                )
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+                .clicked()
+            };
+            if btn(ui, s.item_table_row) {
+                action = Some(TableToolbarAction::AddRow);
+            }
+            if btn(ui, s.item_table_row_delete) {
+                action = Some(TableToolbarAction::DeleteRow);
+            }
+            if btn(ui, s.item_table_column) {
+                action = Some(TableToolbarAction::AddColumn);
+            }
+            if btn(ui, s.item_table_column_delete) {
+                action = Some(TableToolbarAction::DeleteColumn);
+            }
+            ui.label(
+                eframe::egui::RichText::new("|")
+                    .small()
+                    .color(style::color(tokens.colors.divider)),
+            );
+            if btn(ui, s.item_align_left) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Left,
+                ));
+            }
+            if btn(ui, s.item_align_center) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Center,
+                ));
+            }
+            if btn(ui, s.item_align_right) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Right,
+                ));
+            }
+        });
+        output.action = action;
+    }
 
     let mut cursor_byte = 0usize;
     let mut cursor_char = 0usize;
@@ -392,8 +545,12 @@ pub fn show_table(
                     column_width,
                     state,
                     pending,
-                    &mut output.edits,
                     readonly,
+                    found,
+                    focus_mode,
+                    links,
+                    tex,
+                    &mut output,
                 );
                 output.handled |= handled;
                 if let Some(rect) = scroll {
@@ -444,10 +601,14 @@ fn show_cell(
     tokens: &Tokens,
     font_size: f32,
     column_width: f32,
-    state: &mut GridState,
+    state: &mut EditorState,
     pending: Option<&PendingSelection>,
-    edits: &mut Vec<CellEdit>,
     readonly: bool,
+    found: Option<&Found>,
+    focus_mode: bool,
+    links: &[markdown::Link],
+    tex: &mut TexService,
+    output: &mut TableOutput,
 ) -> (Rect, bool, Option<Rect>) {
     let widget_id = cell_id(id, state.epoch, location);
     let encoded = &source[cell.content.clone()];
@@ -467,7 +628,9 @@ fn show_cell(
             state.active_cell = Some(location);
             state.active_segment = None;
         }
-        state.selection = Some(pending.range.clone());
+        if !state.cross_selection {
+            state.selection = Some(pending.range.clone());
+        }
         handled = true;
     }
 
@@ -487,6 +650,7 @@ fn show_cell(
     } else {
         Color32::TRANSPARENT
     };
+    let spans = cached_cell_spans(ui.ctx(), widget_id, &raw);
     let frame = egui::Frame::none()
         .fill(fill)
         .inner_margin(Margin::symmetric(CELL_PAD_X, CELL_PAD_Y));
@@ -507,7 +671,7 @@ fn show_cell(
         } else {
             0..0
         };
-        let presentation = cell_text(ui, &raw, tokens, font_size, selection, focused);
+        let presentation = cell_text(ui, &raw, &spans, tokens, font_size, selection, focused, tex);
         let original = raw.clone();
         let mut layouter = |ui: &Ui, text: &str, width: f32| {
             let fallback;
@@ -521,7 +685,16 @@ fn show_cell(
                 fallback = CellText::default();
                 &fallback
             };
-            let job = cell_job(ui, text, presentation, tokens, font_size, width, header);
+            let job = cell_job(
+                ui,
+                text,
+                presentation,
+                tokens,
+                font_size,
+                width,
+                header,
+                focus_mode && !focused,
+            );
             ui.fonts(|fonts| fonts.layout_job(job))
         };
         // Read-only cells keep their selection and copying but drop edits.
@@ -545,6 +718,29 @@ fn show_cell(
             .layouter(&mut layouter)
             .show(ui);
         let changed = response.response.changed();
+        if let Some(pointer) = ui.ctx().pointer_hover_pos()
+            && response
+                .galley
+                .rect
+                .translate(response.galley_pos.to_vec2())
+                .contains(pointer)
+        {
+            let local = response
+                .galley
+                .cursor_from_pos(pointer - response.galley_pos)
+                .ccursor
+                .index;
+            if let Some(link) = cell_link(links, encoded, cell.content.start, &map, local) {
+                super::view::show_link_tooltip(
+                    ui,
+                    response.response.id.with("link-url"),
+                    &link.target,
+                );
+                if ui.input(|input| input.modifiers.command) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+        }
         if response.response.clicked()
             && ui.input(|input| input.modifiers.command)
             && let Some(pointer) = ui.ctx().pointer_interact_pos()
@@ -559,7 +755,7 @@ fn show_cell(
                 .cursor_from_pos(pointer - response.galley_pos)
                 .ccursor
                 .index;
-            if let Some(link) = cell_link(source, &map, base_char, local) {
+            if let Some(link) = cell_link(links, encoded, cell.content.start, &map, local) {
                 ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
             }
         }
@@ -572,10 +768,31 @@ fn show_cell(
                 tokens,
                 font_size,
             );
+            if let Some(found) = found
+                && let Some(local) = cell_local_found(found, encoded, &cell.content, &map, &raw)
+            {
+                paint_matches(ui, response.galley_pos, &response.galley, &local, tokens);
+            }
+        }
+        let (caret, selection, cursor_index) = edit_cursor_rects(
+            response.response.has_focus(),
+            response.cursor_range,
+            &response.galley,
+            response.galley_pos,
+            ui.clip_rect(),
+        );
+        if let Some(caret) = caret {
+            output.caret_rect = Some(caret);
+        }
+        if let Some(selection) = selection {
+            output.selection_rect = Some(selection);
+        }
+        if let Some(local) = cursor_index {
+            output.caret_char = Some(base_char + map.source_for_local(local));
         }
         let edited_text = (!readonly && changed).then(|| escape_cell_input(&raw));
         if let Some(edited) = &edited_text {
-            edits.push(CellEdit {
+            output.edits.push(CellEdit {
                 range: cell.content.clone(),
                 encoded: edited.clone(),
             });
@@ -594,9 +811,10 @@ fn show_cell(
             let (range, anchor) = cell_anchor(widget_id, base_char, source_text, &next_text);
             state.active_range = Some(range);
             state.history = Some(anchor);
-            if let Some(range) = response
-                .cursor_range
-                .map(|cursor| cursor.as_sorted_char_range())
+            if !state.cross_selection
+                && let Some(range) = response
+                    .cursor_range
+                    .map(|cursor| cursor.as_sorted_char_range())
             {
                 let start = base_char + map.source_for_local(range.start);
                 let end = base_char + map.source_for_local(range.end);
@@ -615,16 +833,22 @@ fn show_cell(
 /// cell's decoded text (egui's cursor space).
 ///
 /// `\|` and `<br>` collapse into one displayed character each, so the decoded
-/// boundary goes back through the cell map before the whole document is
-/// queried. `local` may sit just past the label when the press landed on the
-/// right half of its final glyph, so the boundary before it is tried too.
+/// boundary goes back through the cell map and the cached document link list
+/// is searched by byte offset. `local` may sit just past the label when the
+/// press landed on the right half of its final glyph, so the boundary before
+/// it is tried too.
 fn cell_link(
-    source: &str,
+    links: &[markdown::Link],
+    encoded: &str,
+    content_start: usize,
     map: &CellMap,
-    base_char: usize,
     local: usize,
 ) -> Option<markdown::Link> {
-    let at = |local: usize| markdown::link_at_char(source, base_char + map.source_for_local(local));
+    let at = |local: usize| {
+        let source_char = map.source_for_local(local);
+        let byte = content_start + byte_at(encoded, source_char);
+        markdown::link_at_in(links, byte)
+    };
     at(local)
         .or_else(|| local.checked_sub(1).and_then(at))
         .filter(|link| markdown::openable(&link.target))
@@ -634,6 +858,33 @@ fn cell_link(
 struct CellFormula {
     source: Range<usize>,
     layout: math::MathLayout,
+}
+
+/// Parsed Markdown spans for one cell, cached until its decoded text changes.
+#[derive(Clone)]
+struct CachedCellSpans {
+    text: String,
+    spans: Arc<Vec<markdown::Span>>,
+}
+
+fn cached_cell_spans(ctx: &egui::Context, widget: Id, text: &str) -> Arc<Vec<markdown::Span>> {
+    let key = widget.with("cell-spans");
+    if let Some(cached) = ctx.data(|data| data.get_temp::<CachedCellSpans>(key))
+        && cached.text == text
+    {
+        return cached.spans;
+    }
+    let spans = Arc::new(markdown::spans(text));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            key,
+            CachedCellSpans {
+                text: text.to_owned(),
+                spans: spans.clone(),
+            },
+        );
+    });
+    spans
 }
 
 /// What one cell should read as this frame: inline-styled spans, the rows
@@ -660,22 +911,25 @@ impl Default for CellText {
 ///
 /// Only the Markdown inline constructs that fit a table cell are applied.
 /// Block constructs would otherwise hide or resize parts of the raw source a
-/// GFM table does not treat as blocks. Images and multiline or unparsable
-/// formulas keep their source visible in full.
+/// GFM table does not treat as blocks. A fenced multi-line display formula
+/// keeps its source lines hidden by per-line reserves; unparsable formulas and
+/// multiline inline math keep their source visible in full.
 ///
 /// `selection` is in the decoded character indices egui's cursor uses;
 /// formula spans and the returned reveal range are in source bytes.
+#[allow(clippy::too_many_arguments)]
 fn cell_text(
     ui: &Ui,
     text: &str,
+    spans: &[markdown::Span],
     tokens: &Tokens,
     font_size: f32,
     selection: Range<usize>,
     focused: bool,
+    tex_service: &mut TexService,
 ) -> CellText {
-    let spans = markdown::spans(text);
     let selection = byte_at(text, selection.start)..byte_at(text, selection.end);
-    let reveal = cell_reveal(text, &spans, selection, focused);
+    let reveal = cell_reveal(text, spans, selection, focused);
     let color = style::color(tokens.colors.text);
     let mut cell = CellText {
         reveal,
@@ -687,43 +941,101 @@ fn cell_text(
             if span.style.marker || span.range.start < handled_to {
                 continue;
             }
-            let Some(source) = math_source(text, &spans, index) else {
+            let Some(source) = math_source(text, spans, index) else {
                 continue;
             };
             handled_to = source.end;
-            if text[source.clone()].contains(['\n', '\r']) {
+            let multiline = text[source.clone()].contains(['\n', '\r']);
+            if multiline
+                && (!span.style.math_display || !multiline_display_math_fenced(text, &source))
+            {
                 continue;
             }
-            let tex = &text[span.range.clone()];
+            let source_tex = &text[span.range.clone()];
             // Pulldown treats `$ $` as inline math; an all-whitespace body
             // has nothing to draw, so leave the dollars visible.
-            if tex.trim().is_empty() {
+            if source_tex.trim().is_empty() {
                 continue;
             }
-            let Some(layout) = math::layout(ui, tex, font_size, color) else {
+            let Some(layout) = math::layout_preferring_tex(
+                ui,
+                tex_service,
+                source_tex,
+                span.style.math_display,
+                font_size,
+                color,
+            ) else {
                 continue;
             };
             if source.start < cell.reveal.end && cell.reveal.start < source.end {
                 continue;
             }
             // Only rendered math keeps its spans here: markers must stay
-            // visible when parsing failed or when the formula is multiline and
-            // therefore left as source.
-            for keep in &spans {
+            // visible when parsing failed or when the formula is left as
+            // source.
+            for keep in spans {
                 if source.start <= keep.range.start && keep.range.end <= source.end {
                     cell.spans.push(cell_span(keep));
                 }
             }
-            cell.rows.push(layout::Reserve {
-                source: source.clone(),
-                size: Vec2::new(layout.size.x, layout.size.y),
-            });
+            if multiline {
+                let mut offset = source.start;
+                let mut first = true;
+                while offset <= source.end {
+                    let newline = text[offset..source.end].find('\n');
+                    let raw_end = newline.map_or(source.end, |at| offset + at);
+                    let line_end = if raw_end > offset && text.as_bytes()[raw_end - 1] == b'\r' {
+                        raw_end - 1
+                    } else {
+                        raw_end
+                    };
+                    cell.rows.push(layout::Reserve {
+                        source: offset..line_end,
+                        size: if first {
+                            Vec2::new(0.0, layout.size.y)
+                        } else {
+                            Vec2::ZERO
+                        },
+                    });
+                    first = false;
+                    let Some(_) = newline else {
+                        break;
+                    };
+                    offset = raw_end + 1;
+                }
+            } else {
+                cell.rows.push(layout::Reserve {
+                    source: source.clone(),
+                    size: Vec2::new(layout.size.x, layout.size.y),
+                });
+            }
             cell.formulas.push(CellFormula { source, layout });
         } else if renders_in_cell(&span.style) {
             cell.spans.push(cell_span(span));
         }
     }
     cell
+}
+
+/// Whether a multi-line source is a fenced display formula: its first and last
+/// lines contain only `$$`, matching the document formula layout rule.
+fn multiline_display_math_fenced(text: &str, source: &Range<usize>) -> bool {
+    let Some(slice) = text.get(source.clone()) else {
+        return false;
+    };
+    let first = slice
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('\r')
+        .trim();
+    let last = slice
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('\r')
+        .trim();
+    first == "$$" && last == "$$"
 }
 
 fn byte_at(text: &str, char_index: usize) -> usize {
@@ -778,7 +1090,7 @@ fn math_source(text: &str, spans: &[markdown::Span], index: usize) -> Option<Ran
     }
     let delimiter = if content.style.math_display { 2 } else { 1 };
     let start = content.range.start.checked_sub(delimiter)?;
-    let end = content.range.end.checked_add(delimiter)?;
+    let direct_end = content.range.end.checked_add(delimiter)?;
     let covered_by_marker = |range: Range<usize>| {
         spans.iter().any(|span| {
             span.style.math
@@ -788,10 +1100,32 @@ fn math_source(text: &str, spans: &[markdown::Span], index: usize) -> Option<Ran
                 && range.end <= span.range.end
         })
     };
-    if !covered_by_marker(start..content.range.start) || !covered_by_marker(content.range.end..end)
-    {
+    if !covered_by_marker(start..content.range.start) {
         return None;
     }
+    let end = if covered_by_marker(content.range.end..direct_end) {
+        direct_end
+    } else if content.style.math_display {
+        // `markdown::spans` trims trailing newlines from every span, so a
+        // fenced multi-line formula's content ends before the newline that
+        // precedes its closing `$$`. Find that closing marker as long as only
+        // line breaks separate it from the trimmed content.
+        let closing = spans.iter().find(|span| {
+            span.style.math
+                && span.style.marker
+                && span.style.math_display
+                && span.range.start >= content.range.end
+                && span.range.end >= span.range.start + delimiter
+                && text
+                    .get(content.range.end..span.range.start)
+                    .is_some_and(|gap| {
+                        !gap.is_empty() && gap.bytes().all(|byte| matches!(byte, b'\r' | b'\n'))
+                    })
+        })?;
+        closing.range.start + delimiter
+    } else {
+        return None;
+    };
     text.get(start..end).map(|_| start..end)
 }
 
@@ -824,6 +1158,7 @@ fn cell_span(span: &markdown::Span) -> markdown::Span {
 /// Lays out a cell's text with the inline styling and formula rows of
 /// `presentation`. Passing an empty presentation (as the edited fallback
 /// does) yields plain source.
+#[allow(clippy::too_many_arguments)]
 fn cell_job(
     ui: &Ui,
     text: &str,
@@ -832,6 +1167,7 @@ fn cell_job(
     font_size: f32,
     width: f32,
     header: bool,
+    dim: bool,
 ) -> LayoutJob {
     let mut job = layout::job_revealing(text, &cell.spans, tokens, font_size, width, &cell.reveal);
     if header {
@@ -842,6 +1178,9 @@ fn cell_job(
                 section.format.font_id.family = FontFamily::Name(crate::fonts::BOLD.into());
             }
         }
+    }
+    if dim {
+        layout::dim_outside(&mut job, &(0..0), tokens);
     }
     if cell.rows.is_empty() {
         return job;
@@ -863,6 +1202,14 @@ fn cell_job(
             index += 1;
             continue;
         };
+        if rows[row_index].size.x <= 0.0 {
+            // Multi-line display formulas reserve each source line separately
+            // with no horizontal stretch; hiding them must not probe or
+            // merge across line breaks.
+            merged.push(section.clone());
+            index += 1;
+            continue;
+        }
         let start = section.byte_range.start;
         let source = rows[row_index].source.clone();
         let end = source.end;
@@ -973,13 +1320,42 @@ fn draw_cell_formulas(
     }
 }
 
+/// Maps document-byte find matches to byte ranges of a cell's decoded text.
+fn cell_local_found(
+    found: &Found,
+    encoded: &str,
+    content: &Range<usize>,
+    map: &CellMap,
+    raw: &str,
+) -> Option<Found> {
+    let mut matches = Vec::new();
+    let mut current = None;
+    for (index, range) in found.matches.iter().enumerate() {
+        if range.start < content.start || range.end > content.end {
+            continue;
+        }
+        let start_char = char_index(encoded, range.start - content.start);
+        let end_char = char_index(encoded, range.end - content.start);
+        let start = byte_at(raw, map.local_for_source(start_char));
+        let end = byte_at(raw, map.local_for_source(end_char));
+        if start >= end {
+            continue;
+        }
+        if found.current == Some(index) {
+            current = Some(matches.len());
+        }
+        matches.push(start..end);
+    }
+    (!matches.is_empty()).then_some(Found { matches, current })
+}
+
 /// The text baseline of the galley row at `at`, in galley space. The 1pt
 /// glyphs hiding formula sources are not text: the tallest real glyph wins.
 fn cell_row_baseline(galley: &egui::Galley, at: Rect, font_size: f32) -> Option<f32> {
     let row = galley
         .rows
         .iter()
-        .find(|row| (row.rect.top() - at.top()).abs() < 0.5)?;
+        .find(|row| row.rect.height() > 0.5 && (row.rect.top() - at.top()).abs() < 0.5)?;
     row.glyphs
         .iter()
         .filter(|glyph| glyph.font_impl_ascent > font_size * 0.5)
@@ -1175,9 +1551,13 @@ impl CellMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{CellText, cell_job, cell_link, cell_text, decode};
+    use super::{
+        CellText, Found, cached_cell_spans, cell_job, cell_link, cell_local_found, cell_text,
+        decode,
+    };
     use crate::commands::table_model::tables;
     use crate::editor::view::char_index;
+    use crate::tex::service::TexService;
     use eframe::egui::{self, FontFamily};
     use sodamd_theme::Tokens;
     use std::ops::Range;
@@ -1208,8 +1588,28 @@ mod tests {
         header: bool,
     ) -> (Arc<egui::Galley>, CellText) {
         let tokens = Tokens::light();
-        let cell = cell_text(ui, raw, &tokens, CELL_FONT_SIZE, selection, focused);
-        let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, header);
+        let spans = super::super::markdown::spans(raw);
+        let mut tex = TexService::default();
+        let cell = cell_text(
+            ui,
+            raw,
+            &spans,
+            &tokens,
+            CELL_FONT_SIZE,
+            selection,
+            focused,
+            &mut tex,
+        );
+        let job = cell_job(
+            ui,
+            raw,
+            &cell,
+            &tokens,
+            CELL_FONT_SIZE,
+            CELL_WIDTH,
+            header,
+            false,
+        );
         let galley = ui.fonts(|fonts| fonts.layout_job(job));
         (galley, cell)
     }
@@ -1232,8 +1632,8 @@ mod tests {
         let (raw, map) = decode(encoded);
         let byte = raw.find(at).expect("clicked text is shown in the cell");
         let local = char_index(&raw, byte);
-        let base_char = char_index(source, cell.content.start);
-        cell_link(source, &map, base_char, local).map(|link| link.target)
+        let links = super::super::markdown::links(source);
+        cell_link(&links, encoded, cell.content.start, &map, local).map(|link| link.target)
     }
 
     #[test]
@@ -1256,6 +1656,18 @@ mod tests {
         assert!(raw.is_empty());
         assert_eq!(map.source_for_local(0), 0);
         assert_eq!(map.local_for_source(0), 0);
+    }
+
+    #[test]
+    fn cell_spans_cache_reuses_parsed_spans_until_text_changes() {
+        let ctx = egui::Context::default();
+        let widget = egui::Id::new("cell-spans-cache-test");
+        let first = cached_cell_spans(&ctx, widget, "**bold**");
+        let again = cached_cell_spans(&ctx, widget, "**bold**");
+        assert!(Arc::ptr_eq(&first, &again));
+        let changed = cached_cell_spans(&ctx, widget, "`code`");
+        assert!(!Arc::ptr_eq(&first, &changed));
+        assert!(changed.iter().any(|span| span.style.inline_code));
     }
 
     #[test]
@@ -1307,9 +1719,9 @@ mod tests {
         let encoded = &source[cell.content.clone()];
         let (raw, map) = decode(encoded);
         assert_eq!(raw, "[a|b\nc](https://example.com/a|b \"T\")");
-        let base_char = char_index(source, cell.content.start);
+        let links = super::super::markdown::links(source);
         let local = |at: &str| char_index(&raw, raw.find(at).expect("shown in the cell"));
-        let target = |local: usize| cell_link(source, &map, base_char, local);
+        let target = |local: usize| cell_link(&links, encoded, cell.content.start, &map, local);
 
         // Every displayed label character, including the decoded pipe and
         // line break, maps back into the source label.
@@ -1533,6 +1945,30 @@ mod tests {
     }
 
     #[test]
+    fn cell_local_found_maps_escaped_pipes_through_the_cell_map() {
+        let text = "| a \\| b | c |\n| --- | --- |\n| x | y |\n";
+        let tables = tables(text);
+        let cell = &tables[0].header.cells[0];
+        let encoded = &text[cell.content.clone()];
+        let (raw, map) = decode(encoded);
+        let at = text.find("\\|").expect("escaped pipe");
+        let found = Found {
+            matches: std::iter::once(at..at + 2).collect(),
+            current: Some(0),
+        };
+        let local = cell_local_found(&found, encoded, &cell.content, &map, &raw)
+            .expect("match inside the cell");
+        assert_eq!(&raw[local.matches[0].clone()], "|");
+        assert_eq!(local.current, Some(0));
+
+        let outside = Found {
+            matches: std::iter::once(0..1).collect(),
+            current: Some(0),
+        };
+        assert!(cell_local_found(&outside, encoded, &cell.content, &map, &raw).is_none());
+    }
+
+    #[test]
     fn decoded_pipes_breaks_and_cjk_selections_map_formulas_in_place() {
         with_cell_ui(|ui| {
             let (raw, _) = decode("$\\|x\\|$");
@@ -1639,13 +2075,195 @@ mod tests {
     }
 
     #[test]
+    fn tex_live_asset_replaces_table_cell_formula_layout() {
+        with_cell_ui(|ui| {
+            let tokens = Tokens::light();
+            let metrics = crate::tex::formula::FormulaMetrics {
+                width_em: 2.0,
+                height_em: 1.5,
+                depth_em: 0.5,
+            };
+            let mut service = TexService::test_ready("");
+            service.install_ready_for_test(ui.ctx(), "x^2", false, egui::Color32::WHITE, metrics);
+            let raw = "$x^2$";
+            let spans = super::super::markdown::spans(raw);
+            let cell = cell_text(
+                ui,
+                raw,
+                &spans,
+                &tokens,
+                CELL_FONT_SIZE,
+                0..0,
+                false,
+                &mut service,
+            );
+            assert_eq!(cell.formulas.len(), 1);
+            let layout = &cell.formulas[0].layout;
+            assert_eq!(layout.size, egui::Vec2::new(32.0, 24.0));
+            assert!((layout.baseline - 16.0).abs() < 0.01);
+            assert!(matches!(
+                layout.items.first(),
+                Some(crate::editor::math::MathItem::Image { .. })
+            ));
+        });
+    }
+
+    #[test]
+    fn multiline_display_formula_renders_with_per_line_reserves() {
+        with_cell_ui(|ui| {
+            for raw in [
+                "$$\na=b\n$$",
+                "$$\n\\frac{1}{\\frac{1}{x}}\n$$",
+                "$$\n\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}\n$$",
+            ] {
+                let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+                assert_eq!(galley.text(), raw, "{raw:?}");
+                assert_eq!(cell.formulas.len(), 1, "{raw:?}");
+                assert_eq!(cell.formulas[0].source, 0..raw.len(), "{raw:?}");
+                let size = cell.formulas[0].layout.size;
+                assert_eq!(cell.rows.len(), 3, "{raw:?}");
+                assert_eq!(cell.rows[0].source, 0..2, "{raw:?}");
+                assert_eq!(cell.rows[0].size, egui::Vec2::new(0.0, size.y), "{raw:?}");
+                assert_eq!(cell.rows[1].size, egui::Vec2::ZERO, "{raw:?}");
+                assert_eq!(cell.rows[2].size, egui::Vec2::ZERO, "{raw:?}");
+                assert!(galley.rows[0].rect.height() + 0.5 >= size.y, "{raw:?}");
+                assert_eq!(visible_glyphs(&galley), 0, "{raw:?}");
+
+                let spans = super::super::markdown::spans(raw);
+                let content = spans
+                    .iter()
+                    .position(|span| span.style.math && !span.style.marker)
+                    .expect("math content span");
+                assert_eq!(
+                    super::math_source(raw, &spans, content),
+                    Some(0..raw.len()),
+                    "{raw:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn multiline_formula_between_text_lines_collapses_only_its_lines() {
+        with_cell_ui(|ui| {
+            let raw = "a\n$$\nb\n$$\nc";
+            let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.formulas[0].source, 2..9);
+            assert_eq!(visible_glyphs(&galley), 2);
+            let source = cell.formulas[0].source.clone();
+            let lines: Vec<_> = cell
+                .rows
+                .iter()
+                .filter(|row| source.start <= row.source.start && row.source.end <= source.end)
+                .map(|row| row.source.clone())
+                .collect();
+            assert_eq!(lines, [2..4, 5..6, 7..9]);
+        });
+    }
+
+    #[test]
+    fn multiline_formula_fallbacks_keep_source_visible() {
+        with_cell_ui(|ui| {
+            for raw in [
+                "$$a\nb$$",
+                "$a\nb$",
+                "$$\n\nb\n$$",
+                "$$\n\\frac{1}{\n$$",
+                "$$x\n$$ and $$y\n$$",
+            ] {
+                let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+                assert!(cell.formulas.is_empty(), "{raw:?}");
+                assert!(cell.rows.is_empty(), "{raw:?}");
+                assert_eq!(
+                    visible_glyphs(&galley),
+                    raw.chars().filter(|ch| *ch != '\n').count(),
+                    "{raw:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn multiline_formula_reveal_and_cjk_selection_mapping() {
+        with_cell_ui(|ui| {
+            let raw = "$$\na=b\n$$";
+            let (_, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(cell.formulas.len(), 1);
+            let (_, cell) = present_cell(ui, raw, 4..4, true, false);
+            assert!(cell.formulas.is_empty());
+            assert_eq!(cell.reveal, 0..raw.len());
+            let (_, cell) = present_cell(ui, raw, 2..2, true, false);
+            assert!(cell.formulas.is_empty());
+            assert_eq!(cell.reveal, 0..raw.len());
+            let (_, cell) = present_cell(ui, raw, 0..0, true, false);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.reveal, 0..0);
+            let (_, cell) = present_cell(ui, raw, 9..9, true, false);
+            assert_eq!(cell.formulas.len(), 1);
+            let (_, cell) = present_cell(ui, raw, 4..4, false, false);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.reveal, 0..0);
+
+            let raw = "中\n$$\na=b\n$$";
+            let source = raw.find('$').expect("formula start")..raw.len();
+            let caret = char_index(raw, raw.find('=').expect("content byte"));
+            let (_, cell) = present_cell(ui, raw, caret..caret, true, false);
+            assert!(cell.formulas.is_empty());
+            assert_eq!(cell.reveal, source);
+        });
+    }
+
+    #[test]
+    fn multiline_formula_round_trips_through_decode_and_history() {
+        use super::{cell_history, restore_cell};
+        use crate::commands::table_model::{CellLocation, escape_cell_input};
+
+        let (raw, map) = decode("$$<br>a=b<br>$$");
+        assert_eq!(raw, "$$\na=b\n$$");
+        assert_eq!(escape_cell_input(&raw), "$$<br>a=b<br>$$");
+        assert_eq!(map.source_for_local(3), 6);
+        let (raw, map) = decode("$$<br>x \\| y<br>$$");
+        assert_eq!(raw, "$$\nx | y\n$$");
+        assert_eq!(escape_cell_input(&raw), "$$<br>x \\| y<br>$$");
+        assert_eq!(map.source_for_local(4), 7);
+
+        let id = egui::Id::new("multiline-formula-history");
+        let location = CellLocation {
+            table: 0,
+            row: 2,
+            col: 0,
+        };
+        let mut text = "| H |\n| - |\n| $$<br>a=b<br>$$ | z |\n".to_owned();
+        let (widget, raw, range) = cell_history(id, 3, &text, location).unwrap();
+        assert_eq!(raw, "$$\na=b\n$$");
+        let (restored_widget, selection, anchor) =
+            restore_cell(id, 3, &mut text, location, "$$\nx=y\n$$", 2..2).unwrap();
+        assert_eq!(restored_widget, widget);
+        assert_eq!(text, "| H |\n| - |\n| $$<br>x=y<br>$$ | z |\n");
+        assert_eq!(selection, range.start + 2..range.start + 2);
+        assert_eq!(anchor.text, "$$\nx=y\n$$");
+        assert!(text.ends_with("| z |\n"));
+    }
+
+    #[test]
     fn header_cells_stay_bold_and_leave_column_alignment_to_the_editor() {
         with_cell_ui(|ui| {
             let tokens = Tokens::light();
             let raw = "**粗体** plain $x^2$";
             let (_, cell) = present_cell(ui, raw, 0..0, false, true);
             assert_eq!(cell.formulas.len(), 1);
-            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, true);
+            let job = cell_job(
+                ui,
+                raw,
+                &cell,
+                &tokens,
+                CELL_FONT_SIZE,
+                CELL_WIDTH,
+                true,
+                false,
+            );
             let bold = FontFamily::Name(crate::fonts::BOLD.into());
             assert!(
                 job.sections
@@ -1661,7 +2279,16 @@ mod tests {
             assert_eq!(job.halign, egui::Align::LEFT);
 
             let (_, cell) = present_cell(ui, raw, 0..0, false, false);
-            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, false);
+            let job = cell_job(
+                ui,
+                raw,
+                &cell,
+                &tokens,
+                CELL_FONT_SIZE,
+                CELL_WIDTH,
+                false,
+                false,
+            );
             assert!(job.sections.iter().any(|section| {
                 section.format.font_id.family == FontFamily::Proportional
                     && section.format.font_id.size > CELL_FONT_SIZE * 0.5
@@ -1675,7 +2302,16 @@ mod tests {
 
             let raw = "`c` $x$";
             let (_, cell) = present_cell(ui, raw, 0..0, false, true);
-            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, true);
+            let job = cell_job(
+                ui,
+                raw,
+                &cell,
+                &tokens,
+                CELL_FONT_SIZE,
+                CELL_WIDTH,
+                true,
+                false,
+            );
             assert!(job.sections.iter().any(|section| {
                 section.format.font_id.family == FontFamily::Monospace
                     && section.format.font_id.size > CELL_FONT_SIZE * 0.5

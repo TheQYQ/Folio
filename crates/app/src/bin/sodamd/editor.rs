@@ -5,20 +5,24 @@
 //! from the design tokens, and `view` draws the editable page.
 
 pub mod assets;
+mod blocks;
 mod decorations;
 pub mod find;
+mod history;
 pub mod images;
 mod layout;
 mod markdown;
-mod math;
+pub(crate) mod math;
 mod syntax;
 mod table_grid;
 mod view;
 
 pub use view::{
-    Found, Jump, Page, active_range, clear_state, edit_id, feed_undo, focus, has_editor_focus,
-    has_text_focus, history_available, history_key, history_step, is_segmented, navigate_table,
-    page_padding, reset_state, select_chars, selection, show, text_replaced,
+    Found, Jump, Page, SelectionFormats, byte_in_code_or_front_matter, clear_state,
+    commit_external_edit, cross_selection, edit_id, feed_undo, focus, handle_block_navigation,
+    has_editor_focus, has_text_focus, history_available, history_key, history_step, is_segmented,
+    navigate_table, page_padding, refocus, reset_state, select_all, select_chars, selection,
+    selection_formats, show, text_replaced,
 };
 
 #[cfg(test)]
