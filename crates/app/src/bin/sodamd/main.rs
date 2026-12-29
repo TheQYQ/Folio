@@ -1374,127 +1374,163 @@ impl Shell {
             results.push(item);
         }
         for item in results {
-            match item {
-                BackgroundResult::FolderSearch {
-                    generation,
-                    query,
-                    hits,
-                } => {
-                    if generation != self.search.generation {
-                        continue;
-                    }
-                    self.search.searching = false;
-                    self.search.searched = Some(query);
-                    self.search.hits = hits;
+            self.apply_background_result(item);
+        }
+    }
+
+    fn apply_background_result(&mut self, item: BackgroundResult) {
+        match item {
+            BackgroundResult::FolderSearch {
+                generation,
+                query,
+                hits,
+            } => self.apply_folder_search(generation, query, hits),
+            BackgroundResult::AssetCleanup {
+                generation,
+                path,
+                result,
+            } => self.apply_asset_cleanup(generation, path, result),
+            BackgroundResult::HtmlExport { path, result } => self.apply_html_export(path, result),
+            BackgroundResult::LatexCompile {
+                generation,
+                path,
+                outcome,
+            } => self.apply_latex_compile(generation, path, outcome),
+            BackgroundResult::PdfExport { path, result } => self.apply_pdf_export(path, result),
+            BackgroundResult::PrintPdf { path, result } => self.apply_print_pdf(path, result),
+        }
+    }
+
+    fn apply_folder_search(
+        &mut self,
+        generation: u64,
+        query: String,
+        hits: Vec<(PathBuf, usize, String)>,
+    ) {
+        if generation != self.search.generation {
+            return;
+        }
+        self.search.searching = false;
+        self.search.searched = Some(query);
+        self.search.hits = hits;
+    }
+
+    fn apply_asset_cleanup(
+        &mut self,
+        generation: u64,
+        path: PathBuf,
+        result: io::Result<editor::assets::AssetCleanup>,
+    ) {
+        if generation != self.asset_scan_gen {
+            return;
+        }
+        self.asset_scanning = false;
+        match result {
+            Ok(plan) if plan.orphans.is_empty() => {
+                self.export_status = Some(strings(self.lang).asset_cleanup_none.into());
+            }
+            Ok(plan) => {
+                self.export_status = None;
+                self.asset_cleanup = Some(plan);
+            }
+            Err(error) => {
+                self.export_status = None;
+                self.error = Some((path, error.to_string()));
+            }
+        }
+    }
+
+    fn apply_html_export(
+        &mut self,
+        path: PathBuf,
+        result: Result<sodamd_markdown::export::HtmlImageReport, String>,
+    ) {
+        let report = match result {
+            Ok(report) => report,
+            Err(error) => {
+                self.export_status = None;
+                self.error = Some((path, error));
+                return;
+            }
+        };
+        self.export_status = Some(strings(self.lang).html_exported(report.embedded));
+        let mut warnings = Vec::new();
+        if !report.missing.is_empty() {
+            warnings.push(strings(self.lang).html_missing_images(&report.missing));
+        }
+        if !report.math_fallbacks.is_empty() {
+            warnings.push(strings(self.lang).math_fallbacks(report.math_fallbacks.len()));
+        }
+        if !warnings.is_empty() {
+            self.error = Some((path, warnings.join(" ")));
+        }
+    }
+
+    fn apply_latex_compile(
+        &mut self,
+        generation: u64,
+        path: PathBuf,
+        outcome: tex::document::CompileOutcome,
+    ) {
+        let current = self
+            .latex_compile
+            .as_ref()
+            .is_some_and(|state| state.generation == generation);
+        if !current {
+            return;
+        }
+        if let Some(state) = self.latex_compile.as_mut() {
+            state.status = LatexCompileStatus::Done(outcome.clone());
+        }
+        if outcome.success {
+            self.export_status = Some(strings(self.lang).latex_compiled_and_opened.into());
+            if let Some(pdf) = &outcome.pdf
+                && let Err(error) = chrome::open_path(pdf)
+            {
+                let message = format!("{} {error}", strings(self.lang).latex_open_failed);
+                self.error = Some((path, message));
+            }
+        } else {
+            self.export_status = None;
+        }
+    }
+
+    fn apply_pdf_export(&mut self, path: PathBuf, result: Result<pdf_export::PdfReport, String>) {
+        match result {
+            Ok(report) => {
+                self.export_status = Some(format!("PDF: {}", path.display()));
+                if report.has_warnings()
+                    && let Some(message) = strings(self.lang).pdf_export_warnings(
+                        &report.missing_images,
+                        report.has_raw_html,
+                        report.has_footnotes,
+                        &report.save_warnings,
+                        report.math_fallbacks,
+                    )
+                {
+                    self.error = Some((path, message));
                 }
-                BackgroundResult::AssetCleanup {
-                    generation,
-                    path,
-                    result,
-                } => {
-                    if generation != self.asset_scan_gen {
-                        continue;
-                    }
-                    self.asset_scanning = false;
-                    match result {
-                        Ok(plan) if plan.orphans.is_empty() => {
-                            self.export_status = Some(strings(self.lang).asset_cleanup_none.into());
-                        }
-                        Ok(plan) => {
-                            self.export_status = None;
-                            self.asset_cleanup = Some(plan);
-                        }
-                        Err(error) => {
-                            self.export_status = None;
-                            self.error = Some((path, error.to_string()));
-                        }
-                    }
+            }
+            Err(error) => {
+                self.export_status = None;
+                self.error = Some((path, error));
+            }
+        }
+    }
+
+    fn apply_print_pdf(&mut self, path: PathBuf, result: Result<pdf_export::PdfReport, String>) {
+        match result {
+            Ok(_) => {
+                self.export_status = None;
+                if chrome::print_pdf(&path).is_err() {
+                    let message = strings(self.lang).print_failed.to_string();
+                    self.error = Some((path.clone(), message));
                 }
-                BackgroundResult::HtmlExport { path, result } => match result {
-                    Ok(report) => {
-                        self.export_status =
-                            Some(strings(self.lang).html_exported(report.embedded));
-                        let mut warnings = Vec::new();
-                        if !report.missing.is_empty() {
-                            warnings.push(strings(self.lang).html_missing_images(&report.missing));
-                        }
-                        if !report.math_fallbacks.is_empty() {
-                            warnings.push(
-                                strings(self.lang).math_fallbacks(report.math_fallbacks.len()),
-                            );
-                        }
-                        if !warnings.is_empty() {
-                            self.error = Some((path, warnings.join(" ")));
-                        }
-                    }
-                    Err(error) => {
-                        self.export_status = None;
-                        self.error = Some((path, error));
-                    }
-                },
-                BackgroundResult::LatexCompile {
-                    generation,
-                    path,
-                    outcome,
-                } => {
-                    let current = self
-                        .latex_compile
-                        .as_ref()
-                        .is_some_and(|state| state.generation == generation);
-                    if !current {
-                        continue;
-                    }
-                    if let Some(state) = self.latex_compile.as_mut() {
-                        state.status = LatexCompileStatus::Done(outcome.clone());
-                    }
-                    if outcome.success {
-                        self.export_status =
-                            Some(strings(self.lang).latex_compiled_and_opened.into());
-                        if let Some(pdf) = &outcome.pdf
-                            && let Err(error) = chrome::open_path(pdf)
-                        {
-                            let message =
-                                format!("{} {error}", strings(self.lang).latex_open_failed);
-                            self.error = Some((path, message));
-                        }
-                    } else {
-                        self.export_status = None;
-                    }
-                }
-                BackgroundResult::PdfExport { path, result } => match result {
-                    Ok(report) => {
-                        self.export_status = Some(format!("PDF: {}", path.display()));
-                        if report.has_warnings()
-                            && let Some(message) = strings(self.lang).pdf_export_warnings(
-                                &report.missing_images,
-                                report.has_raw_html,
-                                report.has_footnotes,
-                                &report.save_warnings,
-                                report.math_fallbacks,
-                            )
-                        {
-                            self.error = Some((path, message));
-                        }
-                    }
-                    Err(error) => {
-                        self.export_status = None;
-                        self.error = Some((path, error));
-                    }
-                },
-                BackgroundResult::PrintPdf { path, result } => match result {
-                    Ok(_) => {
-                        self.export_status = None;
-                        if chrome::print_pdf(&path).is_err() {
-                            let message = strings(self.lang).print_failed.to_string();
-                            self.error = Some((path.clone(), message));
-                        }
-                        self.print_temps.push(path);
-                    }
-                    Err(error) => {
-                        self.export_status = None;
-                        self.error = Some((path, error));
-                    }
-                },
+                self.print_temps.push(path);
+            }
+            Err(error) => {
+                self.export_status = None;
+                self.error = Some((path, error));
             }
         }
     }
