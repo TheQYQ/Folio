@@ -667,6 +667,183 @@ impl Find {
     }
 }
 
+/// What the find bar needs to draw one frame.
+#[derive(Clone, Copy)]
+struct FindBarView {
+    count: usize,
+    current: usize,
+    replacing: bool,
+    focus: bool,
+}
+
+/// What the user did in the find bar this frame.
+#[derive(Default)]
+struct FindBarActions {
+    next: bool,
+    prev: bool,
+    close: bool,
+    changed: bool,
+    once: bool,
+    every: bool,
+}
+
+/// Draws the floating find/replace bar and reports the controls the user
+/// activated while it is open.
+fn draw_find_bar(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    view: FindBarView,
+    query: &mut String,
+    replacement: &mut String,
+) -> FindBarActions {
+    let mut actions = FindBarActions::default();
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let muted = style::color(colors.text_tertiary);
+    let shown = if view.count == 0 {
+        0
+    } else {
+        view.current.min(view.count - 1) + 1
+    };
+    let counter = format!("{shown}/{}", view.count);
+    let counter_width = ui
+        .painter()
+        .layout_no_wrap(
+            counter.clone(),
+            FontId::new(typography.caption, FontFamily::Monospace),
+            muted,
+        )
+        .size()
+        .x;
+    let page = ui.max_rect();
+    let bar_width = (tokens.layout.sidebar_width * 1.65)
+        .min((page.width() - 2.0 * control.space_md).max(control.hit_min * 4.0));
+    let field_width = (bar_width
+        - 2.0 * control.hit_min
+        - counter_width
+        - 8.0 * control.space_xs
+        - control.border_width)
+        .max(control.hit_min * 4.0);
+    // Fixed to the editor's top-right corner, above the scrolled sheet.
+    let top = page.top() - ui.ctx().screen_rect().top() + control.space_sm;
+    let right = ui.ctx().screen_rect().right() - page.right() + control.space_md;
+    egui::Area::new(egui::Id::new("find bar"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::RIGHT_TOP, egui::vec2(-right, top))
+        .show(ui.ctx(), |ui| {
+            style::overlay_frame(tokens, control.space_md).show(ui, |ui| {
+                ui.set_width(bar_width);
+                ui.vertical(|ui| {
+                    actions.close = overlay_header(
+                        ui,
+                        tokens,
+                        if view.replacing {
+                            s.item_replace
+                        } else {
+                            s.item_find
+                        },
+                        s.close,
+                    );
+                    ui.add_space(control.space_xs);
+                    ui.spacing_mut().item_spacing.x = control.space_xs;
+                    ui.horizontal(|ui| {
+                        let field = text_input(
+                            ui,
+                            tokens,
+                            query,
+                            TextInputOptions {
+                                id: "find query",
+                                hint: s.find_hint,
+                                width: field_width,
+                                font_size: typography.ui,
+                                leading: Some(icons::search),
+                            },
+                        );
+                        if view.focus {
+                            field.request_focus();
+                        }
+                        actions.changed = field.changed();
+                        if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                            if ui.input(|input| input.modifiers.shift) {
+                                actions.prev = true;
+                            } else {
+                                actions.next = true;
+                            }
+                            field.request_focus();
+                        }
+                        let counter_color = if view.count == 0 && !query.is_empty() {
+                            colors.error_text
+                        } else {
+                            colors.text_tertiary
+                        };
+                        ui.add_space(control.space_xs);
+                        ui.label(
+                            RichText::new(counter)
+                                .font(FontId::new(typography.caption, FontFamily::Monospace))
+                                .color(style::color(counter_color)),
+                        );
+                        vertical_rule(ui, tokens);
+                        if icon_button(ui, tokens, icons::chevron_up).clicked() {
+                            actions.prev = true;
+                        }
+                        if icon_button(ui, tokens, icons::chevron_down).clicked() {
+                            actions.next = true;
+                        }
+                    });
+                    if view.replacing {
+                        ui.add_space(control.space_sm);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = control.space_sm;
+                            text_input(
+                                ui,
+                                tokens,
+                                replacement,
+                                TextInputOptions {
+                                    id: "replace text",
+                                    hint: s.replace_hint,
+                                    width: field_width,
+                                    font_size: typography.ui,
+                                    leading: None,
+                                },
+                            );
+                            let has = view.count > 0;
+                            if ui
+                                .add_enabled(
+                                    has,
+                                    egui::Button::new(s.replace)
+                                        .frame(false)
+                                        .min_size(egui::vec2(0.0, control.button_height)),
+                                )
+                                .clicked()
+                            {
+                                actions.once = true;
+                            }
+                            if has {
+                                if style::primary_button(
+                                    ui,
+                                    tokens,
+                                    s.replace_all,
+                                    egui::vec2(0.0, control.button_height),
+                                )
+                                .clicked()
+                                {
+                                    actions.every = true;
+                                }
+                            } else {
+                                ui.add_enabled(
+                                    false,
+                                    egui::Button::new(s.replace_all)
+                                        .min_size(egui::vec2(0.0, control.button_height)),
+                                );
+                            }
+                        });
+                    }
+                });
+            });
+        });
+    actions
+}
+
 /// The command palette: every command, filtered by what was typed.
 #[derive(Default)]
 struct Palette {
@@ -3991,175 +4168,45 @@ impl Shell {
             .map_or(0, |tab| self.find.matches_for(tab).len());
         let (current, replacing) = (self.find.current, self.find.replacing);
         let focus = std::mem::take(&mut self.find.focus);
-        let query = &mut self.find.query;
-        let replacement = &mut self.find.replace;
-        let (mut next, mut prev, mut close, mut changed) = (false, false, false, false);
-        let (mut once, mut every) = (false, false);
-        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-        let muted = style::color(colors.text_tertiary);
-        let shown = if count == 0 {
-            0
-        } else {
-            current.min(count - 1) + 1
-        };
-        let counter = format!("{shown}/{count}");
-        let counter_width = ui
-            .painter()
-            .layout_no_wrap(
-                counter.clone(),
-                FontId::new(typography.caption, FontFamily::Monospace),
-                muted,
-            )
-            .size()
-            .x;
-        let page = ui.max_rect();
-        let bar_width = (tokens.layout.sidebar_width * 1.65)
-            .min((page.width() - 2.0 * control.space_md).max(control.hit_min * 4.0));
-        let field_width = (bar_width
-            - 2.0 * control.hit_min
-            - counter_width
-            - 8.0 * control.space_xs
-            - control.border_width)
-            .max(control.hit_min * 4.0);
-        // Fixed to the editor's top-right corner, above the scrolled sheet.
-        let top = page.top() - ui.ctx().screen_rect().top() + control.space_sm;
-        let right = ui.ctx().screen_rect().right() - page.right() + control.space_md;
-        egui::Area::new(egui::Id::new("find bar"))
-            .order(egui::Order::Foreground)
-            .anchor(Align2::RIGHT_TOP, egui::vec2(-right, top))
-            .show(ui.ctx(), |ui| {
-                style::overlay_frame(tokens, control.space_md).show(ui, |ui| {
-                    ui.set_width(bar_width);
-                    ui.vertical(|ui| {
-                        close = overlay_header(
-                            ui,
-                            tokens,
-                            if replacing {
-                                s.item_replace
-                            } else {
-                                s.item_find
-                            },
-                            s.close,
-                        );
-                        ui.add_space(control.space_xs);
-                        ui.spacing_mut().item_spacing.x = control.space_xs;
-                        ui.horizontal(|ui| {
-                            let field = text_input(
-                                ui,
-                                tokens,
-                                query,
-                                TextInputOptions {
-                                    id: "find query",
-                                    hint: s.find_hint,
-                                    width: field_width,
-                                    font_size: typography.ui,
-                                    leading: Some(icons::search),
-                                },
-                            );
-                            if focus {
-                                field.request_focus();
-                            }
-                            changed = field.changed();
-                            if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
-                            {
-                                if ui.input(|input| input.modifiers.shift) {
-                                    prev = true;
-                                } else {
-                                    next = true;
-                                }
-                                field.request_focus();
-                            }
-                            let counter_color = if count == 0 && !query.is_empty() {
-                                colors.error_text
-                            } else {
-                                colors.text_tertiary
-                            };
-                            ui.add_space(control.space_xs);
-                            ui.label(
-                                RichText::new(counter)
-                                    .font(FontId::new(typography.caption, FontFamily::Monospace))
-                                    .color(style::color(counter_color)),
-                            );
-                            vertical_rule(ui, tokens);
-                            if icon_button(ui, tokens, icons::chevron_up).clicked() {
-                                prev = true;
-                            }
-                            if icon_button(ui, tokens, icons::chevron_down).clicked() {
-                                next = true;
-                            }
-                        });
-                        if replacing {
-                            ui.add_space(control.space_sm);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = control.space_sm;
-                                text_input(
-                                    ui,
-                                    tokens,
-                                    replacement,
-                                    TextInputOptions {
-                                        id: "replace text",
-                                        hint: s.replace_hint,
-                                        width: field_width,
-                                        font_size: typography.ui,
-                                        leading: None,
-                                    },
-                                );
-                                let has = count > 0;
-                                if ui
-                                    .add_enabled(
-                                        has,
-                                        egui::Button::new(s.replace)
-                                            .frame(false)
-                                            .min_size(egui::vec2(0.0, control.button_height)),
-                                    )
-                                    .clicked()
-                                {
-                                    once = true;
-                                }
-                                if has {
-                                    if style::primary_button(
-                                        ui,
-                                        tokens,
-                                        s.replace_all,
-                                        egui::vec2(0.0, control.button_height),
-                                    )
-                                    .clicked()
-                                    {
-                                        every = true;
-                                    }
-                                } else {
-                                    ui.add_enabled(
-                                        false,
-                                        egui::Button::new(s.replace_all)
-                                            .min_size(egui::vec2(0.0, control.button_height)),
-                                    );
-                                }
-                            });
-                        }
-                    });
-                });
-            });
-        if close || ui.input(|input| input.key_pressed(Key::Escape)) {
+        let actions = draw_find_bar(
+            ui,
+            tokens,
+            s,
+            FindBarView {
+                count,
+                current,
+                replacing,
+                focus,
+            },
+            &mut self.find.query,
+            &mut self.find.replace,
+        );
+        if actions.close || ui.input(|input| input.key_pressed(Key::Escape)) {
             self.close_find(ui.ctx());
             return;
         }
-        if once || every {
-            self.replace_matches(ui.ctx(), every);
+        if actions.once || actions.every {
+            self.replace_matches(ui.ctx(), actions.every);
             return;
         }
-        if !(changed || next || prev) {
+        if !(actions.changed || actions.next || actions.prev) {
             return;
         }
+        self.advance_find(&actions);
+    }
+
+    /// Moves the current match after a query edit or next/previous request.
+    fn advance_find(&mut self, actions: &FindBarActions) {
         // The bar edits the query this frame, so the matches made above can
         // be one keystroke old: search again before moving the caret.
-        if changed {
+        if actions.changed {
             self.find.current = 0;
         }
         let count = self.matches().len();
-        if next && count > 0 {
+        if actions.next && count > 0 {
             self.find.current = (self.find.current + 1) % count;
         }
-        if prev && count > 0 {
+        if actions.prev && count > 0 {
             self.find.current = (self.find.current + count - 1) % count;
         }
         self.jump_to_match();
