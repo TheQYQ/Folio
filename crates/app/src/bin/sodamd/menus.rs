@@ -581,113 +581,114 @@ fn context_submenu_body(
     s: &crate::i18n::Strings,
     sub: ContextSubmenu,
 ) -> Option<ContextAction> {
-    let mut action = None;
     match sub {
-        ContextSubmenu::Insert => {
-            if ui
-                .add(menu_item(s.item_table, "").marker("T").keep_open())
-                .clicked()
-            {
-                action = Some(ContextAction::Cmd(Command::Table));
-            }
-            if ui
-                .add(menu_item(s.item_code_block, "").marker("</>").keep_open())
-                .clicked()
-            {
-                action = Some(ContextAction::Cmd(Command::CodeBlock));
-            }
-            if ui
-                .add(
-                    menu_item(s.item_math_block, "Ctrl+Shift+M")
-                        .marker("$$")
-                        .keep_open(),
-                )
-                .clicked()
-            {
-                action = Some(ContextAction::Cmd(Command::MathBlock));
-            }
-            if ui
-                .add(menu_item(s.item_image, "").marker("img").keep_open())
-                .clicked()
-            {
-                action = Some(ContextAction::Image);
-            }
-            if ui
-                .add(
-                    menu_item(s.item_horizontal_rule, "")
-                        .marker("---")
-                        .keep_open(),
-                )
-                .clicked()
-            {
-                action = Some(ContextAction::Cmd(Command::HorizontalRule));
-            }
-            menu_separator(ui);
-            for level in 1..=3u8 {
-                let label = s.heading(level);
-                if ui
-                    .add(
-                        menu_item(&label, "")
-                            .marker(HEADING_MARKERS[level as usize - 1])
-                            .keep_open(),
-                    )
-                    .clicked()
-                {
-                    action = Some(ContextAction::Cmd(Command::Heading(level)));
-                }
-            }
-            for (label, cmd, marker) in [
-                (s.item_bullet_list, Command::BulletList, "•"),
-                (s.item_ordered_list, Command::OrderedList, "1."),
-                (s.item_task_list, Command::TaskList, "[ ]"),
-                (s.item_block_quote, Command::BlockQuote, ">"),
-            ] {
-                if ui
-                    .add(menu_item(label, "").marker(marker).keep_open())
-                    .clicked()
-                {
-                    action = Some(ContextAction::Cmd(cmd));
-                }
-            }
+        ContextSubmenu::Insert => context_insert_submenu(ui, s),
+        ContextSubmenu::Format => context_format_submenu(ui, s),
+        ContextSubmenu::Table => context_table_submenu(ui, s),
+    }
+}
+
+fn context_insert_submenu(ui: &mut Ui, s: &crate::i18n::Strings) -> Option<ContextAction> {
+    let mut action = None;
+    for (label, shortcut, marker, item_action) in [
+        (s.item_table, "", "T", ContextAction::Cmd(Command::Table)),
+        (
+            s.item_code_block,
+            "",
+            "</>",
+            ContextAction::Cmd(Command::CodeBlock),
+        ),
+        (
+            s.item_math_block,
+            "Ctrl+Shift+M",
+            "$$",
+            ContextAction::Cmd(Command::MathBlock),
+        ),
+        (s.item_image, "", "img", ContextAction::Image),
+        (
+            s.item_horizontal_rule,
+            "",
+            "---",
+            ContextAction::Cmd(Command::HorizontalRule),
+        ),
+    ] {
+        if ui
+            .add(menu_item(label, shortcut).marker(marker).keep_open())
+            .clicked()
+        {
+            action = Some(item_action);
         }
-        ContextSubmenu::Format => {
-            for (label, shortcut, marker, cmd) in [
-                (s.item_bold, "Ctrl+B", "B", Command::Bold),
-                (s.item_italic, "Ctrl+I", "I", Command::Italic),
-                (s.item_inline_code, "", "</>", Command::InlineCode),
-                (s.item_strikethrough, "", "S", Command::Strikethrough),
-                (s.item_inline_math, "", "$$", Command::InlineMath),
-                (s.item_link, "Ctrl+K", "→", Command::Link),
-            ] {
-                if ui
-                    .add(menu_item(label, shortcut).marker(marker).keep_open())
-                    .clicked()
-                {
-                    action = Some(ContextAction::Cmd(cmd));
-                }
-            }
+    }
+    menu_separator(ui);
+    for level in 1..=3u8 {
+        let label = s.heading(level);
+        if ui
+            .add(
+                menu_item(&label, "")
+                    .marker(HEADING_MARKERS[level as usize - 1])
+                    .keep_open(),
+            )
+            .clicked()
+        {
+            action = Some(ContextAction::Cmd(Command::Heading(level)));
         }
-        ContextSubmenu::Table => {
-            for (label, cmd) in [
-                (s.item_table_row, Command::TableRow),
-                (s.item_table_column, Command::TableColumn),
-                (s.item_table_row_delete, Command::TableRowDelete),
-                (s.item_table_column_delete, Command::TableColumnDelete),
-            ] {
-                if ui.add(menu_item(label, "").keep_open()).clicked() {
-                    action = Some(ContextAction::Cmd(cmd));
-                }
-            }
-            menu_separator(ui);
-            for (label, cmd) in [
-                (s.item_align_left, Command::AlignLeft),
-                (s.item_align_center, Command::AlignCenter),
-                (s.item_align_right, Command::AlignRight),
-            ] {
-                if ui.add(menu_item(label, "").keep_open()).clicked() {
-                    action = Some(ContextAction::Cmd(cmd));
-                }
-            }
+    }
+    for (label, cmd, marker) in [
+        (s.item_bullet_list, Command::BulletList, "•"),
+        (s.item_ordered_list, Command::OrderedList, "1."),
+        (s.item_task_list, Command::TaskList, "[ ]"),
+        (s.item_block_quote, Command::BlockQuote, ">"),
+    ] {
+        if ui
+            .add(menu_item(label, "").marker(marker).keep_open())
+            .clicked()
+        {
+            action = Some(ContextAction::Cmd(cmd));
+        }
+    }
+    action
+}
+
+fn context_format_submenu(ui: &mut Ui, s: &crate::i18n::Strings) -> Option<ContextAction> {
+    let mut action = None;
+    for (label, shortcut, marker, cmd) in [
+        (s.item_bold, "Ctrl+B", "B", Command::Bold),
+        (s.item_italic, "Ctrl+I", "I", Command::Italic),
+        (s.item_inline_code, "", "</>", Command::InlineCode),
+        (s.item_strikethrough, "", "S", Command::Strikethrough),
+        (s.item_inline_math, "", "$$", Command::InlineMath),
+        (s.item_link, "Ctrl+K", "→", Command::Link),
+    ] {
+        if ui
+            .add(menu_item(label, shortcut).marker(marker).keep_open())
+            .clicked()
+        {
+            action = Some(ContextAction::Cmd(cmd));
+        }
+    }
+    action
+}
+
+fn context_table_submenu(ui: &mut Ui, s: &crate::i18n::Strings) -> Option<ContextAction> {
+    let mut action = None;
+    for (label, cmd) in [
+        (s.item_table_row, Command::TableRow),
+        (s.item_table_column, Command::TableColumn),
+        (s.item_table_row_delete, Command::TableRowDelete),
+        (s.item_table_column_delete, Command::TableColumnDelete),
+    ] {
+        if ui.add(menu_item(label, "").keep_open()).clicked() {
+            action = Some(ContextAction::Cmd(cmd));
+        }
+    }
+    menu_separator(ui);
+    for (label, cmd) in [
+        (s.item_align_left, Command::AlignLeft),
+        (s.item_align_center, Command::AlignCenter),
+        (s.item_align_right, Command::AlignRight),
+    ] {
+        if ui.add(menu_item(label, "").keep_open()).clicked() {
+            action = Some(ContextAction::Cmd(cmd));
         }
     }
     action
@@ -900,6 +901,23 @@ impl Shell {
         let can_compile = self
             .active_tab()
             .is_some_and(|tab| tab.is_tex() && tab.path.is_some());
+        self.file_menu_open_rows(ui, s);
+        menu_separator(ui);
+        self.file_menu_save_rows(ui, s, active);
+        menu_separator(ui);
+        self.file_menu_asset_cleanup_row(ui, s, can_cleanup);
+        menu_separator(ui);
+        self.file_menu_location_rows(ui, s, active);
+        menu_separator(ui);
+        self.file_menu_export_rows(ui, s, active, can_compile, tabs);
+        menu_separator(ui);
+        if ui.add(menu_item(s.settings, "Ctrl+,")).clicked() {
+            self.settings = true;
+        }
+        self.file_menu_recent(ui, s, muted);
+    }
+
+    fn file_menu_open_rows(&mut self, ui: &mut Ui, s: &crate::i18n::Strings) {
         if ui.add(menu_item(s.item_new_file, "Ctrl+N")).clicked() {
             self.new_file();
         }
@@ -912,7 +930,9 @@ impl Shell {
         if ui.add(menu_item(s.item_new_window, "")).clicked() {
             self.new_window();
         }
-        menu_separator(ui);
+    }
+
+    fn file_menu_save_rows(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, active: bool) {
         if ui
             .add_enabled(active, menu_item(s.item_save, "Ctrl+S"))
             .clicked()
@@ -935,14 +955,23 @@ impl Shell {
         {
             self.save_all();
         }
-        menu_separator(ui);
+    }
+
+    fn file_menu_asset_cleanup_row(
+        &mut self,
+        ui: &mut Ui,
+        s: &crate::i18n::Strings,
+        can_cleanup: bool,
+    ) {
         if ui
             .add_enabled(can_cleanup, menu_item(s.item_cleanup_assets, ""))
             .clicked()
         {
             self.request_asset_cleanup();
         }
-        menu_separator(ui);
+    }
+
+    fn file_menu_location_rows(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, active: bool) {
         if ui
             .add_enabled(active, menu_item(s.item_reload, ""))
             .clicked()
@@ -955,7 +984,16 @@ impl Shell {
         {
             self.reveal_active();
         }
-        menu_separator(ui);
+    }
+
+    fn file_menu_export_rows(
+        &mut self,
+        ui: &mut Ui,
+        s: &crate::i18n::Strings,
+        active: bool,
+        can_compile: bool,
+        tabs: bool,
+    ) {
         if ui
             .add_enabled(active, menu_item(s.item_export_html, "Ctrl+Shift+E"))
             .clicked()
@@ -993,31 +1031,31 @@ impl Shell {
         {
             self.close_tab(index);
         }
-        menu_separator(ui);
-        if ui.add(menu_item(s.settings, "Ctrl+,")).clicked() {
-            self.settings = true;
+    }
+
+    fn file_menu_recent(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, muted: egui::Color32) {
+        if self.prefs.recent_files.is_empty() {
+            return;
         }
-        if !self.prefs.recent_files.is_empty() {
-            menu_separator(ui);
-            ui.add(egui::Label::new(
-                RichText::new(s.recent_files)
-                    .text_style(TextStyle::Small)
-                    .color(muted),
-            ));
-            let recent = self.prefs.recent_files.clone();
-            for entry in recent.iter().take(6) {
-                let name = Path::new(entry)
-                    .file_name()
-                    .map(|name| name.to_string_lossy())
-                    .unwrap_or_default();
-                if ui.add(menu_item(&name, "")).clicked() {
-                    self.open_file(PathBuf::from(entry));
-                }
+        menu_separator(ui);
+        ui.add(egui::Label::new(
+            RichText::new(s.recent_files)
+                .text_style(TextStyle::Small)
+                .color(muted),
+        ));
+        let recent = self.prefs.recent_files.clone();
+        for entry in recent.iter().take(6) {
+            let name = Path::new(entry)
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default();
+            if ui.add(menu_item(&name, "")).clicked() {
+                self.open_file(PathBuf::from(entry));
             }
-            if ui.add(menu_item(s.clear_recent, "")).clicked() {
-                self.prefs.recent_files.clear();
-                self.persist();
-            }
+        }
+        if ui.add(menu_item(s.clear_recent, "")).clicked() {
+            self.prefs.recent_files.clear();
+            self.persist();
         }
     }
 
@@ -1180,119 +1218,139 @@ impl Shell {
     fn paragraph_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
         let active = self.active.is_some();
+        self.paragraph_heading_rows(ui, s, active);
+        menu_separator(ui);
+        self.paragraph_heading_move_rows(ui, s, active);
+        menu_separator(ui);
+        self.paragraph_block_rows(ui, s, active);
+        menu_separator(ui);
+        self.paragraph_table_rows(ui, s, active);
+        menu_separator(ui);
+        self.paragraph_rule_row(ui, s, active);
+        menu_separator(ui);
+        self.paragraph_indent_rows(ui, s, active);
+    }
+
+    fn paragraph_command_row(
+        &mut self,
+        ui: &mut Ui,
+        active: bool,
+        row: MenuRow<'_>,
+        command: Command,
+    ) {
+        if ui.add_enabled(active, row).clicked() {
+            self.run_command(command, ui.ctx());
+        }
+    }
+
+    fn paragraph_heading_rows(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, active: bool) {
         for level in 1..=6u8 {
             let label = s.heading(level);
-            if ui
-                .add_enabled(
-                    active,
-                    menu_item(&label, "").marker(HEADING_MARKERS[level as usize - 1]),
-                )
-                .clicked()
-            {
-                self.run_command(Command::Heading(level), ui.ctx());
-            }
+            self.paragraph_command_row(
+                ui,
+                active,
+                menu_item(&label, "").marker(HEADING_MARKERS[level as usize - 1]),
+                Command::Heading(level),
+            );
         }
-        if ui
-            .add_enabled(active, menu_item(s.item_paragraph, "").marker("¶"))
-            .clicked()
-        {
-            self.run_command(Command::Paragraph, ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_heading_up, "").marker("↑"))
-            .clicked()
-        {
-            self.run_command(Command::HeadingUp, ui.ctx());
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_heading_down, "").marker("↓"))
-            .clicked()
-        {
-            self.run_command(Command::HeadingDown, ui.ctx());
-        }
-        menu_separator(ui);
-        let prefixes = [
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_paragraph, "").marker("¶"),
+            Command::Paragraph,
+        );
+    }
+
+    fn paragraph_heading_move_rows(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, active: bool) {
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_heading_up, "").marker("↑"),
+            Command::HeadingUp,
+        );
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_heading_down, "").marker("↓"),
+            Command::HeadingDown,
+        );
+    }
+
+    fn paragraph_block_rows(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, active: bool) {
+        for (label, command, marker) in [
             (s.item_bullet_list, Command::BulletList, "•"),
             (s.item_ordered_list, Command::OrderedList, "1."),
             (s.item_task_list, Command::TaskList, "[ ]"),
             (s.item_block_quote, Command::BlockQuote, ">"),
-        ];
-        for (label, command, marker) in prefixes {
-            if ui
-                .add_enabled(active, menu_item(label, "").marker(marker))
-                .clicked()
-            {
-                self.run_command(command, ui.ctx());
-            }
+        ] {
+            self.paragraph_command_row(ui, active, menu_item(label, "").marker(marker), command);
         }
-        if ui
-            .add_enabled(active, menu_item(s.item_task_status, "").marker("[x]"))
-            .clicked()
-        {
-            self.run_command(Command::TaskStatus, ui.ctx());
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_code_block, "").marker("</>"))
-            .clicked()
-        {
-            self.run_command(Command::CodeBlock, ui.ctx());
-        }
-        if ui
-            .add_enabled(
-                active,
-                menu_item(s.item_math_block, "Ctrl+Shift+M").marker("$$"),
-            )
-            .clicked()
-        {
-            self.run_command(Command::MathBlock, ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_table, "").marker("T"))
-            .clicked()
-        {
-            self.run_command(Command::Table, ui.ctx());
-        }
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_task_status, "").marker("[x]"),
+            Command::TaskStatus,
+        );
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_code_block, "").marker("</>"),
+            Command::CodeBlock,
+        );
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_math_block, "Ctrl+Shift+M").marker("$$"),
+            Command::MathBlock,
+        );
+    }
+
+    fn paragraph_table_rows(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, active: bool) {
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_table, "").marker("T"),
+            Command::Table,
+        );
         for (label, command) in [
             (s.item_table_row, Command::TableRow),
             (s.item_table_column, Command::TableColumn),
             (s.item_table_row_delete, Command::TableRowDelete),
             (s.item_table_column_delete, Command::TableColumnDelete),
         ] {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
-                self.run_command(command, ui.ctx());
-            }
+            self.paragraph_command_row(ui, active, menu_item(label, ""), command);
         }
         for (label, command) in [
             (s.item_align_left, Command::AlignLeft),
             (s.item_align_center, Command::AlignCenter),
             (s.item_align_right, Command::AlignRight),
         ] {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
-                self.run_command(command, ui.ctx());
-            }
+            self.paragraph_command_row(ui, active, menu_item(label, ""), command);
         }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_horizontal_rule, "").marker("---"))
-            .clicked()
-        {
-            self.run_command(Command::HorizontalRule, ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
-            .clicked()
-        {
-            self.run_command(Command::Indent, ui.ctx());
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_outdent, "Ctrl+["))
-            .clicked()
-        {
-            self.run_command(Command::Outdent, ui.ctx());
-        }
+    }
+
+    fn paragraph_rule_row(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, active: bool) {
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_horizontal_rule, "").marker("---"),
+            Command::HorizontalRule,
+        );
+    }
+
+    fn paragraph_indent_rows(&mut self, ui: &mut Ui, s: &crate::i18n::Strings, active: bool) {
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_indent, "Ctrl+]"),
+            Command::Indent,
+        );
+        self.paragraph_command_row(
+            ui,
+            active,
+            menu_item(s.item_outdent, "Ctrl+["),
+            Command::Outdent,
+        );
     }
 
     fn format_menu(&mut self, ui: &mut Ui) {
