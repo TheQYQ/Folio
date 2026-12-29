@@ -1465,98 +1465,195 @@ fn segmented_view(
         let top = ui.cursor().top();
         let entry = &cache.entries[index];
         let estimate = entry.height.unwrap_or(entry.estimate);
-        let pending = grid.pending.clone();
-        let pending = pending
-            .as_ref()
-            .is_some_and(|pending| item_has_pending(item, pending));
-        // Only a widget that still owns focus may pin its off-screen item in
-        // the layout; the last active index alone goes stale when focus leaves.
-        let focused = virtual_item_focused(ui, id, item.kind, &grid);
-        let visible = item_visible(
-            page.virtualize,
-            top,
-            entry.height,
-            entry.estimate,
-            clip,
-            margin,
-        );
-        if !pending && !focused && !visible {
+        if !segment_item_active(ui, id, item, &grid, page, clip, margin, top, entry) {
             ui.add_space(estimate.max(1.0));
             continue;
         }
-
-        match item.kind {
-            VirtualKind::Segment(segment_index) => {
-                if let Some(rect) = segment_editor(
-                    ui,
-                    tab,
-                    id,
-                    &item.range,
-                    segment_index,
-                    &document_spans.spans,
-                    &document_spans.links,
-                    images,
-                    tex,
-                    tokens,
-                    font_size,
-                    width,
-                    page,
-                    &mut grid,
-                    &mut replacements,
-                    &mut frame.selection_rect,
-                    &mut frame.caret_rect,
-                    &mut frame.caret_char,
-                    &mut render_caches,
-                    &mut frame.drag_geoms,
-                ) {
-                    frame.target_rect = Some(rect);
-                }
-            }
-            VirtualKind::Table(table_index) => {
-                let table = &tables[table_index];
-                let output = show_virtual_table(
-                    ui,
-                    tab,
-                    id,
-                    table_index,
-                    table,
-                    tokens,
-                    font_size,
-                    width,
-                    &mut grid,
-                    page,
-                    &document_spans.links,
-                    tex,
-                    &mut replacements,
-                    &mut frame.selection_rect,
-                    &mut frame.caret_rect,
-                    &mut frame.caret_char,
-                );
-                if let Some(action) = output.action {
-                    frame.table_action = Some((table.range.start, action));
-                }
-                if output.handled {
-                    grid.pending = None;
-                    if let Some(rect) = output.scroll {
-                        ui.scroll_to_rect(rect, Some(Align::Center));
-                        frame.target_rect = Some(rect);
-                    }
-                }
-            }
-        }
+        draw_virtual_item(
+            ui,
+            VirtualItemContext {
+                tab,
+                id,
+                tokens,
+                font_size,
+                width,
+                page,
+                grid: &mut grid,
+                images,
+                tex,
+                spans: &document_spans.spans,
+                links: &document_spans.links,
+                tables,
+                replacements: &mut replacements,
+                render_caches: &mut render_caches,
+            },
+            item,
+            &mut frame,
+        );
         let measured = (ui.cursor().top() - top).max(1.0);
         cache.entries[index].height = Some(measured);
         frame.note_visible(clip, top, measured, &item.range);
     }
 
-    if !page.readonly && !page.source {
-        handle_pointer_drag(ui, &mut grid, &frame.drag_geoms, &mut frame.selection_rect);
+    finish_segmented_pass(
+        ui,
+        tab,
+        id,
+        page,
+        revision,
+        selection_before,
+        replacements,
+        &mut cache,
+        render_caches,
+        &mut grid,
+        frame,
+    );
+}
+
+/// Whether an off-screen item must still be drawn: it owns focus, a pending
+/// selection points into it, or it lies in the viewport.
+#[allow(clippy::too_many_arguments)]
+fn segment_item_active(
+    ui: &Ui,
+    id: egui::Id,
+    item: &VirtualItem,
+    grid: &EditorState,
+    page: &Page,
+    clip: Rect,
+    margin: f32,
+    top: f32,
+    entry: &VirtualEntry,
+) -> bool {
+    let pending = grid
+        .pending
+        .as_ref()
+        .is_some_and(|pending| item_has_pending(item, pending));
+    if pending {
+        return true;
     }
-    apply_segment_replacements(tab, &mut grid, replacements, &selection_before, revision);
+    // Only a widget that still owns focus may pin its off-screen item in the
+    // layout; the last active index alone goes stale when focus leaves.
+    if virtual_item_focused(ui, id, item.kind, grid) {
+        return true;
+    }
+    item_visible(
+        page.virtualize,
+        top,
+        entry.height,
+        entry.estimate,
+        clip,
+        margin,
+    )
+}
+
+/// All shared state needed while drawing one virtual item.
+struct VirtualItemContext<'a> {
+    tab: &'a Tab,
+    id: egui::Id,
+    tokens: &'a Tokens,
+    font_size: f32,
+    width: f32,
+    page: &'a Page,
+    grid: &'a mut EditorState,
+    images: &'a mut Images,
+    tex: &'a mut TexService,
+    spans: &'a [markdown::Span],
+    links: &'a [markdown::Link],
+    tables: &'a [table_model::TableBlock],
+    replacements: &'a mut Vec<(Range<usize>, String)>,
+    render_caches: &'a mut SegmentRenderCaches,
+}
+
+fn draw_virtual_item(
+    ui: &mut Ui,
+    ctx: VirtualItemContext,
+    item: &VirtualItem,
+    frame: &mut SegmentFrame,
+) {
+    match item.kind {
+        VirtualKind::Segment(segment_index) => {
+            if let Some(rect) = segment_editor(
+                ui,
+                ctx.tab,
+                ctx.id,
+                &item.range,
+                segment_index,
+                ctx.spans,
+                ctx.links,
+                ctx.images,
+                ctx.tex,
+                ctx.tokens,
+                ctx.font_size,
+                ctx.width,
+                ctx.page,
+                ctx.grid,
+                ctx.replacements,
+                &mut frame.selection_rect,
+                &mut frame.caret_rect,
+                &mut frame.caret_char,
+                ctx.render_caches,
+                &mut frame.drag_geoms,
+            ) {
+                frame.target_rect = Some(rect);
+            }
+        }
+        VirtualKind::Table(table_index) => {
+            let table = &ctx.tables[table_index];
+            let output = show_virtual_table(
+                ui,
+                ctx.tab,
+                ctx.id,
+                table_index,
+                table,
+                ctx.tokens,
+                ctx.font_size,
+                ctx.width,
+                ctx.grid,
+                ctx.page,
+                ctx.links,
+                ctx.tex,
+                ctx.replacements,
+                &mut frame.selection_rect,
+                &mut frame.caret_rect,
+                &mut frame.caret_char,
+            );
+            if let Some(action) = output.action {
+                frame.table_action = Some((table.range.start, action));
+            }
+            if output.handled {
+                ctx.grid.pending = None;
+                if let Some(rect) = output.scroll {
+                    ui.scroll_to_rect(rect, Some(Align::Center));
+                    frame.target_rect = Some(rect);
+                }
+            }
+        }
+    }
+}
+
+/// Writes the frame's results back to the shell, caches and editor state.
+#[allow(clippy::too_many_arguments)]
+fn finish_segmented_pass(
+    ui: &Ui,
+    tab: &mut Tab,
+    id: egui::Id,
+    page: &Page,
+    revision: u64,
+    selection_before: Range<usize>,
+    replacements: Vec<(Range<usize>, String)>,
+    cache: &mut VirtualCache,
+    render_caches: SegmentRenderCaches,
+    grid: &mut EditorState,
+    mut frame: SegmentFrame,
+) {
+    if !page.readonly && !page.source {
+        handle_pointer_drag(ui, grid, &frame.drag_geoms, &mut frame.selection_rect);
+    }
+    apply_segment_replacements(tab, grid, replacements, &selection_before, revision);
     // A pending selection belongs to this frame's widgets; clear it before a
     // toolbar action may request a fresh one through `invalidate`.
     grid.pending = None;
-    run_table_toolbar_action(ui, tab, id, frame.table_action, &mut grid);
+    run_table_toolbar_action(ui, tab, id, frame.table_action.take(), grid);
     tab.visible_lines = frame.visible_range.map(|(start, end)| {
         let top_line = line_number_at_byte(&tab.text, start);
         let bot_line = line_number_at_byte(&tab.text, end);
@@ -1566,9 +1663,9 @@ fn segmented_view(
     tab.caret_rect = frame.caret_rect;
     follow_typewriter(ui, id, page.typewriter, frame.caret_rect, frame.caret_char);
     step_virtual_scroll(ui, frame.target_rect, &mut cache.scroll);
-    ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
-    ui.data_mut(|data| data.insert_temp(render_key, render_caches));
-    table_grid::store_state(ui.ctx(), id, grid);
+    ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache.clone()));
+    ui.data_mut(|data| data.insert_temp(id.with("segment-render-caches"), render_caches));
+    table_grid::store_state(ui.ctx(), id, grid.clone());
 }
 
 /// Builds a segment's layout job from pre-parsed spans and image/formula
