@@ -1994,34 +1994,41 @@ fn step_virtual_scroll(ui: &Ui, target: Option<Rect>, scroll: &mut Option<Virtua
     }
 }
 
-// Kept alongside the segmented loop it serves; the parameters mirror that loop.
+/// Everything a segment needs to lay out and draw itself for one frame.
+struct SegmentSetup<'a> {
+    original: &'a str,
+    global_start: usize,
+    widget_id: egui::Id,
+    local: String,
+    target: Option<Range<usize>>,
+    local_spans: Vec<markdown::Span>,
+    reveal: Range<usize>,
+    pictures: Pictures,
+    formulas: Formulas,
+    picture_rows: Vec<layout::Reserve>,
+}
+
+/// Collects the segment's slice, pending selection, spans, caches and media
+/// before the layout pass.
 #[allow(clippy::too_many_arguments)]
-fn segment_editor(
+fn prepare_segment<'a>(
     ui: &mut Ui,
-    tab: &Tab,
+    tab: &'a Tab,
     id: egui::Id,
     global: &Range<usize>,
     index: usize,
     all_spans: &[markdown::Span],
-    all_links: &[markdown::Link],
-    images: &mut Images,
-    tex: &mut TexService,
     tokens: &Tokens,
     font_size: f32,
     width: f32,
-    page: &Page,
     grid: &mut EditorState,
-    replacements: &mut Vec<(Range<usize>, String)>,
-    selection_rect: &mut Option<Rect>,
-    caret_rect: &mut Option<Rect>,
-    caret_char: &mut Option<usize>,
+    images: &mut Images,
+    tex: &mut TexService,
     render_caches: &mut SegmentRenderCaches,
-    drag_geoms: &mut Vec<DragGeom>,
-) -> Option<Rect> {
+) -> SegmentSetup<'a> {
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
     let widget_id = table_grid::segment_id(id, grid.epoch, index);
-    let mut local = original.to_owned();
     let mut state = TextEditState::load(ui.ctx(), widget_id).unwrap_or_default();
     let target = segment_pending_target(original, global_start, grid.pending.as_ref());
     apply_segment_target(
@@ -2064,9 +2071,37 @@ fn segment_editor(
         &reveal,
     );
     let formulas = formulas_cached(&formula_cache_entry, &reveal);
-    let focus = page.focus;
     let mut picture_rows = pictures.rows.clone();
     picture_rows.extend(formulas.rows.iter().cloned());
+    SegmentSetup {
+        original,
+        global_start,
+        widget_id,
+        local: original.to_owned(),
+        target,
+        local_spans,
+        reveal,
+        pictures,
+        formulas,
+        picture_rows,
+    }
+}
+
+/// Lays out the segment and paints its block chrome, returning the galley
+/// that the `TextEdit` below will reuse.
+#[allow(clippy::too_many_arguments)]
+fn paint_segment_layout(
+    ui: &mut Ui,
+    original: &str,
+    local: &str,
+    local_spans: &[markdown::Span],
+    reveal: &Range<usize>,
+    picture_rows: &[layout::Reserve],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    focus: bool,
+) -> Arc<Galley> {
     // Block chrome is painted behind the text, so lay the segment out before
     // the TextEdit draws; egui's job cache serves the TextEdit the same galley.
     let origin = ui.cursor().min;
@@ -2074,10 +2109,10 @@ fn segment_editor(
     // `ui.fonts`, and re-entering the lock from inside it deadlocks.
     let galley = layout_segment_galley(
         ui,
-        &local,
-        &local_spans,
-        &reveal,
-        &picture_rows,
+        local,
+        local_spans,
+        reveal,
+        picture_rows,
         tokens,
         font_size,
         width,
@@ -2091,18 +2126,38 @@ fn segment_editor(
     decorations::paint(
         ui,
         origin,
-        &decorations::bands(&galley, &local_spans, width, tokens),
+        &decorations::bands(&galley, local_spans, width, tokens),
         tokens,
         focus_line,
     );
+    galley
+}
+
+/// Shows the segment's `TextEdit` with the cached layout, respecting
+/// read-only mode.
+#[allow(clippy::too_many_arguments)]
+fn show_segment_text_edit(
+    ui: &mut Ui,
+    local: &mut String,
+    original: &str,
+    local_spans: &[markdown::Span],
+    reveal: &Range<usize>,
+    picture_rows: &[layout::Reserve],
+    tokens: &Tokens,
+    font_size: f32,
+    focus: bool,
+    grid: &mut EditorState,
+    page: &Page,
+    widget_id: egui::Id,
+) -> eframe::egui::widgets::text_edit::TextEditOutput {
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
         layout_segment_edited(
             ui,
             text,
             original,
-            &local_spans,
-            &reveal,
-            &picture_rows,
+            local_spans,
+            reveal,
+            picture_rows,
             tokens,
             font_size,
             width,
@@ -2114,10 +2169,10 @@ fn segment_editor(
     let text: &mut dyn TextBuffer = if page.readonly {
         &mut readonly_text
     } else {
-        &mut local
+        local
     };
     table_grid::track_widget(grid, widget_id);
-    let output = TextEdit::multiline(text)
+    TextEdit::multiline(text)
         .id(widget_id)
         .font(FontId::new(font_size, FontFamily::Proportional))
         .desired_width(f32::INFINITY)
@@ -2126,7 +2181,101 @@ fn segment_editor(
         .margin(Margin::ZERO)
         .lock_focus(true)
         .layouter(&mut layouter)
-        .show(ui);
+        .show(ui)
+}
+
+/// The scroll target and its screen-space rect for a jump into this segment.
+fn segment_scroll_target(
+    ui: &Ui,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    target: Option<&Range<usize>>,
+) -> Option<Rect> {
+    let caret = target?.start;
+    let rect = output
+        .galley
+        .pos_from_ccursor(CCursor::new(caret))
+        .translate(output.galley_pos.to_vec2());
+    ui.scroll_to_rect(rect, Some(Align::Center));
+    Some(rect)
+}
+
+// Kept alongside the segmented loop it serves; the parameters mirror that loop.
+#[allow(clippy::too_many_arguments)]
+fn segment_editor(
+    ui: &mut Ui,
+    tab: &Tab,
+    id: egui::Id,
+    global: &Range<usize>,
+    index: usize,
+    all_spans: &[markdown::Span],
+    all_links: &[markdown::Link],
+    images: &mut Images,
+    tex: &mut TexService,
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    page: &Page,
+    grid: &mut EditorState,
+    replacements: &mut Vec<(Range<usize>, String)>,
+    selection_rect: &mut Option<Rect>,
+    caret_rect: &mut Option<Rect>,
+    caret_char: &mut Option<usize>,
+    render_caches: &mut SegmentRenderCaches,
+    drag_geoms: &mut Vec<DragGeom>,
+) -> Option<Rect> {
+    let SegmentSetup {
+        original,
+        global_start,
+        widget_id,
+        mut local,
+        target,
+        local_spans,
+        reveal,
+        pictures,
+        formulas,
+        picture_rows,
+    } = prepare_segment(
+        ui,
+        tab,
+        id,
+        global,
+        index,
+        all_spans,
+        tokens,
+        font_size,
+        width,
+        grid,
+        images,
+        tex,
+        render_caches,
+    );
+    let focus = page.focus;
+    paint_segment_layout(
+        ui,
+        original,
+        &local,
+        &local_spans,
+        &reveal,
+        &picture_rows,
+        tokens,
+        font_size,
+        width,
+        focus,
+    );
+    let output = show_segment_text_edit(
+        ui,
+        &mut local,
+        original,
+        &local_spans,
+        &reveal,
+        &picture_rows,
+        tokens,
+        font_size,
+        focus,
+        grid,
+        page,
+        widget_id,
+    );
     let edited = !page.readonly && output.response.changed();
     if grid.cross_selection
         && (edited || output.response.clicked() || output.response.double_clicked())
@@ -2201,15 +2350,7 @@ fn segment_editor(
         galley_pos: output.galley_pos,
         rect: output.response.rect,
     });
-    target.as_ref().map(|range| {
-        let caret = range.start;
-        let rect = output
-            .galley
-            .pos_from_ccursor(CCursor::new(caret))
-            .translate(output.galley_pos.to_vec2());
-        ui.scroll_to_rect(rect, Some(Align::Center));
-        rect
-    })
+    segment_scroll_target(ui, &output, target.as_ref())
 }
 
 /// Trims a pending whole-document selection to this segment's local character
