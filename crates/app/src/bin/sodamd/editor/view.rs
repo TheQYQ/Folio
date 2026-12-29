@@ -1445,23 +1445,15 @@ fn segmented_view(
             .is_some_and(|pending| item_has_pending(item, pending));
         // Only a widget that still owns focus may pin its off-screen item in
         // the layout; the last active index alone goes stale when focus leaves.
-        let focused = match item.kind {
-            VirtualKind::Segment(segment) => {
-                grid.active_segment == Some(segment)
-                    && grid.active_cell.is_none()
-                    && ui.memory(|memory| {
-                        memory.has_focus(table_grid::segment_id(id, grid.epoch, segment))
-                    })
-            }
-            VirtualKind::Table(table) => grid
-                .active_cell
-                .filter(|cell| cell.table == table)
-                .is_some_and(|cell| {
-                    ui.memory(|memory| memory.has_focus(table_grid::cell_id(id, grid.epoch, cell)))
-                }),
-        };
-        let visible = !page.virtualize
-            || virtual_item_visible(top, entry.height, entry.estimate, clip, margin);
+        let focused = virtual_item_focused(ui, id, item.kind, &grid);
+        let visible = item_visible(
+            page.virtualize,
+            top,
+            entry.height,
+            entry.estimate,
+            clip,
+            margin,
+        );
         if !pending && !focused && !visible {
             ui.add_space(estimate.max(1.0));
             continue;
@@ -1496,33 +1488,26 @@ fn segmented_view(
             }
             VirtualKind::Table(table_index) => {
                 let table = &tables[table_index];
-                let pending = grid.pending.clone();
-                let output = table_grid::show_table(
+                let output = show_virtual_table(
                     ui,
+                    tab,
                     id,
-                    &tab.text,
                     table_index,
                     table,
                     tokens,
                     font_size,
                     width,
                     &mut grid,
-                    pending.as_ref(),
-                    page.readonly,
-                    page.lang,
-                    page.found.as_ref(),
-                    page.focus,
+                    page,
                     &document_spans.links,
                     tex,
+                    &mut replacements,
+                    &mut selection_rect,
+                    &mut caret_rect,
+                    &mut caret_char,
                 );
                 if let Some(action) = output.action {
                     table_action = Some((table.range.start, action));
-                }
-                selection_rect = selection_rect.or(output.selection_rect);
-                caret_rect = caret_rect.or(output.caret_rect);
-                caret_char = caret_char.or(output.caret_char);
-                for edit in output.edits {
-                    replacements.push((edit.range, edit.encoded));
                 }
                 if output.handled {
                     grid.pending = None;
@@ -1543,32 +1528,10 @@ fn segmented_view(
         }
     }
 
-    let edited = !replacements.is_empty();
     if !page.readonly && !page.source {
         handle_pointer_drag(ui, &mut grid, &drag_geoms, &mut selection_rect);
     }
-    if edited {
-        let after_selection = grid
-            .selection
-            .clone()
-            .unwrap_or_else(|| selection_before.clone());
-        table_grid::record_replacements(
-            &mut grid,
-            &tab.text,
-            &replacements,
-            selection_before.clone(),
-            after_selection,
-        );
-    }
-    replacements.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
-    for (range, text) in replacements {
-        if tab.text.get(range.clone()).is_some() {
-            tab.text.replace_range(range, &text);
-        }
-    }
-    if tab.revision == revision && edited {
-        tab.edited();
-    }
+    apply_segment_replacements(tab, &mut grid, replacements, &selection_before, revision);
     // A pending selection belongs to this frame's widgets; clear it before a
     // toolbar action may request a fresh one through `invalidate`.
     grid.pending = None;
@@ -1585,6 +1548,260 @@ fn segmented_view(
     ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
     ui.data_mut(|data| data.insert_temp(render_key, render_caches));
     table_grid::store_state(ui.ctx(), id, grid);
+}
+
+/// Builds a segment's layout job from pre-parsed spans and image/formula
+/// reserve rows.
+#[allow(clippy::too_many_arguments)]
+fn segment_layout_job(
+    ui: &Ui,
+    text: &str,
+    spans: &[markdown::Span],
+    reveal: &Range<usize>,
+    picture_rows: &[layout::Reserve],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    focus: bool,
+    reserve_rows: bool,
+) -> LayoutJob {
+    let mut job = layout::job_revealing(text, spans, tokens, font_size, width, reveal);
+    if reserve_rows {
+        layout::image_rows(&mut job, picture_rows);
+    }
+    layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
+    if focus {
+        layout::dim_outside(&mut job, reveal, tokens);
+    }
+    job
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_segment_galley(
+    ui: &Ui,
+    text: &str,
+    spans: &[markdown::Span],
+    reveal: &Range<usize>,
+    picture_rows: &[layout::Reserve],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    focus: bool,
+) -> Arc<Galley> {
+    layout::hang_fitted(width, spans, |wrap| {
+        let job = segment_layout_job(
+            ui,
+            text,
+            spans,
+            reveal,
+            picture_rows,
+            tokens,
+            font_size,
+            wrap,
+            focus,
+            true,
+        );
+        ui.fonts(|fonts| fonts.layout_job(job))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_segment_edited(
+    ui: &Ui,
+    text: &str,
+    original: &str,
+    spans: &[markdown::Span],
+    reveal: &Range<usize>,
+    picture_rows: &[layout::Reserve],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    focus: bool,
+) -> Arc<Galley> {
+    let fallback;
+    // A keystroke is applied to the segment inside TextEdit before it is
+    // written back to the document. Spans and reserved rows measured from the
+    // old slice no longer cover that buffer, so lay out this one frame from
+    // the edited text alone; the next frame reparses the document.
+    let (spans, reserve_rows) = if text == original {
+        (spans, true)
+    } else {
+        fallback = parse_spans(text, false);
+        (fallback.as_slice(), false)
+    };
+    layout::hang_fitted(width, spans, |wrap| {
+        let job = segment_layout_job(
+            ui,
+            text,
+            spans,
+            reveal,
+            picture_rows,
+            tokens,
+            font_size,
+            wrap,
+            focus,
+            reserve_rows,
+        );
+        ui.fonts(|fonts| fonts.layout_job(job))
+    })
+}
+
+/// Draws the segment's links, images and formulas over its laid-out text.
+#[allow(clippy::too_many_arguments)]
+fn segment_media(
+    ui: &Ui,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    document: &str,
+    global: &Range<usize>,
+    all_links: &[markdown::Link],
+    pictures: &[Picture],
+    formulas: &[Formula],
+    width: f32,
+    tokens: &Tokens,
+    font_size: f32,
+    images: &mut Images,
+) {
+    open_clicked_link(
+        ui,
+        &output.response,
+        &output.galley,
+        output.galley_pos,
+        |index| hovered_link_span(document, all_links, Some(global), index),
+    );
+    draw_pictures(
+        ui,
+        &output.galley,
+        output.galley_pos,
+        pictures,
+        width,
+        tokens,
+        images,
+    );
+    draw_formulas(
+        ui,
+        &output.galley,
+        output.galley_pos,
+        formulas,
+        width,
+        tokens,
+        font_size,
+    );
+}
+
+/// Records and writes back the replacements collected during the segmented
+/// pass, returning whether the document text changed.
+fn apply_segment_replacements(
+    tab: &mut Tab,
+    grid: &mut EditorState,
+    mut replacements: Vec<(Range<usize>, String)>,
+    selection_before: &Range<usize>,
+    revision: u64,
+) -> bool {
+    let edited = !replacements.is_empty();
+    if edited {
+        let after_selection = grid
+            .selection
+            .clone()
+            .unwrap_or_else(|| selection_before.clone());
+        table_grid::record_replacements(
+            grid,
+            &tab.text,
+            &replacements,
+            selection_before.clone(),
+            after_selection,
+        );
+    }
+    replacements.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
+    for (range, text) in replacements {
+        if tab.text.get(range.clone()).is_some() {
+            tab.text.replace_range(range, &text);
+        }
+    }
+    if tab.revision == revision && edited {
+        tab.edited();
+    }
+    edited
+}
+
+/// Shows one virtual table and folds its output into the segmented frame.
+#[allow(clippy::too_many_arguments)]
+fn show_virtual_table(
+    ui: &mut Ui,
+    tab: &Tab,
+    id: egui::Id,
+    table_index: usize,
+    table: &table_model::TableBlock,
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    grid: &mut EditorState,
+    page: &Page,
+    links: &[markdown::Link],
+    tex: &mut TexService,
+    replacements: &mut Vec<(Range<usize>, String)>,
+    selection_rect: &mut Option<Rect>,
+    caret_rect: &mut Option<Rect>,
+    caret_char: &mut Option<usize>,
+) -> table_grid::TableOutput {
+    let pending = grid.pending.clone();
+    let output = table_grid::show_table(
+        ui,
+        id,
+        &tab.text,
+        table_index,
+        table,
+        tokens,
+        font_size,
+        width,
+        grid,
+        pending.as_ref(),
+        page.readonly,
+        page.lang,
+        page.found.as_ref(),
+        page.focus,
+        links,
+        tex,
+    );
+    *selection_rect = selection_rect.or(output.selection_rect);
+    *caret_rect = caret_rect.or(output.caret_rect);
+    *caret_char = caret_char.or(output.caret_char);
+    for edit in &output.edits {
+        replacements.push((edit.range.clone(), edit.encoded.clone()));
+    }
+    output
+}
+
+/// Whether a virtual item is visible in the viewport, respecting the page's
+/// virtualization choice.
+fn item_visible(
+    virtualize: bool,
+    top: f32,
+    height: Option<f32>,
+    estimate: f32,
+    clip: Rect,
+    margin: f32,
+) -> bool {
+    !virtualize || virtual_item_visible(top, height, estimate, clip, margin)
+}
+
+/// Whether an off-screen virtual item must still be laid out because it owns
+/// keyboard focus.
+fn virtual_item_focused(ui: &Ui, id: egui::Id, kind: VirtualKind, grid: &EditorState) -> bool {
+    match kind {
+        VirtualKind::Segment(segment) => {
+            grid.active_segment == Some(segment)
+                && grid.active_cell.is_none()
+                && ui.memory(|memory| {
+                    memory.has_focus(table_grid::segment_id(id, grid.epoch, segment))
+                })
+        }
+        VirtualKind::Table(table) => grid
+            .active_cell
+            .filter(|cell| cell.table == table)
+            .is_some_and(|cell| {
+                ui.memory(|memory| memory.has_focus(table_grid::cell_id(id, grid.epoch, cell)))
+            }),
+    }
 }
 
 /// Resolves the page's jump request against the segmented document and, when
@@ -1850,31 +2067,22 @@ fn segment_editor(
     let focus = page.focus;
     let mut picture_rows = pictures.rows.clone();
     picture_rows.extend(formulas.rows.iter().cloned());
-    let build = |ui: &Ui,
-                 text: &str,
-                 width: f32,
-                 spans: &[markdown::Span],
-                 reserve_rows: bool|
-     -> LayoutJob {
-        let mut job = layout::job_revealing(text, spans, tokens, font_size, width, &reveal);
-        if reserve_rows {
-            layout::image_rows(&mut job, &picture_rows);
-        }
-        layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
-        if focus {
-            layout::dim_outside(&mut job, &reveal, tokens);
-        }
-        job
-    };
     // Block chrome is painted behind the text, so lay the segment out before
     // the TextEdit draws; egui's job cache serves the TextEdit the same galley.
     let origin = ui.cursor().min;
     // Build outside the font lock: `align_markers` measures through
     // `ui.fonts`, and re-entering the lock from inside it deadlocks.
-    let galley = layout::hang_fitted(width, &local_spans, |wrap| {
-        let job = build(ui, &local, wrap, &local_spans, true);
-        ui.fonts(|fonts| fonts.layout_job(job))
-    });
+    let galley = layout_segment_galley(
+        ui,
+        &local,
+        &local_spans,
+        &reveal,
+        &picture_rows,
+        tokens,
+        font_size,
+        width,
+        focus,
+    );
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
         let to = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.end)));
@@ -1888,21 +2096,18 @@ fn segment_editor(
         focus_line,
     );
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
-        let fallback;
-        // A keystroke is applied to the segment inside TextEdit before it is
-        // written back to the document. Spans and reserved rows measured from
-        // the old slice no longer cover that buffer, so lay out this one frame
-        // from the edited text alone; the next frame reparses the document.
-        let (spans, reserve_rows) = if text == original {
-            (local_spans.as_slice(), true)
-        } else {
-            fallback = parse_spans(text, false);
-            (fallback.as_slice(), false)
-        };
-        layout::hang_fitted(width, spans, |wrap| {
-            let job = build(ui, text, wrap, spans, reserve_rows);
-            ui.fonts(|fonts| fonts.layout_job(job))
-        })
+        layout_segment_edited(
+            ui,
+            text,
+            original,
+            &local_spans,
+            &reveal,
+            &picture_rows,
+            tokens,
+            font_size,
+            width,
+            focus,
+        )
     };
     // Same read-only buffer as the plain page: selectable but uneditable.
     let mut readonly_text = local.as_str();
@@ -1933,30 +2138,18 @@ fn segment_editor(
     // A segment widget counts characters in its own text: map the clicked
     // character back into the document before resolving the link there.
     if !edited {
-        open_clicked_link(
+        segment_media(
             ui,
-            &output.response,
-            &output.galley,
-            output.galley_pos,
-            |index| hovered_link_span(&tab.text, all_links, Some(global), index),
-        );
-        draw_pictures(
-            ui,
-            &output.galley,
-            output.galley_pos,
+            &output,
+            &tab.text,
+            global,
+            all_links,
             &pictures.drawn,
-            width,
-            tokens,
-            images,
-        );
-        draw_formulas(
-            ui,
-            &output.galley,
-            output.galley_pos,
             &formulas.drawn,
             width,
             tokens,
             font_size,
+            images,
         );
     }
     let picked_lang = segment_code_controls(

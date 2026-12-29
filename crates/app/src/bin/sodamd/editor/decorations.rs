@@ -7,7 +7,9 @@
 use std::ops::Range;
 
 use eframe::egui::text::CCursor;
-use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
+use eframe::egui::{
+    Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Rounding, Stroke, Ui, vec2,
+};
 use sodamd_theme::Tokens;
 
 use super::markdown::{Span, Style};
@@ -581,6 +583,170 @@ fn task_box(start: usize, galley: &Galley, row: Rect, checked: bool) -> Option<B
     })
 }
 
+/// The tint applied to one band's chrome, fading it when it lies off the
+/// caret's line in focus mode.
+struct BandTint<'a> {
+    colors: &'a sodamd_theme::Colors,
+    faded: bool,
+}
+
+impl BandTint<'_> {
+    fn color(&self, color: Color32) -> Color32 {
+        if self.faded {
+            color.lerp_to_gamma(style::color(self.colors.surface), 0.7)
+        } else {
+            color
+        }
+    }
+}
+
+fn paint_code_block(painter: &Painter, rect: Rect, tokens: &Tokens, tint: &BandTint) {
+    // Rounded 8px corners and a crisp hairline border kept inside the block's
+    // galley rows so adjacent lines are never covered.
+    let rounding = Rounding::same(tokens.control.radius_medium);
+    painter.rect_filled(
+        rect,
+        rounding,
+        tint.color(style::color(tokens.colors.code_bg)),
+    );
+    painter.rect_stroke(
+        rect,
+        rounding,
+        Stroke::new(
+            tokens.control.border_width,
+            tint.color(style::color(tokens.colors.border)),
+        ),
+    );
+}
+
+fn paint_front_matter(painter: &Painter, rect: Rect, tokens: &Tokens, tint: &BandTint) {
+    let colors = &tokens.colors;
+    let rounding = Rounding::same(tokens.control.radius_medium);
+    painter.rect_filled(
+        rect,
+        rounding,
+        tint.color(style::color(colors.bg.mix(colors.surface_alt, 0.55))),
+    );
+    painter.rect_stroke(
+        rect,
+        rounding,
+        Stroke::new(
+            tokens.control.border_width,
+            tint.color(style::color(colors.border)),
+        ),
+    );
+    let accent_bar = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() + tokens.control.space_xs),
+        Pos2::new(rect.left() + 3.0, rect.bottom() - tokens.control.space_xs),
+    );
+    painter.rect_filled(
+        accent_bar,
+        Rounding::same(1.5),
+        tint.color(style::color(colors.accent.mix(colors.border, 0.55))),
+    );
+    painter.text(
+        Pos2::new(
+            rect.right() - tokens.control.space_sm,
+            rect.top() + tokens.control.space_xs,
+        ),
+        Align2::RIGHT_TOP,
+        "YAML",
+        FontId::monospace((tokens.typography.caption * 0.9).max(9.0)),
+        tint.color(style::color(colors.text_tertiary)),
+    );
+}
+
+fn paint_block_quote(
+    painter: &Painter,
+    band_left: f32,
+    rect: Rect,
+    tokens: &Tokens,
+    tint: &BandTint,
+) {
+    let colors = &tokens.colors;
+    let pad = band_padding(tokens);
+    if (band_left + pad).abs() < 0.5 {
+        let bg = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
+            Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
+        );
+        painter.rect_filled(
+            bg,
+            Rounding::same(tokens.control.radius_small),
+            tint.color(style::color(colors.quote_bg)),
+        );
+    }
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() - 2.0),
+        Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
+    );
+    painter.rect_filled(
+        bar,
+        Rounding::same(1.5),
+        tint.color(style::color(colors.border_strong)),
+    );
+}
+
+fn paint_alert(painter: &Painter, rect: Rect, alert: AlertKind, tokens: &Tokens, tint: &BandTint) {
+    let colors = &tokens.colors;
+    let accent_rgba = match alert {
+        AlertKind::Note => colors.accent,
+        AlertKind::Tip => colors.success,
+        AlertKind::Important => colors.accent_active,
+        AlertKind::Warning => colors.warning,
+        AlertKind::Caution => colors.error,
+    };
+    let pad = band_padding(tokens);
+    let bg = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
+        Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
+    );
+    painter.rect_filled(
+        bg,
+        Rounding::same(tokens.control.radius_small),
+        tint.color(style::color(colors.bg.mix(accent_rgba, 0.07))),
+    );
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() - 2.0),
+        Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
+    );
+    painter.rect_filled(
+        bar,
+        Rounding::same(1.5),
+        tint.color(style::color(accent_rgba)),
+    );
+}
+
+fn paint_task_box(painter: &Painter, rect: Rect, checked: bool, tokens: &Tokens, tint: &BandTint) {
+    let colors = &tokens.colors;
+    // Crisp 14px rounded square centered in the marker room, with breathing
+    // room before the item label.
+    let size = (tokens.typography.body * 0.875).round();
+    let room = tokens.control.space_lg + tokens.control.space_xs;
+    let rect = Rect::from_center_size(
+        Pos2::new(rect.left() + (room - 3.0) / 2.0, rect.center().y),
+        vec2(size, size),
+    );
+    let rounding = Rounding::same(3.5);
+    let width = tokens.control.border_width * 1.5;
+    if checked {
+        painter.rect_filled(rect, rounding, tint.color(style::color(colors.accent)));
+        // A check mark in the page's own color, on the accent.
+        let inset = rect.shrink(rect.width() * 0.25);
+        let pen = Stroke::new(width, tint.color(style::color(colors.on_accent)));
+        let low = Pos2::new(inset.left(), inset.center().y + 0.3);
+        let corner = Pos2::new(inset.center().x - 0.5, inset.bottom());
+        painter.line_segment([low, corner], pen);
+        painter.line_segment([corner, Pos2::new(inset.right(), inset.top())], pen);
+    } else {
+        painter.rect_stroke(
+            rect,
+            rounding,
+            Stroke::new(width, tint.color(style::color(colors.text_muted))),
+        );
+    }
+}
+
 /// Paints `bands` behind text drawn at `origin`; in focus mode the chrome off
 /// `caret_line` fades with the text.
 pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line: Option<Rect>) {
@@ -590,117 +756,19 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
     for band in bands {
         let rect = band.rect.translate(origin.to_vec2());
         let faded = caret_line.is_some_and(|line| !line.intersects(rect));
-        let tint = |color: Color32| {
-            if faded {
-                color.lerp_to_gamma(style::color(colors.surface), 0.7)
-            } else {
-                color
-            }
-        };
+        let tint = BandTint { colors, faded };
         match band.kind {
-            Kind::CodeBlock => {
-                // Rounded 8px corners and a crisp hairline border kept inside
-                // the block's galley rows so adjacent lines are never covered.
-                let rounding = Rounding::same(tokens.control.radius_medium);
-                painter.rect_filled(rect, rounding, tint(style::color(colors.code_bg)));
-                painter.rect_stroke(
-                    rect,
-                    rounding,
-                    Stroke::new(
-                        tokens.control.border_width,
-                        tint(style::color(colors.border)),
-                    ),
-                );
-            }
-            Kind::FrontMatter => {
-                let rounding = Rounding::same(tokens.control.radius_medium);
-                painter.rect_filled(
-                    rect,
-                    rounding,
-                    tint(style::color(colors.bg.mix(colors.surface_alt, 0.55))),
-                );
-                painter.rect_stroke(
-                    rect,
-                    rounding,
-                    Stroke::new(
-                        tokens.control.border_width,
-                        tint(style::color(colors.border)),
-                    ),
-                );
-                let accent_bar = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() + tokens.control.space_xs),
-                    Pos2::new(rect.left() + 3.0, rect.bottom() - tokens.control.space_xs),
-                );
-                painter.rect_filled(
-                    accent_bar,
-                    Rounding::same(1.5),
-                    tint(style::color(colors.accent.mix(colors.border, 0.55))),
-                );
-                painter.text(
-                    Pos2::new(
-                        rect.right() - tokens.control.space_sm,
-                        rect.top() + tokens.control.space_xs,
-                    ),
-                    Align2::RIGHT_TOP,
-                    "YAML",
-                    FontId::monospace((tokens.typography.caption * 0.9).max(9.0)),
-                    tint(style::color(colors.text_tertiary)),
-                );
-            }
-            Kind::BlockQuote => {
-                let pad = band_padding(tokens);
-                if (band.rect.left() + pad).abs() < 0.5 {
-                    let bg = Rect::from_min_max(
-                        Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
-                        Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
-                    );
-                    painter.rect_filled(
-                        bg,
-                        Rounding::same(tokens.control.radius_small),
-                        tint(style::color(colors.quote_bg)),
-                    );
-                }
-                let bar = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() - 2.0),
-                    Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
-                );
-                painter.rect_filled(
-                    bar,
-                    Rounding::same(1.5),
-                    tint(style::color(colors.border_strong)),
-                );
-            }
-            Kind::Alert(alert) => {
-                let accent_rgba = match alert {
-                    AlertKind::Note => colors.accent,
-                    AlertKind::Tip => colors.success,
-                    AlertKind::Important => colors.accent_active,
-                    AlertKind::Warning => colors.warning,
-                    AlertKind::Caution => colors.error,
-                };
-                let pad = band_padding(tokens);
-                let bg = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
-                    Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
-                );
-                painter.rect_filled(
-                    bg,
-                    Rounding::same(tokens.control.radius_small),
-                    tint(style::color(colors.bg.mix(accent_rgba, 0.07))),
-                );
-                let bar = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() - 2.0),
-                    Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
-                );
-                painter.rect_filled(bar, Rounding::same(1.5), tint(style::color(accent_rgba)));
-            }
+            Kind::CodeBlock => paint_code_block(painter, rect, tokens, &tint),
+            Kind::FrontMatter => paint_front_matter(painter, rect, tokens, &tint),
+            Kind::BlockQuote => paint_block_quote(painter, band.rect.left(), rect, tokens, &tint),
+            Kind::Alert(alert) => paint_alert(painter, rect, alert, tokens, &tint),
             Kind::HeadingRule => {
                 painter.hline(
                     rect.x_range(),
                     rect.bottom() + 6.0,
                     Stroke::new(
                         tokens.control.border_width,
-                        tint(style::color(colors.divider)),
+                        tint.color(style::color(colors.divider)),
                     ),
                 );
             }
@@ -708,7 +776,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                 painter.rect_filled(
                     rect,
                     Rounding::same(4.0),
-                    tint(style::color(colors.inline_code_bg)),
+                    tint.color(style::color(colors.inline_code_bg)),
                 );
             }
             Kind::ThematicBreak => {
@@ -717,7 +785,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                     rect.center().y,
                     Stroke::new(
                         tokens.control.border_width,
-                        tint(style::color(colors.divider)),
+                        tint.color(style::color(colors.divider)),
                     ),
                 );
             }
@@ -725,14 +793,14 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                 painter.rect_filled(
                     rect,
                     Rounding::ZERO,
-                    tint(style::color(colors.table_header)),
+                    tint.color(style::color(colors.table_header)),
                 );
                 painter.hline(
                     rect.x_range(),
                     rect.bottom(),
                     Stroke::new(
                         tokens.control.border_width,
-                        tint(style::color(colors.border)),
+                        tint.color(style::color(colors.border)),
                     ),
                 );
             }
@@ -746,37 +814,10 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                         rect.center().y,
                     ),
                     radius,
-                    tint(style::color(colors.text_muted)),
+                    tint.color(style::color(colors.text_muted)),
                 );
             }
-            Kind::TaskBox { checked } => {
-                // Crisp 14px rounded square centered in the marker room, with
-                // breathing room before the item label.
-                let size = (tokens.typography.body * 0.875).round();
-                let room = tokens.control.space_lg + tokens.control.space_xs;
-                let rect = Rect::from_center_size(
-                    Pos2::new(rect.left() + (room - 3.0) / 2.0, rect.center().y),
-                    vec2(size, size),
-                );
-                let rounding = Rounding::same(3.5);
-                let width = tokens.control.border_width * 1.5;
-                if checked {
-                    painter.rect_filled(rect, rounding, tint(style::color(colors.accent)));
-                    // A check mark in the page's own color, on the accent.
-                    let inset = rect.shrink(rect.width() * 0.25);
-                    let pen = Stroke::new(width, tint(style::color(colors.on_accent)));
-                    let low = Pos2::new(inset.left(), inset.center().y + 0.3);
-                    let corner = Pos2::new(inset.center().x - 0.5, inset.bottom());
-                    painter.line_segment([low, corner], pen);
-                    painter.line_segment([corner, Pos2::new(inset.right(), inset.top())], pen);
-                } else {
-                    painter.rect_stroke(
-                        rect,
-                        rounding,
-                        Stroke::new(width, tint(style::color(colors.text_muted))),
-                    );
-                }
-            }
+            Kind::TaskBox { checked } => paint_task_box(painter, rect, checked, tokens, &tint),
         }
     }
 }
@@ -968,6 +1009,192 @@ pub(crate) fn rewrite_fence_language(
     })
 }
 
+/// The copy button and its flash state for one code block; returns the
+/// cursor x position the language chip should sit left of, if any.
+#[allow(clippy::too_many_arguments)]
+fn code_copy_chip(
+    ui: &mut Ui,
+    scope: eframe::egui::Id,
+    block: &FencedCodeBlock,
+    font: &FontId,
+    top: f32,
+    cursor_right: f32,
+    block_hovered: bool,
+    now: f64,
+    tokens: &Tokens,
+    copy_label: &str,
+    copied_label: &str,
+) -> f32 {
+    let copied_id = scope.with(("code-copied", block.range.start));
+    let just_copied = ui
+        .ctx()
+        .data(|data| data.get_temp::<f64>(copied_id))
+        .is_some_and(|at| now - at < 1.5);
+    if just_copied {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let copied_t = ui.ctx().animate_bool_with_time_and_easing(
+        scope.with(("code-copied-motion", block.range.start)),
+        just_copied,
+        tokens.motion.normal,
+        eframe::egui::emath::easing::cubic_out,
+    );
+    if !(block_hovered || copied_t > 0.0) {
+        return cursor_right;
+    }
+    let showing_copied = just_copied || (!block_hovered && copied_t > 0.0);
+    let label = if showing_copied {
+        copied_label
+    } else {
+        copy_label
+    };
+    let padding = tokens.control.space_xs;
+    let text_size = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+            .size()
+    });
+    let chip_size = vec2(text_size.x + padding * 2.0, text_size.y + padding * 2.0);
+    let copy_rect = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
+    let copy_id = scope.with(("code-copy", block.range.start));
+    let response = ui
+        .interact(copy_rect, copy_id, eframe::egui::Sense::click())
+        .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+    let alpha = if block_hovered { 1.0 } else { copied_t };
+    let bg = if response.hovered() {
+        style::color(tokens.colors.surface_alt)
+    } else {
+        style::color(tokens.colors.inline_code_bg)
+    };
+    let fg = if showing_copied {
+        style::color(tokens.colors.accent_text)
+    } else if response.hovered() {
+        style::color(tokens.colors.text)
+    } else {
+        style::color(tokens.colors.text_muted)
+    };
+    ui.painter()
+        .rect_filled(copy_rect, Rounding::same(4.0), style::fade_color(bg, alpha));
+    ui.painter().text(
+        copy_rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font.clone(),
+        style::fade_color(fg, alpha),
+    );
+    if response.clicked() {
+        ui.ctx().copy_text(block.code.clone());
+        ui.ctx().data_mut(|data| data.insert_temp(copied_id, now));
+    }
+    copy_rect.left() - tokens.control.space_xs
+}
+
+/// The language chip for one code block; returns the picked language and its
+/// block start offset when the popup closes on a selection.
+#[allow(clippy::too_many_arguments)]
+fn code_language_chip(
+    ui: &mut Ui,
+    scope: eframe::egui::Id,
+    block: &FencedCodeBlock,
+    font: &FontId,
+    top: f32,
+    cursor_right: f32,
+    block_hovered: bool,
+    tokens: &Tokens,
+    plain_label: &str,
+    lang_hint: &str,
+    readonly: bool,
+) -> Option<(usize, String)> {
+    if block.language.is_none() && (readonly || !block_hovered) {
+        return None;
+    }
+    let current_lang = block.language.as_deref().unwrap_or("");
+    let display = if current_lang.is_empty() {
+        plain_label
+    } else {
+        current_lang
+    };
+    let color = style::color(tokens.colors.text_muted);
+    let padding = tokens.control.space_xs;
+    let size = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(display.to_owned(), font.clone(), color)
+            .size()
+    });
+    let chip_size = vec2(size.x + padding * 2.0, size.y + padding * 2.0);
+    let chip = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
+    if readonly {
+        ui.painter().rect_filled(
+            chip,
+            Rounding::same(4.0),
+            style::color(tokens.colors.inline_code_bg),
+        );
+        ui.painter().text(
+            chip.center(),
+            Align2::CENTER_CENTER,
+            display,
+            font.clone(),
+            color,
+        );
+        return None;
+    }
+    let lang_id = scope.with(("code-lang", block.range.start));
+    let popup_id = scope.with(("code-lang-popup", block.range.start));
+    let lang_resp = ui
+        .interact(chip, lang_id, eframe::egui::Sense::click())
+        .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+        .on_hover_text(lang_hint);
+    let bg = if lang_resp.hovered() {
+        style::color(tokens.colors.surface_alt)
+    } else {
+        style::color(tokens.colors.inline_code_bg)
+    };
+    let fg = if lang_resp.hovered() {
+        style::color(tokens.colors.text)
+    } else {
+        color
+    };
+    ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
+    ui.painter().text(
+        chip.center(),
+        Align2::CENTER_CENTER,
+        display,
+        font.clone(),
+        fg,
+    );
+    if lang_resp.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(popup_id));
+    }
+    let mut chosen = None;
+    eframe::egui::popup_below_widget(
+        ui,
+        popup_id,
+        &lang_resp,
+        eframe::egui::PopupCloseBehavior::CloseOnClick,
+        |ui| {
+            ui.set_min_width(132.0);
+            eframe::egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for &candidate in CODE_LANGUAGES {
+                        let label = if candidate.is_empty() {
+                            plain_label
+                        } else {
+                            candidate
+                        };
+                        let selected = current_lang.eq_ignore_ascii_case(candidate);
+                        if ui.selectable_label(selected, label).clicked() {
+                            chosen = Some((block.range.start, candidate.to_owned()));
+                        }
+                    }
+                });
+        },
+    );
+    chosen
+}
+
 /// Draws top-right controls on each fenced code block: a clickable language
 /// picker chip and a hover-revealed Copy button that flashes `copied_label`.
 #[allow(clippy::too_many_arguments)]
@@ -990,7 +1217,6 @@ pub(crate) fn code_block_controls(
     let font = FontId::monospace(tokens.typography.caption);
     let pad = band_padding(tokens);
     let inset = tokens.control.space_sm.min(pad);
-    let padding = tokens.control.space_xs;
     let now = ui.input(|input| input.time);
     let hover_pos = ui.ctx().pointer_hover_pos();
     let mut chosen = None;
@@ -1000,155 +1226,36 @@ pub(crate) fn code_block_controls(
             continue;
         };
         let block_screen = row.translate(origin.to_vec2()).expand2(vec2(pad, 0.0));
-        let copied_id = scope.with(("code-copied", block.range.start));
-        let just_copied = ui
-            .ctx()
-            .data(|data| data.get_temp::<f64>(copied_id))
-            .is_some_and(|at| now - at < 1.5);
-        if just_copied {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(250));
-        }
-        let copied_t = ui.ctx().animate_bool_with_time_and_easing(
-            scope.with(("code-copied-motion", block.range.start)),
-            just_copied,
-            tokens.motion.normal,
-            eframe::egui::emath::easing::cubic_out,
-        );
         let block_hovered = hover_pos.is_some_and(|pos| block_screen.contains(pos));
         let top = origin.y + row.top() + tokens.control.space_xs;
         let mut cursor_right = origin.x + width + pad - inset;
-
-        if block_hovered || copied_t > 0.0 {
-            let showing_copied = just_copied || (!block_hovered && copied_t > 0.0);
-            let label = if showing_copied {
-                copied_label
-            } else {
-                copy_label
-            };
-            let text_size = ui.fonts(|fonts| {
-                fonts
-                    .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
-                    .size()
-            });
-            let chip_size = vec2(text_size.x + padding * 2.0, text_size.y + padding * 2.0);
-            let copy_rect =
-                Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
-            let copy_id = scope.with(("code-copy", block.range.start));
-            let response = ui
-                .interact(copy_rect, copy_id, eframe::egui::Sense::click())
-                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
-            let alpha = if block_hovered { 1.0 } else { copied_t };
-            let bg = if response.hovered() {
-                style::color(tokens.colors.surface_alt)
-            } else {
-                style::color(tokens.colors.inline_code_bg)
-            };
-            let fg = if showing_copied {
-                style::color(tokens.colors.accent_text)
-            } else if response.hovered() {
-                style::color(tokens.colors.text)
-            } else {
-                style::color(tokens.colors.text_muted)
-            };
-            ui.painter()
-                .rect_filled(copy_rect, Rounding::same(4.0), style::fade_color(bg, alpha));
-            ui.painter().text(
-                copy_rect.center(),
-                Align2::CENTER_CENTER,
-                label,
-                font.clone(),
-                style::fade_color(fg, alpha),
-            );
-            if response.clicked() {
-                ui.ctx().copy_text(block.code.clone());
-                ui.ctx().data_mut(|data| data.insert_temp(copied_id, now));
-            }
-            cursor_right = copy_rect.left() - tokens.control.space_xs;
-        }
-
-        let current_lang = block.language.as_deref().unwrap_or("");
-        if block.language.is_some() || (!readonly && block_hovered) {
-            let display = if current_lang.is_empty() {
-                plain_label
-            } else {
-                current_lang
-            };
-            let color = style::color(tokens.colors.text_muted);
-            let size = ui.fonts(|fonts| {
-                fonts
-                    .layout_no_wrap(display.to_owned(), font.clone(), color)
-                    .size()
-            });
-            let chip_size = vec2(size.x + padding * 2.0, size.y + padding * 2.0);
-            let chip = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
-            if readonly {
-                ui.painter().rect_filled(
-                    chip,
-                    Rounding::same(4.0),
-                    style::color(tokens.colors.inline_code_bg),
-                );
-                ui.painter().text(
-                    chip.center(),
-                    Align2::CENTER_CENTER,
-                    display,
-                    font.clone(),
-                    color,
-                );
-            } else {
-                let lang_id = scope.with(("code-lang", block.range.start));
-                let popup_id = scope.with(("code-lang-popup", block.range.start));
-                let lang_resp = ui
-                    .interact(chip, lang_id, eframe::egui::Sense::click())
-                    .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
-                    .on_hover_text(lang_hint);
-                let bg = if lang_resp.hovered() {
-                    style::color(tokens.colors.surface_alt)
-                } else {
-                    style::color(tokens.colors.inline_code_bg)
-                };
-                let fg = if lang_resp.hovered() {
-                    style::color(tokens.colors.text)
-                } else {
-                    color
-                };
-                ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
-                ui.painter().text(
-                    chip.center(),
-                    Align2::CENTER_CENTER,
-                    display,
-                    font.clone(),
-                    fg,
-                );
-                if lang_resp.clicked() {
-                    ui.memory_mut(|memory| memory.toggle_popup(popup_id));
-                }
-                eframe::egui::popup_below_widget(
-                    ui,
-                    popup_id,
-                    &lang_resp,
-                    eframe::egui::PopupCloseBehavior::CloseOnClick,
-                    |ui| {
-                        ui.set_min_width(132.0);
-                        eframe::egui::ScrollArea::vertical()
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                for &candidate in CODE_LANGUAGES {
-                                    let label = if candidate.is_empty() {
-                                        plain_label
-                                    } else {
-                                        candidate
-                                    };
-                                    let selected = current_lang.eq_ignore_ascii_case(candidate);
-                                    if ui.selectable_label(selected, label).clicked() {
-                                        chosen = Some((block.range.start, candidate.to_owned()));
-                                    }
-                                }
-                            });
-                    },
-                );
-            }
+        cursor_right = code_copy_chip(
+            ui,
+            scope,
+            &block,
+            &font,
+            top,
+            cursor_right,
+            block_hovered,
+            now,
+            tokens,
+            copy_label,
+            copied_label,
+        );
+        if let Some(picked) = code_language_chip(
+            ui,
+            scope,
+            &block,
+            &font,
+            top,
+            cursor_right,
+            block_hovered,
+            tokens,
+            plain_label,
+            lang_hint,
+            readonly,
+        ) {
+            chosen = Some(picked);
         }
     }
     chosen
