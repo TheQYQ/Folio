@@ -4339,7 +4339,19 @@ impl Shell {
 
     fn footer(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
-        let (rect, control, colors) = (ui.max_rect(), &tokens.control, &tokens.colors);
+        let rect = ui.max_rect();
+        self.footer_counts(ui, tokens, s, rect);
+        self.footer_corner(ui, tokens, s, rect);
+    }
+
+    fn footer_counts(
+        &mut self,
+        ui: &mut Ui,
+        tokens: &Tokens,
+        s: &crate::i18n::Strings,
+        rect: Rect,
+    ) {
+        let (control, colors) = (&tokens.control, &tokens.colors);
         let mut counts = ui.new_child(
             UiBuilder::new()
                 .id_salt("counts")
@@ -4350,64 +4362,75 @@ impl Shell {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         counts.spacing_mut().item_spacing.x = control.space_sm;
-        if let Some(tab) = self.active_tab() {
-            let muted = style::color(colors.text_muted);
-            let sep = style::color(colors.text_disabled);
-            let count = |text: &str| {
-                egui::Label::new(
-                    RichText::new(text)
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let muted = style::color(colors.text_muted);
+        let sep = style::color(colors.text_disabled);
+        let count = |text: &str| {
+            egui::Label::new(
+                RichText::new(text)
+                    .text_style(TextStyle::Small)
+                    .color(muted),
+            )
+        };
+        let dot = |ui: &mut Ui| {
+            ui.add(egui::Label::new(
+                RichText::new("·").text_style(TextStyle::Small).color(sep),
+            ));
+        };
+        let eol_name = tab.line_ending_name();
+        let details = [
+            s.lines(tab.lines),
+            s.words(tab.words),
+            s.characters(tab.chars),
+            s.characters_no_spaces(tab.non_ws_chars),
+        ]
+        .join("\n");
+        counts.add(count(&s.lines(tab.lines)));
+        dot(&mut counts);
+        counts.add(count(&s.words(tab.words)));
+        dot(&mut counts);
+        counts.add(count(tab.encoding_name()));
+        dot(&mut counts);
+        let eol_clicked = counts
+            .add_enabled(
+                !self.readonly,
+                egui::Button::new(
+                    RichText::new(eol_name)
                         .text_style(TextStyle::Small)
                         .color(muted),
                 )
-            };
-            let dot = |ui: &mut Ui| {
-                ui.add(egui::Label::new(
-                    RichText::new("·").text_style(TextStyle::Small).color(sep),
-                ));
-            };
-            let eol_name = tab.line_ending_name();
-            let details = [
-                s.lines(tab.lines),
-                s.words(tab.words),
-                s.characters(tab.chars),
-                s.characters_no_spaces(tab.non_ws_chars),
-            ]
-            .join("\n");
-            counts.add(count(&s.lines(tab.lines)));
+                .frame(false)
+                .min_size(egui::Vec2::ZERO),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(s.status_toggle_eol_hint)
+            .clicked();
+        if let Some(status) = &self.export_status {
             dot(&mut counts);
-            counts.add(count(&s.words(tab.words)));
-            dot(&mut counts);
-            counts.add(count(tab.encoding_name()));
-            dot(&mut counts);
-            let eol_clicked = counts
-                .add_enabled(
-                    !self.readonly,
-                    egui::Button::new(
-                        RichText::new(eol_name)
-                            .text_style(TextStyle::Small)
-                            .color(muted),
-                    )
-                    .frame(false)
-                    .min_size(egui::Vec2::ZERO),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(s.status_toggle_eol_hint)
-                .clicked();
-            if let Some(status) = &self.export_status {
-                dot(&mut counts);
-                counts.add(count(status));
-            }
-            // Hovering the counts gives the rest of the numbers.
-            let response = counts.interact(
-                counts.min_rect(),
-                egui::Id::new("counts details"),
-                Sense::hover(),
-            );
-            response.on_hover_text(details);
-            if eol_clicked {
-                self.toggle_line_ending();
-            }
+            counts.add(count(status));
         }
+        // Hovering the counts gives the rest of the numbers.
+        let response = counts.interact(
+            counts.min_rect(),
+            egui::Id::new("counts details"),
+            Sense::hover(),
+        );
+        response.on_hover_text(details);
+        if eol_clicked {
+            self.toggle_line_ending();
+        }
+    }
+
+    fn footer_corner(
+        &mut self,
+        ui: &mut Ui,
+        tokens: &Tokens,
+        s: &crate::i18n::Strings,
+        rect: Rect,
+    ) {
+        let control = &tokens.control;
         let mut corner = ui.new_child(
             UiBuilder::new()
                 .id_salt("footer corner")
@@ -4418,6 +4441,19 @@ impl Shell {
                 .layout(Layout::right_to_left(Align::Center)),
         );
         corner.spacing_mut().item_spacing.x = control.space_xs;
+        self.footer_sidebar_toggle(&mut corner, tokens, s);
+        self.footer_theme_toggle(&mut corner, tokens, s);
+        self.footer_zoom_reset(&mut corner, tokens, s);
+        self.footer_mode_labels(&mut corner, tokens, s);
+    }
+
+    fn footer_sidebar_toggle(
+        &mut self,
+        corner: &mut Ui,
+        tokens: &Tokens,
+        s: &crate::i18n::Strings,
+    ) {
+        let (control, colors) = (&tokens.control, &tokens.colors);
         let (sidebar_rect, sidebar_toggle) =
             corner.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
         let sidebar_toggle = sidebar_toggle.on_hover_text(s.item_toggle_sidebar);
@@ -4440,7 +4476,10 @@ impl Shell {
         if sidebar_toggle.clicked() {
             self.set_sidebar(!self.sidebar_visible);
         }
+    }
 
+    fn footer_theme_toggle(&mut self, corner: &mut Ui, tokens: &Tokens, s: &crate::i18n::Strings) {
+        let (control, colors) = (&tokens.control, &tokens.colors);
         let dark = self.is_dark();
         let (theme_rect, theme_toggle) =
             corner.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
@@ -4465,7 +4504,10 @@ impl Shell {
         if theme_toggle.clicked() {
             self.set_dark(!dark);
         }
+    }
 
+    fn footer_zoom_reset(&mut self, corner: &mut Ui, tokens: &Tokens, s: &crate::i18n::Strings) {
+        let colors = &tokens.colors;
         let zoom_pct = (self.prefs.zoom_factor * 100.0).round() as u32;
         let zoom_color = style::color(if zoom_pct != 100 {
             colors.accent_text
@@ -4486,9 +4528,12 @@ impl Shell {
             .on_hover_text(s.status_reset_zoom_hint)
             .clicked()
         {
-            self.reset_zoom(ui.ctx());
+            self.reset_zoom(corner.ctx());
         }
+    }
 
+    fn footer_mode_labels(&mut self, corner: &mut Ui, tokens: &Tokens, s: &crate::i18n::Strings) {
+        let colors = &tokens.colors;
         let modes = [
             (s.item_readonly_mode, self.readonly, 0u8),
             (s.item_typewriter_mode, self.typewriter, 1u8),
