@@ -2,11 +2,11 @@
 
 | Field | Value |
 |---|---|
-| Observed at | 2026-12-29T16:15:57+08:00 |
-| Commit | `ad9b549e9f97fd4ac664acfe3af269f60a54eac7` |
+| Observed at | 2026-12-29T16:59:42+08:00 |
+| Commit | `db4444a832adbdcf1a3fabb0d42b47b6f1385abe` |
 | Tool | `custom Python stdlib Rust token analyzer (.maintainability/collect_mi.py)` |
 | Language / stack | Rust 2024 workspace (6 crates, egui/eframe) |
-| Project MI (LOC-weighted) | **43.57** |
+| Project MI (LOC-weighted) | **43.64** |
 | Red modules (MI < 10.0) | 0 |
 | Red module LOC ratio | 0.00% |
 | Decision | **MODULARIZE_AND_DEVELOP** |
@@ -30,7 +30,7 @@ These are the suggested defaults from the task template; MI formulas that penali
 
 | Module | Files | SLOC | Functions | Avg CC/fn | Module MI | Status |
 |---|---:|---:|---:|---:|---:|---|
-| `app::editor` | 13 | 10974 | 393 | 4.26 | 42.45 | OK |
+| `app::editor` | 13 | 11018 | 398 | 4.21 | 42.66 | OK |
 | `app::ui` | 7 | 5858 | 158 | 3.49 | 40.73 | OK |
 | `app::shell` | 3 | 5715 | 249 | 3.84 | 44.27 | OK |
 | `app::commands` | 2 | 2396 | 88 | 5.75 | 42.20 | OK |
@@ -42,7 +42,7 @@ These are the suggested defaults from the task template; MI formulas that penali
 | `fs` | 6 | 693 | 37 | 3.49 | 48.30 | OK |
 | `app::platform` | 1 | 442 | 19 | 3.63 | 45.89 | OK |
 | `config` | 1 | 147 | 15 | 0.60 | 60.84 | OK |
-| **Total / project** | 48 | 33119 | 1282 | 4.83 | **43.57** | OK |
+| **Total / project** | 48 | 33163 | 1287 | 4.81 | **43.64** | OK |
 
 ## 3. Red modules and red files
 
@@ -61,7 +61,7 @@ Lowest-MI production files (top 10):
 | `crates/app/src/bin/sodamd/editor/layout.rs` | `app::editor` | 656 | 164 | 45849 | 39.13 |
 | `crates/app/src/bin/sodamd/commands/table_model.rs` | `app::commands` | 449 | 90 | 25403 | 41.00 |
 | `crates/app/src/bin/sodamd/tex/process.rs` | `app::tex` | 196 | 22 | 10392 | 41.27 |
-| `crates/app/src/bin/sodamd/editor/view.rs` | `app::editor` | 3632 | 434 | 258281 | 42.44 |
+| `crates/app/src/bin/sodamd/commands.rs` | `app::commands` | 1947 | 416 | 140928 | 42.47 |
 
 Lowest-MI functions (top 10):
 
@@ -72,23 +72,23 @@ Lowest-MI functions (top 10):
 | `settings_body` | `crates/app/src/bin/sodamd/dialogs.rs:448` | 129 | 15 | 6327 | 25.33 |
 | `tables` | `crates/app/src/bin/sodamd/commands/table_model.rs:86` | 115 | 27 | 4970 | 25.53 |
 | `build_blocks` | `crates/markdown/src/lib.rs:34` | 98 | 38 | 4945 | 25.59 |
-| `build_formula_cache` | `crates/app/src/bin/sodamd/editor/view.rs:3945` | 117 | 21 | 5449 | 25.90 |
 | `outline` | `crates/document/src/outline.rs:22` | 115 | 26 | 4421 | 26.02 |
 | `paragraph_menu` | `crates/app/src/bin/sodamd/menus.rs:1180` | 117 | 19 | 5420 | 26.18 |
 | `handle_block_selection_keys` | `crates/app/src/bin/sodamd/main.rs:3301` | 114 | 22 | 5096 | 26.21 |
 | `segment_editor` | `crates/app/src/bin/sodamd/editor/view.rs:2322` | 149 | 8 | 4033 | 26.27 |
+| `table_edit` | `crates/app/src/bin/sodamd/commands.rs:742` | 103 | 23 | 6520 | 26.29 |
 
 ## 4. Trend
 
-- Observation history: 39 record(s) in `.maintainability/observations.jsonl` (this record included).
-- Recent project MI series (window 3): `[43.46, 43.5, 43.57]`
+- Observation history: 40 record(s) in `.maintainability/observations.jsonl` (this record included).
+- Recent project MI series (window 3): `[43.5, 43.57, 43.64]`
 - Trend: not a 3-point consecutive decline.
 
 ## 5. Decision basis and auxiliary evidence
 
-- Reason: project_mi=43.57 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.50%
-- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.50%; git churn (last 30 days, commits touching Rust) = 230; open defect rate unavailable offline (no issue tracker access, not fabricated).
-- 30-day commit frequency by module (commits touching the module): `app::shell`=106, `app::editor`=97, `app::ui`=69, `app::commands`=25, `markdown`=22, `theme`=17, `fs`=16, `document`=15, `app::platform`=11, `app::export`=10, `config`=9, `app::tex`=3, `other`=2.
+- Reason: project_mi=43.64 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.51%
+- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.51%; git churn (last 30 days, commits touching Rust) = 231; open defect rate unavailable offline (no issue tracker access, not fabricated).
+- 30-day commit frequency by module (commits touching the module): `app::shell`=106, `app::editor`=98, `app::ui`=69, `app::commands`=25, `markdown`=22, `theme`=17, `fs`=16, `document`=15, `app::platform`=11, `app::export`=10, `config`=9, `app::tex`=3, `other`=2.
 - Test-only code excluded from MI weights: yes; tests remain in the normal test/gate runs.
 
 ## 6. This round's execution
