@@ -35,21 +35,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
         // content after them.
         let line = strip_container_prefix(raw);
 
-        if let Some(open) = fence {
-            if open.closes(line) {
-                fence = None;
-            }
-            i += 1;
-            continue;
-        }
-        if let Some(block) = html {
-            let closed = match block {
-                HtmlBlock::Until(close) => contains_ignore_ascii_case(line, close),
-                HtmlBlock::UntilBlankLine => line.trim().is_empty(),
-            };
-            if closed {
-                html = None;
-            }
+        if skip_fence_or_html(line, &mut fence, &mut html) {
             i += 1;
             continue;
         }
@@ -68,11 +54,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
         }
         if let Some(block) = opening_html_block(line) {
             // The opening line can also hold the terminator (`<!-- x -->`).
-            let closed = match block {
-                HtmlBlock::Until(close) => contains_ignore_ascii_case(line, close),
-                HtmlBlock::UntilBlankLine => false,
-            };
-            if !closed {
+            if !html_closes_on_opening_line(line, block) {
                 html = Some(block);
             }
             paragraph = None;
@@ -94,12 +76,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
             i += 1;
             continue;
         }
-        if paragraph.is_none()
-            && is_table_row(raw)
-            && lines.get(i + 1).is_some_and(|next| {
-                is_table_delimiter(next) && table_cells(next).len() == table_cells(raw).len()
-            })
-        {
+        if paragraph.is_none() && starts_table(&lines, i, raw) {
             // A GFM table starts at its header row, which cannot interrupt a
             // paragraph and must have as many cells as the delimiter row. The
             // rows run until a line without a pipe.
@@ -115,35 +92,84 @@ pub fn outline(text: &str) -> Vec<Heading> {
         }
 
         let shape = measure_line(raw);
-        if let Some(open) = paragraph.as_mut() {
-            if let Some(level) = setext_underline(&shape, open) {
-                let title = strip_inline(&open.texts.join(" "));
-                let line = open.start;
-                headings.push(Heading { level, title, line });
-                paragraph = None;
-                i += 1;
-                continue;
-            }
-            if continues_setext_paragraph(&shape, open) {
-                open.texts.push(shape.text.trim().to_owned());
-                i += 1;
-                continue;
-            }
-            paragraph = None;
-        }
-        if can_start_setext_line(&shape) {
-            paragraph = Some(ParagraphState {
-                start: i,
-                quote_depth: shape.quote_depth,
-                content_col: shape.content_col,
-                has_list_marker: shape.has_list_marker,
-                texts: vec![shape.text.trim().to_owned()],
-            });
+        if let Some(heading) = advance_setext(&shape, i, &mut paragraph) {
+            headings.push(heading);
         }
         i += 1;
     }
 
     headings
+}
+
+/// Advances an open fence or HTML block past `line`, reporting whether the
+/// line was consumed by it.
+fn skip_fence_or_html(line: &str, fence: &mut Option<Fence>, html: &mut Option<HtmlBlock>) -> bool {
+    if let Some(open) = *fence {
+        if open.closes(line) {
+            *fence = None;
+        }
+        return true;
+    }
+    if let Some(block) = *html {
+        let closed = match block {
+            HtmlBlock::Until(close) => contains_ignore_ascii_case(line, close),
+            HtmlBlock::UntilBlankLine => line.trim().is_empty(),
+        };
+        if closed {
+            *html = None;
+        }
+        return true;
+    }
+    false
+}
+
+/// Whether an HTML block opened on `line` also ends on that line.
+fn html_closes_on_opening_line(line: &str, block: HtmlBlock) -> bool {
+    match block {
+        HtmlBlock::Until(close) => contains_ignore_ascii_case(line, close),
+        HtmlBlock::UntilBlankLine => false,
+    }
+}
+
+/// Whether `raw` at `i` is a table header row followed by a matching
+/// delimiter row.
+fn starts_table(lines: &[&str], i: usize, raw: &str) -> bool {
+    is_table_row(raw)
+        && lines.get(i + 1).is_some_and(|next| {
+            is_table_delimiter(next) && table_cells(next).len() == table_cells(raw).len()
+        })
+}
+
+/// Advances the setext paragraph state for `shape`, returning a heading when
+/// the line underlines the open paragraph.
+fn advance_setext(
+    shape: &MeasuredLine,
+    index: usize,
+    paragraph: &mut Option<ParagraphState>,
+) -> Option<Heading> {
+    if let Some(open) = paragraph.as_mut() {
+        if let Some(level) = setext_underline(shape, open) {
+            let title = strip_inline(&open.texts.join(" "));
+            let line = open.start;
+            *paragraph = None;
+            return Some(Heading { level, title, line });
+        }
+        if continues_setext_paragraph(shape, open) {
+            open.texts.push(shape.text.trim().to_owned());
+            return None;
+        }
+        *paragraph = None;
+    }
+    if can_start_setext_line(shape) {
+        *paragraph = Some(ParagraphState {
+            start: index,
+            quote_depth: shape.quote_depth,
+            content_col: shape.content_col,
+            has_list_marker: shape.has_list_marker,
+            texts: vec![shape.text.trim().to_owned()],
+        });
+    }
+    None
 }
 
 /// Counts headings per level: index 0 is level 1, index 5 is level 6.
