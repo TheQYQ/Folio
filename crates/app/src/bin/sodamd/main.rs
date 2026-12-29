@@ -712,6 +712,35 @@ fn format_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'
     })
 }
 
+/// The palette footer: keyboard hints for navigation, running, and closing.
+fn palette_footer(ui: &mut Ui, tokens: &Tokens, s: &crate::i18n::Strings) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    ui.add_space(control.space_sm);
+    let (rule, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), control.border_width),
+        Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rule, Rounding::ZERO, style::color(colors.border));
+    ui.add_space(control.space_sm);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = control.space_xs;
+        for (key, label) in [
+            ("↑↓", s.palette_select),
+            ("Enter", s.palette_run),
+            ("Esc", s.close),
+        ] {
+            kbd(ui, tokens, key);
+            ui.label(
+                RichText::new(label)
+                    .font(FontId::proportional(typography.caption))
+                    .color(style::color(colors.text_tertiary)),
+            );
+            ui.add_space(control.space_sm);
+        }
+    });
+}
+
 /// The find bar and what it found.
 #[derive(Default)]
 struct Find {
@@ -4812,29 +4841,12 @@ impl Shell {
             return;
         }
         let s = strings(self.lang);
-        let query = self.palette.query.to_lowercase();
-        let matches: Vec<Command> = Command::ALL
-            .into_iter()
-            .filter(|command| command.label(self.lang).to_lowercase().contains(&query))
-            .collect();
+        let matches = self.palette_matches();
         let last = matches.len().saturating_sub(1);
-        let mut moved_by_key = false;
-        // The arrows move the selection before the list is drawn.
-        ctx.input_mut(|input| {
-            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                let next = (self.palette.selected + 1).min(last);
-                moved_by_key = next != self.palette.selected;
-                self.palette.selected = next;
-            }
-            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                let next = self.palette.selected.saturating_sub(1);
-                moved_by_key = next != self.palette.selected || moved_by_key;
-                self.palette.selected = next;
-            }
-        });
+        let moved_by_key = self.move_palette_selection(ctx, last);
         self.palette.selected = self.palette.selected.min(last);
         let mut run = None;
-        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let (control, typography) = (&tokens.control, &tokens.typography);
         let screen = ctx.screen_rect();
         let padding = control.space_lg;
         let width = tokens.layout.palette_width.min(
@@ -4874,61 +4886,12 @@ impl Shell {
                             dialog_copy(ui, tokens, s.palette_empty);
                         });
                         ui.add_space(control.space_xl);
-                    } else {
-                        egui::ScrollArea::vertical()
-                            .id_salt("palette matches")
-                            .max_height(control.button_height * 8.0 + control.space_xs * 16.0)
-                            .show(ui, |ui| {
-                                // Rows read as one list, not as spaced paragraphs.
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                for (index, command) in matches.iter().enumerate() {
-                                    let selected = index == self.palette.selected;
-                                    let row = palette_row(
-                                        ui,
-                                        tokens,
-                                        &command.label(self.lang),
-                                        selected,
-                                    );
-                                    if selected && moved_by_key {
-                                        row.scroll_to_me(None);
-                                    }
-                                    if row.clicked() {
-                                        run = Some(*command);
-                                    }
-                                }
-                            });
+                    } else if let Some(command) =
+                        self.palette_list(ui, tokens, self.lang, &matches, moved_by_key)
+                    {
+                        run = Some(command);
                     }
-                    ui.add_space(control.space_sm);
-                    let (rule, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), control.border_width),
-                        Sense::hover(),
-                    );
-                    ui.painter()
-                        .rect_filled(rule, Rounding::ZERO, style::color(colors.border));
-                    ui.add_space(control.space_sm);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = control.space_xs;
-                        kbd(ui, tokens, "↑↓");
-                        ui.label(
-                            RichText::new(s.palette_select)
-                                .font(FontId::proportional(typography.caption))
-                                .color(style::color(colors.text_tertiary)),
-                        );
-                        ui.add_space(control.space_sm);
-                        kbd(ui, tokens, "Enter");
-                        ui.label(
-                            RichText::new(s.palette_run)
-                                .font(FontId::proportional(typography.caption))
-                                .color(style::color(colors.text_tertiary)),
-                        );
-                        ui.add_space(control.space_sm);
-                        kbd(ui, tokens, "Esc");
-                        ui.label(
-                            RichText::new(s.close)
-                                .font(FontId::proportional(typography.caption))
-                                .color(style::color(colors.text_tertiary)),
-                        );
-                    });
+                    palette_footer(ui, tokens, s);
                 });
             });
         if outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
@@ -4939,6 +4902,62 @@ impl Shell {
             self.close_palette(ctx);
             self.run_command(command, ctx);
         }
+    }
+
+    fn palette_matches(&self) -> Vec<Command> {
+        let query = self.palette.query.to_lowercase();
+        Command::ALL
+            .into_iter()
+            .filter(|command| command.label(self.lang).to_lowercase().contains(&query))
+            .collect()
+    }
+
+    fn move_palette_selection(&mut self, ctx: &egui::Context, last: usize) -> bool {
+        let mut moved_by_key = false;
+        // The arrows move the selection before the list is drawn.
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                let next = (self.palette.selected + 1).min(last);
+                moved_by_key = next != self.palette.selected;
+                self.palette.selected = next;
+            }
+            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                let next = self.palette.selected.saturating_sub(1);
+                moved_by_key = next != self.palette.selected || moved_by_key;
+                self.palette.selected = next;
+            }
+        });
+        moved_by_key
+    }
+
+    fn palette_list(
+        &self,
+        ui: &mut Ui,
+        tokens: &Tokens,
+        lang: Lang,
+        matches: &[Command],
+        moved_by_key: bool,
+    ) -> Option<Command> {
+        let control = &tokens.control;
+        let mut run = None;
+        egui::ScrollArea::vertical()
+            .id_salt("palette matches")
+            .max_height(control.button_height * 8.0 + control.space_xs * 16.0)
+            .show(ui, |ui| {
+                // Rows read as one list, not as spaced paragraphs.
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (index, command) in matches.iter().enumerate() {
+                    let selected = index == self.palette.selected;
+                    let row = palette_row(ui, tokens, &command.label(lang), selected);
+                    if selected && moved_by_key {
+                        row.scroll_to_me(None);
+                    }
+                    if row.clicked() {
+                        run = Some(*command);
+                    }
+                }
+            });
+        run
     }
 
     /// Closes the palette and gives the keyboard back to the editor.
