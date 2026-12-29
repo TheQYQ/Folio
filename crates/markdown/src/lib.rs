@@ -37,106 +37,109 @@ fn build_blocks(events: &[Event]) -> Vec<Block> {
 
     for event in events {
         match event {
-            Event::Start(tag) => match tag {
-                Tag::Paragraph => stack.push(Frame::Paragraph(String::new())),
-                Tag::Heading { level, .. } => {
-                    stack.push(Frame::Heading {
-                        level: *level as u8,
-                        text: String::new(),
-                    });
-                }
-                Tag::CodeBlock(kind) => {
-                    let language = match kind {
-                        CodeBlockKind::Fenced(lang) if !lang.is_empty() => Some(lang.to_string()),
-                        _ => None,
-                    };
-                    stack.push(Frame::CodeBlock {
-                        language,
-                        code: String::new(),
-                    });
-                }
-                Tag::BlockQuote(_) => stack.push(Frame::BlockQuote(Vec::new())),
-                Tag::List(start) => stack.push(Frame::List {
-                    ordered: start.is_some(),
-                    start: start.unwrap_or(1),
-                    items: Vec::new(),
-                }),
-                Tag::Item => stack.push(Frame::ListItem(Vec::new())),
-                Tag::Table(alignments) => stack.push(Frame::Table {
-                    alignments: alignments.clone(),
-                    head: Vec::new(),
-                    rows: Vec::new(),
-                }),
-                Tag::TableRow => stack.push(Frame::TableRow(Vec::new())),
-                Tag::TableCell => stack.push(Frame::TableCell(String::new())),
-                _ => {}
-            },
-            Event::End(tag) => {
-                // Inline end tags (emphasis, links, strikethrough, …) have no
-                // frame of their own; popping on them would end the block that
-                // contains them.
-                if !stack.last().is_some_and(|frame| frame.closes(tag)) {
-                    continue;
-                }
-                let frame = stack.pop().expect("frame checked above");
-                match frame {
-                    // Items belong to their parent list, not to the block tree.
-                    Frame::ListItem(children) => {
-                        if let Some(Frame::List { items, .. }) = stack.last_mut() {
-                            items.push(ListItem { children });
-                        }
-                    }
-                    Frame::TableCell(text) => {
-                        match stack.last_mut() {
-                            Some(Frame::TableRow(cells)) => cells.push(text),
-                            // The header row has no TableRow frame of its own.
-                            Some(Frame::Table { head, .. }) => head.push(text),
-                            _ => {}
-                        }
-                    }
-                    Frame::TableRow(cells) => {
-                        if let Some(Frame::Table { head, rows, .. }) = stack.last_mut() {
-                            if head.is_empty() {
-                                *head = cells;
-                            } else {
-                                rows.push(cells);
-                            }
-                        }
-                    }
-                    frame => {
-                        if let Some(block) = frame.into_block() {
-                            if let Some(parent) = stack.last_mut() {
-                                parent.push_child(block);
-                            } else {
-                                root.push(block);
-                            }
-                        }
-                    }
+            Event::Start(tag) => {
+                if let Some(frame) = start_frame(tag) {
+                    stack.push(frame);
                 }
             }
+            Event::End(tag) => end_frame(&mut stack, &mut root, tag),
             Event::Rule => push_block(&mut root, &mut stack, Block::ThematicBreak),
-            Event::Text(text) => {
-                if let Some(frame) = stack.last_mut() {
-                    frame.push_text(text);
-                }
-            }
+            Event::Text(text) => push_inline_text(&mut stack, text),
             Event::Code(code) => {
                 // Inline code has no block-level representation; keep the
                 // delimiters in the text so the content itself survives.
-                if let Some(frame) = stack.last_mut() {
-                    frame.push_text(&format!("`{code}`"));
-                }
+                push_inline_text(&mut stack, &format!("`{code}`"));
             }
-            Event::SoftBreak | Event::HardBreak => {
-                if let Some(frame) = stack.last_mut() {
-                    frame.push_text("\n");
-                }
-            }
+            Event::SoftBreak | Event::HardBreak => push_inline_text(&mut stack, "\n"),
             _ => {}
         }
     }
 
     root
+}
+
+/// Stack frame opened by a block-level start tag; inline tags have none.
+fn start_frame(tag: &Tag) -> Option<Frame> {
+    Some(match tag {
+        Tag::Paragraph => Frame::Paragraph(String::new()),
+        Tag::Heading { level, .. } => Frame::Heading {
+            level: *level as u8,
+            text: String::new(),
+        },
+        Tag::CodeBlock(kind) => {
+            let language = match kind {
+                CodeBlockKind::Fenced(lang) if !lang.is_empty() => Some(lang.to_string()),
+                _ => None,
+            };
+            Frame::CodeBlock {
+                language,
+                code: String::new(),
+            }
+        }
+        Tag::BlockQuote(_) => Frame::BlockQuote(Vec::new()),
+        Tag::List(start) => Frame::List {
+            ordered: start.is_some(),
+            start: start.unwrap_or(1),
+            items: Vec::new(),
+        },
+        Tag::Item => Frame::ListItem(Vec::new()),
+        Tag::Table(alignments) => Frame::Table {
+            alignments: alignments.clone(),
+            head: Vec::new(),
+            rows: Vec::new(),
+        },
+        Tag::TableRow => Frame::TableRow(Vec::new()),
+        Tag::TableCell => Frame::TableCell(String::new()),
+        _ => return None,
+    })
+}
+
+/// Pops the frame `tag` closes and attaches it to its parent or the root.
+fn end_frame(stack: &mut Vec<Frame>, root: &mut Vec<Block>, tag: &TagEnd) {
+    // Inline end tags (emphasis, links, strikethrough, …) have no frame of
+    // their own; popping on them would end the block that contains them.
+    if !stack.last().is_some_and(|frame| frame.closes(tag)) {
+        return;
+    }
+    let frame = stack.pop().expect("frame checked above");
+    match frame {
+        // Items belong to their parent list, not to the block tree.
+        Frame::ListItem(children) => {
+            if let Some(Frame::List { items, .. }) = stack.last_mut() {
+                items.push(ListItem { children });
+            }
+        }
+        Frame::TableCell(text) => match stack.last_mut() {
+            Some(Frame::TableRow(cells)) => cells.push(text),
+            // The header row has no TableRow frame of its own.
+            Some(Frame::Table { head, .. }) => head.push(text),
+            _ => {}
+        },
+        Frame::TableRow(cells) => {
+            if let Some(Frame::Table { head, rows, .. }) = stack.last_mut() {
+                if head.is_empty() {
+                    *head = cells;
+                } else {
+                    rows.push(cells);
+                }
+            }
+        }
+        frame => {
+            if let Some(block) = frame.into_block() {
+                if let Some(parent) = stack.last_mut() {
+                    parent.push_child(block);
+                } else {
+                    root.push(block);
+                }
+            }
+        }
+    }
+}
+
+fn push_inline_text(stack: &mut [Frame], text: &str) {
+    if let Some(frame) = stack.last_mut() {
+        frame.push_text(text);
+    }
 }
 
 fn push_block(root: &mut Vec<Block>, stack: &mut [Frame], block: Block) {
