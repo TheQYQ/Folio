@@ -1445,23 +1445,15 @@ fn segmented_view(
             .is_some_and(|pending| item_has_pending(item, pending));
         // Only a widget that still owns focus may pin its off-screen item in
         // the layout; the last active index alone goes stale when focus leaves.
-        let focused = match item.kind {
-            VirtualKind::Segment(segment) => {
-                grid.active_segment == Some(segment)
-                    && grid.active_cell.is_none()
-                    && ui.memory(|memory| {
-                        memory.has_focus(table_grid::segment_id(id, grid.epoch, segment))
-                    })
-            }
-            VirtualKind::Table(table) => grid
-                .active_cell
-                .filter(|cell| cell.table == table)
-                .is_some_and(|cell| {
-                    ui.memory(|memory| memory.has_focus(table_grid::cell_id(id, grid.epoch, cell)))
-                }),
-        };
-        let visible = !page.virtualize
-            || virtual_item_visible(top, entry.height, entry.estimate, clip, margin);
+        let focused = virtual_item_focused(ui, id, item.kind, &grid);
+        let visible = item_visible(
+            page.virtualize,
+            top,
+            entry.height,
+            entry.estimate,
+            clip,
+            margin,
+        );
         if !pending && !focused && !visible {
             ui.add_space(estimate.max(1.0));
             continue;
@@ -1496,33 +1488,26 @@ fn segmented_view(
             }
             VirtualKind::Table(table_index) => {
                 let table = &tables[table_index];
-                let pending = grid.pending.clone();
-                let output = table_grid::show_table(
+                let output = show_virtual_table(
                     ui,
+                    tab,
                     id,
-                    &tab.text,
                     table_index,
                     table,
                     tokens,
                     font_size,
                     width,
                     &mut grid,
-                    pending.as_ref(),
-                    page.readonly,
-                    page.lang,
-                    page.found.as_ref(),
-                    page.focus,
+                    page,
                     &document_spans.links,
                     tex,
+                    &mut replacements,
+                    &mut selection_rect,
+                    &mut caret_rect,
+                    &mut caret_char,
                 );
                 if let Some(action) = output.action {
                     table_action = Some((table.range.start, action));
-                }
-                selection_rect = selection_rect.or(output.selection_rect);
-                caret_rect = caret_rect.or(output.caret_rect);
-                caret_char = caret_char.or(output.caret_char);
-                for edit in output.edits {
-                    replacements.push((edit.range, edit.encoded));
                 }
                 if output.handled {
                     grid.pending = None;
@@ -1543,32 +1528,10 @@ fn segmented_view(
         }
     }
 
-    let edited = !replacements.is_empty();
     if !page.readonly && !page.source {
         handle_pointer_drag(ui, &mut grid, &drag_geoms, &mut selection_rect);
     }
-    if edited {
-        let after_selection = grid
-            .selection
-            .clone()
-            .unwrap_or_else(|| selection_before.clone());
-        table_grid::record_replacements(
-            &mut grid,
-            &tab.text,
-            &replacements,
-            selection_before.clone(),
-            after_selection,
-        );
-    }
-    replacements.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
-    for (range, text) in replacements {
-        if tab.text.get(range.clone()).is_some() {
-            tab.text.replace_range(range, &text);
-        }
-    }
-    if tab.revision == revision && edited {
-        tab.edited();
-    }
+    apply_segment_replacements(tab, &mut grid, replacements, &selection_before, revision);
     // A pending selection belongs to this frame's widgets; clear it before a
     // toolbar action may request a fresh one through `invalidate`.
     grid.pending = None;
@@ -1585,6 +1548,122 @@ fn segmented_view(
     ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
     ui.data_mut(|data| data.insert_temp(render_key, render_caches));
     table_grid::store_state(ui.ctx(), id, grid);
+}
+
+/// Records and writes back the replacements collected during the segmented
+/// pass, returning whether the document text changed.
+fn apply_segment_replacements(
+    tab: &mut Tab,
+    grid: &mut EditorState,
+    mut replacements: Vec<(Range<usize>, String)>,
+    selection_before: &Range<usize>,
+    revision: u64,
+) -> bool {
+    let edited = !replacements.is_empty();
+    if edited {
+        let after_selection = grid
+            .selection
+            .clone()
+            .unwrap_or_else(|| selection_before.clone());
+        table_grid::record_replacements(
+            grid,
+            &tab.text,
+            &replacements,
+            selection_before.clone(),
+            after_selection,
+        );
+    }
+    replacements.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
+    for (range, text) in replacements {
+        if tab.text.get(range.clone()).is_some() {
+            tab.text.replace_range(range, &text);
+        }
+    }
+    if tab.revision == revision && edited {
+        tab.edited();
+    }
+    edited
+}
+
+/// Shows one virtual table and folds its output into the segmented frame.
+#[allow(clippy::too_many_arguments)]
+fn show_virtual_table(
+    ui: &mut Ui,
+    tab: &Tab,
+    id: egui::Id,
+    table_index: usize,
+    table: &table_model::TableBlock,
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    grid: &mut EditorState,
+    page: &Page,
+    links: &[markdown::Link],
+    tex: &mut TexService,
+    replacements: &mut Vec<(Range<usize>, String)>,
+    selection_rect: &mut Option<Rect>,
+    caret_rect: &mut Option<Rect>,
+    caret_char: &mut Option<usize>,
+) -> table_grid::TableOutput {
+    let pending = grid.pending.clone();
+    let output = table_grid::show_table(
+        ui,
+        id,
+        &tab.text,
+        table_index,
+        table,
+        tokens,
+        font_size,
+        width,
+        grid,
+        pending.as_ref(),
+        page.readonly,
+        page.lang,
+        page.found.as_ref(),
+        page.focus,
+        links,
+        tex,
+    );
+    *selection_rect = selection_rect.or(output.selection_rect);
+    *caret_rect = caret_rect.or(output.caret_rect);
+    *caret_char = caret_char.or(output.caret_char);
+    for edit in &output.edits {
+        replacements.push((edit.range.clone(), edit.encoded.clone()));
+    }
+    output
+}
+
+/// Whether a virtual item is visible in the viewport, respecting the page's
+/// virtualization choice.
+fn item_visible(
+    virtualize: bool,
+    top: f32,
+    height: Option<f32>,
+    estimate: f32,
+    clip: Rect,
+    margin: f32,
+) -> bool {
+    !virtualize || virtual_item_visible(top, height, estimate, clip, margin)
+}
+
+/// Whether an off-screen virtual item must still be laid out because it owns
+/// keyboard focus.
+fn virtual_item_focused(ui: &Ui, id: egui::Id, kind: VirtualKind, grid: &EditorState) -> bool {
+    match kind {
+        VirtualKind::Segment(segment) => {
+            grid.active_segment == Some(segment)
+                && grid.active_cell.is_none()
+                && ui.memory(|memory| {
+                    memory.has_focus(table_grid::segment_id(id, grid.epoch, segment))
+                })
+        }
+        VirtualKind::Table(table) => grid
+            .active_cell
+            .filter(|cell| cell.table == table)
+            .is_some_and(|cell| {
+                ui.memory(|memory| memory.has_focus(table_grid::cell_id(id, grid.epoch, cell)))
+            }),
+    }
 }
 
 /// Resolves the page's jump request against the segmented document and, when
