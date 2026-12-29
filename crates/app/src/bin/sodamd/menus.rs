@@ -94,26 +94,7 @@ impl Widget for MenuRow<'_> {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label_text)
             }
         });
-        let mut is_selected = false;
-        let mut scroll_now = false;
-        if enabled {
-            let active_id = egui::Id::new(ACTIVE_MENU_NAV);
-            let hovered = response.hovered();
-            ui.ctx().data_mut(|data| {
-                if let Some(mut active) = data.get_temp::<ActiveMenuNav>(active_id) {
-                    let my_idx = active.items.len();
-                    active.items.push(response.id);
-                    if active.selected == Some(my_idx) {
-                        is_selected = true;
-                        scroll_now = active.moved;
-                    }
-                    if hovered {
-                        active.hovered = Some(my_idx);
-                    }
-                    data.insert_temp(active_id, active);
-                }
-            });
-        }
+        let (is_selected, scroll_now) = menu_row_nav(ui, &response, enabled);
         let highlighted =
             enabled && (response.hovered() || response.has_focus() || is_selected || self.active);
         if scroll_now {
@@ -152,19 +133,16 @@ impl Widget for MenuRow<'_> {
         let left = rect.left() + spacing.button_padding.x;
         let middle = rect.center().y;
         let painter = ui.painter();
-        if self.checked {
-            icons::check(painter, egui::pos2(left + gutter / 2.0, middle), text_color);
-        } else if !self.marker.is_empty() {
-            let marker = painter.layout_no_wrap(self.marker.to_owned(), small_font.clone(), muted);
-            painter.galley(
-                egui::pos2(
-                    left + (gutter - marker.size().x) / 2.0,
-                    middle - marker.size().y / 2.0,
-                ),
-                marker,
-                muted,
-            );
-        }
+        paint_menu_marker(
+            painter,
+            &self,
+            left,
+            gutter,
+            middle,
+            text_color,
+            &small_font,
+            muted,
+        );
         let shortcut_galley = (!self.shortcut.is_empty())
             .then(|| painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted));
         let label_right = shortcut_galley
@@ -172,16 +150,13 @@ impl Widget for MenuRow<'_> {
             .map_or(rect.right() - spacing.button_padding.x, |shortcut| {
                 rect.right() - spacing.button_padding.x * 2.0 - shortcut.size().x
             });
-        let avail = (label_right - (left + gutter)).max(0.0);
-        let mut label_job = egui::text::LayoutJob::single_section(
-            self.label.to_owned(),
-            egui::text::TextFormat::simple(label_font, text_color),
-        );
-        label_job.wrap = egui::text::TextWrapping::truncate_at_width(avail);
-        let label = painter.layout_job(label_job);
-        painter.galley(
-            egui::pos2(left + gutter, middle - label.size().y / 2.0),
-            label,
+        paint_menu_label(
+            painter,
+            self.label,
+            left + gutter,
+            middle,
+            label_right,
+            label_font,
             text_color,
         );
         if let Some(shortcut) = shortcut_galley {
@@ -199,6 +174,85 @@ impl Widget for MenuRow<'_> {
         }
         response
     }
+}
+
+/// Records a menu row in the active menu's keyboard navigation state and
+/// returns whether it is the selected row and should scroll into view.
+fn menu_row_nav(ui: &Ui, response: &Response, enabled: bool) -> (bool, bool) {
+    if !enabled {
+        return (false, false);
+    }
+    let mut selected = false;
+    let mut scroll_now = false;
+    let active_id = egui::Id::new(ACTIVE_MENU_NAV);
+    let hovered = response.hovered();
+    ui.ctx().data_mut(|data| {
+        if let Some(mut active) = data.get_temp::<ActiveMenuNav>(active_id) {
+            let my_idx = active.items.len();
+            active.items.push(response.id);
+            if active.selected == Some(my_idx) {
+                selected = true;
+                scroll_now = active.moved;
+            }
+            if hovered {
+                active.hovered = Some(my_idx);
+            }
+            data.insert_temp(active_id, active);
+        }
+    });
+    (selected, scroll_now)
+}
+
+/// Paints the left gutter: a check mark when selected, else a short marker.
+#[allow(clippy::too_many_arguments)]
+fn paint_menu_marker(
+    painter: &egui::Painter,
+    row: &MenuRow<'_>,
+    left: f32,
+    gutter: f32,
+    middle: f32,
+    text_color: egui::Color32,
+    small_font: &egui::FontId,
+    muted: egui::Color32,
+) {
+    if row.checked {
+        icons::check(painter, egui::pos2(left + gutter / 2.0, middle), text_color);
+    } else if !row.marker.is_empty() {
+        let marker = painter.layout_no_wrap(row.marker.to_owned(), small_font.clone(), muted);
+        painter.galley(
+            egui::pos2(
+                left + (gutter - marker.size().x) / 2.0,
+                middle - marker.size().y / 2.0,
+            ),
+            marker,
+            muted,
+        );
+    }
+}
+
+/// Paints the row label truncated before the shortcut gutter.
+#[allow(clippy::too_many_arguments)]
+fn paint_menu_label(
+    painter: &egui::Painter,
+    label: &str,
+    left: f32,
+    middle: f32,
+    label_right: f32,
+    label_font: egui::FontId,
+    text_color: egui::Color32,
+) {
+    let avail = (label_right - left).max(0.0);
+    let mut label_job = egui::text::LayoutJob::single_section(
+        label.to_owned(),
+        egui::text::TextFormat::simple(label_font, text_color),
+    );
+    label_job.wrap = egui::text::TextWrapping::truncate_at_width(avail);
+    let label = painter.layout_job(label_job);
+    painter.galley(
+        egui::pos2(left, middle - label.size().y / 2.0),
+        label,
+        text_color,
+    );
 }
 
 pub(crate) fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuRow<'a> {
