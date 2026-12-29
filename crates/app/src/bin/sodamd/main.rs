@@ -3062,177 +3062,36 @@ impl Shell {
         }
         self.handle_block_selection_keys(ctx);
         let cmd = Modifiers::COMMAND;
-        // Segmented widgets own document-level history; consuming the keys
-        // here routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z through that stack instead
-        // of letting egui undo only the focused cell.
-        if !self.readonly
-            && self.active_tab().is_some_and(|tab| {
-                let id = editor::edit_id(tab.id);
-                editor::is_segmented(ctx, id) && editor::has_editor_focus(ctx, id)
-            })
-        {
-            let redo = ctx.input_mut(|input| {
-                input.consume_key(cmd, Key::Y) || input.consume_key(cmd | Modifiers::SHIFT, Key::Z)
-            });
-            let undo = !redo && ctx.input_mut(|input| input.consume_key(cmd, Key::Z));
-            if redo {
-                self.history(ctx, true);
-            } else if undo {
-                self.history(ctx, false);
-            }
-        }
-        // Most specific first: `consume_key` ignores extra Shift and Alt.
-        let (
-            save_as,
-            export,
-            open,
-            save,
-            new,
-            new_tab,
-            close,
-            prev_tab,
-            next_tab,
-            sidebar,
-            fullscreen,
-            zoom_in,
-            zoom_out,
-            zoom_reset,
-            search,
-            find,
-            source,
-            replace,
-            print,
-            palette,
-            compile_latex,
-            indent,
-            outdent,
-            bold,
-            italic,
-            link,
-            math_block,
-            move_up,
-            move_down,
-        ) = ctx.input_mut(|input| {
-            (
-                input.consume_key(cmd | Modifiers::SHIFT, Key::S),
-                input.consume_key(cmd | Modifiers::SHIFT, Key::E),
-                input.consume_key(cmd, Key::O),
-                input.consume_key(cmd, Key::S),
-                input.consume_key(cmd, Key::N),
-                input.consume_key(cmd, Key::T),
-                input.consume_key(cmd, Key::W),
-                input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab),
-                input.consume_key(Modifiers::CTRL, Key::Tab),
-                input.consume_key(cmd | Modifiers::SHIFT, Key::B),
-                input.consume_key(Modifiers::NONE, Key::F11),
-                input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
-                input.consume_key(cmd, Key::Minus),
-                input.consume_key(cmd, Key::Num0),
-                input.consume_key(cmd | Modifiers::SHIFT, Key::F),
-                input.consume_key(cmd, Key::F),
-                input.consume_key(cmd, Key::Slash),
-                input.consume_key(cmd, Key::H),
-                input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
-                input.consume_key(cmd | Modifiers::SHIFT, Key::P),
-                input.consume_key(cmd | Modifiers::SHIFT, Key::L),
-                input.consume_key(cmd, Key::CloseBracket),
-                input.consume_key(cmd, Key::OpenBracket),
-                input.consume_key(cmd, Key::B),
-                input.consume_key(cmd, Key::I),
-                input.consume_key(cmd, Key::K),
-                input.consume_key(cmd | Modifiers::SHIFT, Key::M),
-                input.consume_key(Modifiers::ALT, Key::ArrowUp),
-                input.consume_key(Modifiers::ALT, Key::ArrowDown),
-            )
-        });
-        if save_as {
-            self.save_as_active();
-        }
-        if export {
-            self.export_html();
-        }
-        if print {
-            self.print_pdf();
-        }
-        if compile_latex {
-            self.compile_latex();
-        }
-        if open {
-            self.pick_file();
-        }
-        if save {
-            self.save();
-        }
-        if new || new_tab {
-            self.new_file();
-        }
-        if close && let Some(index) = self.active {
-            self.close_tab(index);
-        }
-        if prev_tab {
-            self.cycle_tab(-1);
-        }
-        if next_tab {
-            self.cycle_tab(1);
-        }
-        if sidebar {
-            self.set_sidebar(!self.sidebar_visible);
-        }
-        if fullscreen {
-            toggle_fullscreen(ctx);
-        }
-        if zoom_in {
-            self.zoom(ctx, ZOOM_STEP);
-        }
-        if zoom_out {
-            self.zoom(ctx, -ZOOM_STEP);
-        }
-        if zoom_reset {
-            self.reset_zoom(ctx);
-        }
-        if find {
-            self.open_find();
-        }
-        if search {
-            self.open_search();
-        }
-        if source {
-            self.source = !self.source;
-        }
-        if replace {
-            self.open_replace();
-        }
-        if palette {
-            self.open_palette();
-        }
-        if indent {
-            self.run_command(Command::Indent, ctx);
-        }
-        if outdent {
-            self.run_command(Command::Outdent, ctx);
-        }
-        if bold {
-            self.run_command(Command::Bold, ctx);
-        }
-        if italic {
-            self.run_command(Command::Italic, ctx);
-        }
-        if link {
-            self.run_command(Command::Link, ctx);
-        }
-        if math_block {
-            self.run_command(Command::MathBlock, ctx);
-        }
-        if move_up {
-            self.run_command(Command::MoveLineUp, ctx);
-        }
-        if move_down {
-            self.run_command(Command::MoveLineDown, ctx);
-        }
+        self.segmented_history_shortcut(ctx, cmd);
+        let keys = ShortcutKeys::consume(ctx);
+        keys.apply(self, ctx);
         self.handle_tab(ctx);
         self.handle_enter(ctx);
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
             self.settings = true;
+        }
+    }
+
+    /// Segmented widgets own document-level history; consuming the keys here
+    /// routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z through that stack instead of
+    /// letting egui undo only the focused cell.
+    fn segmented_history_shortcut(&mut self, ctx: &egui::Context, cmd: Modifiers) {
+        if self.readonly
+            || !self.active_tab().is_some_and(|tab| {
+                let id = editor::edit_id(tab.id);
+                editor::is_segmented(ctx, id) && editor::has_editor_focus(ctx, id)
+            })
+        {
+            return;
+        }
+        let redo = ctx.input_mut(|input| {
+            input.consume_key(cmd, Key::Y) || input.consume_key(cmd | Modifiers::SHIFT, Key::Z)
+        });
+        let undo = !redo && ctx.input_mut(|input| input.consume_key(cmd, Key::Z));
+        if redo {
+            self.history(ctx, true);
+        } else if undo {
+            self.history(ctx, false);
         }
     }
 
@@ -5614,6 +5473,158 @@ fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Out
 /// eframe runs for a close request can be skipped.
 fn can_skip_ui_on_close(close_requested: bool, tabs: &[Tab]) -> bool {
     close_requested && !tabs.iter().any(Tab::is_dirty)
+}
+
+/// Every global keyboard shortcut consumed in one frame.
+///
+/// Most specific first: `consume_key` ignores extra Shift and Alt, so a
+/// broader binding would otherwise swallow a narrower one.
+struct ShortcutKeys {
+    save_as: bool,
+    export: bool,
+    open: bool,
+    save: bool,
+    new: bool,
+    new_tab: bool,
+    close: bool,
+    prev_tab: bool,
+    next_tab: bool,
+    sidebar: bool,
+    fullscreen: bool,
+    zoom_in: bool,
+    zoom_out: bool,
+    zoom_reset: bool,
+    search: bool,
+    find: bool,
+    source: bool,
+    replace: bool,
+    print: bool,
+    palette: bool,
+    compile_latex: bool,
+    indent: bool,
+    outdent: bool,
+    bold: bool,
+    italic: bool,
+    link: bool,
+    math_block: bool,
+    move_up: bool,
+    move_down: bool,
+}
+
+impl ShortcutKeys {
+    fn consume(ctx: &egui::Context) -> Self {
+        let cmd = Modifiers::COMMAND;
+        ctx.input_mut(|input| Self {
+            save_as: input.consume_key(cmd | Modifiers::SHIFT, Key::S),
+            export: input.consume_key(cmd | Modifiers::SHIFT, Key::E),
+            open: input.consume_key(cmd, Key::O),
+            save: input.consume_key(cmd, Key::S),
+            new: input.consume_key(cmd, Key::N),
+            new_tab: input.consume_key(cmd, Key::T),
+            close: input.consume_key(cmd, Key::W),
+            prev_tab: input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab),
+            next_tab: input.consume_key(Modifiers::CTRL, Key::Tab),
+            sidebar: input.consume_key(cmd | Modifiers::SHIFT, Key::B),
+            fullscreen: input.consume_key(Modifiers::NONE, Key::F11),
+            zoom_in: input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
+            zoom_out: input.consume_key(cmd, Key::Minus),
+            zoom_reset: input.consume_key(cmd, Key::Num0),
+            search: input.consume_key(cmd | Modifiers::SHIFT, Key::F),
+            find: input.consume_key(cmd, Key::F),
+            source: input.consume_key(cmd, Key::Slash),
+            replace: input.consume_key(cmd, Key::H),
+            print: input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
+            palette: input.consume_key(cmd | Modifiers::SHIFT, Key::P),
+            compile_latex: input.consume_key(cmd | Modifiers::SHIFT, Key::L),
+            indent: input.consume_key(cmd, Key::CloseBracket),
+            outdent: input.consume_key(cmd, Key::OpenBracket),
+            bold: input.consume_key(cmd, Key::B),
+            italic: input.consume_key(cmd, Key::I),
+            link: input.consume_key(cmd, Key::K),
+            math_block: input.consume_key(cmd | Modifiers::SHIFT, Key::M),
+            move_up: input.consume_key(Modifiers::ALT, Key::ArrowUp),
+            move_down: input.consume_key(Modifiers::ALT, Key::ArrowDown),
+        })
+    }
+
+    fn apply(self, shell: &mut Shell, ctx: &egui::Context) {
+        if self.save_as {
+            shell.save_as_active();
+        }
+        if self.export {
+            shell.export_html();
+        }
+        if self.print {
+            shell.print_pdf();
+        }
+        if self.compile_latex {
+            shell.compile_latex();
+        }
+        if self.open {
+            shell.pick_file();
+        }
+        if self.save {
+            shell.save();
+        }
+        if self.new || self.new_tab {
+            shell.new_file();
+        }
+        if self.close
+            && let Some(index) = shell.active
+        {
+            shell.close_tab(index);
+        }
+        if self.prev_tab {
+            shell.cycle_tab(-1);
+        }
+        if self.next_tab {
+            shell.cycle_tab(1);
+        }
+        if self.sidebar {
+            shell.set_sidebar(!shell.sidebar_visible);
+        }
+        if self.fullscreen {
+            toggle_fullscreen(ctx);
+        }
+        if self.zoom_in {
+            shell.zoom(ctx, ZOOM_STEP);
+        }
+        if self.zoom_out {
+            shell.zoom(ctx, -ZOOM_STEP);
+        }
+        if self.zoom_reset {
+            shell.reset_zoom(ctx);
+        }
+        if self.find {
+            shell.open_find();
+        }
+        if self.search {
+            shell.open_search();
+        }
+        if self.source {
+            shell.source = !shell.source;
+        }
+        if self.replace {
+            shell.open_replace();
+        }
+        if self.palette {
+            shell.open_palette();
+        }
+        for (pressed, command) in [
+            (self.indent, Command::Indent),
+            (self.outdent, Command::Outdent),
+            (self.bold, Command::Bold),
+            (self.italic, Command::Italic),
+            (self.link, Command::Link),
+            (self.math_block, Command::MathBlock),
+            (self.move_up, Command::MoveLineUp),
+            (self.move_down, Command::MoveLineDown),
+        ] {
+            if pressed {
+                shell.run_command(command, ctx);
+            }
+        }
+    }
 }
 
 impl eframe::App for Shell {
