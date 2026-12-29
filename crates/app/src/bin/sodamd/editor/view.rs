@@ -343,27 +343,27 @@ fn segment_link(text: &str, global: &Range<usize>, char_index: usize) -> Option<
     markdown::link_at(text, global.start + byte_at(segment, char_index))
 }
 
-fn text_view(
-    ui: &mut Ui,
-    tab: &mut Tab,
-    tokens: &Tokens,
-    font_size: f32,
-    page: &Page,
-    images: &mut Images,
-    tex: &mut TexService,
-) {
-    let id = edit_id(tab.id);
-    let target = page.jump.as_ref().map(|jump| match jump {
+/// Converts the page's jump request into character offsets in the current page
+/// buffer.
+fn page_jump_target(text: &str, jump: Option<&Jump>) -> Option<(usize, usize)> {
+    jump.map(|jump| match jump {
         Jump::Line(line) => {
-            let start = line_start(&tab.text, *line);
+            let start = line_start(text, *line);
             (start, start)
         }
-        Jump::Range(range) => (
-            char_index(&tab.text, range.start),
-            char_index(&tab.text, range.end),
-        ),
-    });
-    let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        Jump::Range(range) => (char_index(text, range.start), char_index(text, range.end)),
+    })
+}
+
+/// Restores or initializes the page `TextEdit` cursor and returns the range
+/// whose Markdown source stays revealed for the caret's line.
+fn init_page_cursor(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &str,
+    target: Option<(usize, usize)>,
+) -> Range<usize> {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     if let Some((start, end)) = target {
         state.cursor.set_char_range(Some(CCursorRange::two(
             CCursor::new(start),
@@ -380,10 +380,178 @@ fn text_view(
     let reveal = state
         .cursor
         .char_range()
-        .map_or(tab.text.len()..tab.text.len(), |range| {
-            line_at(&tab.text, range.primary.index)
+        .map_or(text.len()..text.len(), |range| {
+            line_at(text, range.primary.index)
         });
-    state.store(ui.ctx(), id);
+    state.store(ctx, id);
+    reveal
+}
+
+/// Applies a Tab press while the block editor is segmented, returning the
+/// reloaded grid state.
+fn consume_segmented_tab(ui: &Ui, tab: &mut Tab, id: egui::Id) -> EditorState {
+    let before_text = tab.text.clone();
+    let grid = table_grid::load_state(ui.ctx(), id);
+    let before_selection = grid.selection.clone().unwrap_or(0..0);
+    if let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
+        && changed
+    {
+        let after_selection = table_grid::load_state(ui.ctx(), id)
+            .selection
+            .unwrap_or_else(|| before_selection.clone());
+        tab.edited();
+        feed_undo(
+            ui.ctx(),
+            id,
+            &before_text,
+            before_selection,
+            &tab.text,
+            after_selection,
+        );
+    }
+    table_grid::load_state(ui.ctx(), id)
+}
+
+/// Prepares the block editor for its first segmented frame: carries the page
+/// selection/focus onto the segment or cell widget that takes over.
+fn initialize_segmented(ui: &Ui, id: egui::Id, grid: &mut EditorState) {
+    if !grid.segmented {
+        // A selection requested before the first segmented frame, or the
+        // whole-text caret, moves onto the segment or cell widget that takes
+        // over; a freshly opened table document has no other way to get a
+        // focused widget.
+        let (range, focus) = match grid.pending.take() {
+            Some(pending) => (pending.range, pending.focus),
+            None => (
+                char_selection(ui.ctx(), id),
+                ui.memory(|memory| memory.has_focus(id)),
+            ),
+        };
+        table_grid::invalidate(ui.ctx(), id, Some(range));
+        *grid = table_grid::load_state(ui.ctx(), id);
+        if let Some(pending) = grid.pending.as_mut() {
+            pending.focus = focus;
+        }
+    }
+    grid.segmented = true;
+    table_grid::store_state(ui.ctx(), id, grid.clone());
+}
+
+/// Drops the segmented widget state when returning to the plain page buffer,
+/// keeping the segmented caret.
+fn leave_segmented(ui: &Ui, id: egui::Id, text: &str, grid: &mut EditorState) {
+    if grid.segmented {
+        // The page TextEdit is the only editor again: keep the segmented
+        // caret, then drop the segmented widget state.
+        if let Some(range) = grid.selection.clone() {
+            let chars = text.chars().count();
+            store_page_cursor(ui.ctx(), id, range.start.min(chars)..range.end.min(chars));
+        }
+        table_grid::invalidate(ui.ctx(), id, None);
+        table_grid::clear_document_history(ui.ctx(), id);
+        *grid = table_grid::load_state(ui.ctx(), id);
+        // A pending pick from the segmented widgets must not outrank the
+        // caret in the plain page after a source-mode round trip.
+        grid.pending = None;
+    }
+    grid.segmented = false;
+    table_grid::store_state(ui.ctx(), id, grid.clone());
+}
+
+/// Keeps the plain page's caret line centered in typewriter mode.
+fn follow_page_typewriter(
+    ui: &Ui,
+    id: egui::Id,
+    typewriter: bool,
+    galley: &Galley,
+    galley_pos: Pos2,
+) {
+    let seen = egui::Id::new(("typewriter", id));
+    if typewriter {
+        let caret = TextEditState::load(ui.ctx(), id)
+            .and_then(|state| state.cursor.char_range())
+            .map(|range| range.primary.index);
+        let last: Option<usize> = ui.data(|data| data.get_temp(seen));
+        if let Some(at) = caret
+            && last != Some(at)
+        {
+            ui.data_mut(|data| data.insert_temp(seen, at));
+            let rect = galley
+                .pos_from_ccursor(CCursor::new(at))
+                .translate(galley_pos.to_vec2());
+            ui.scroll_to_rect(rect, Some(Align::Center));
+        }
+    } else {
+        ui.data_mut(|data| data.remove::<usize>(seen));
+    }
+}
+
+/// The document line range currently visible in the plain page's viewport.
+fn visible_line_range(text: &str, galley: &Galley, galley_pos: Pos2, clip: Rect) -> Range<usize> {
+    let top_char = galley
+        .cursor_from_pos(egui::vec2(0.0, (clip.top() - galley_pos.y).max(0.0)))
+        .ccursor
+        .index;
+    let bot_char = galley
+        .cursor_from_pos(egui::vec2(0.0, (clip.bottom() - galley_pos.y).max(0.0)))
+        .ccursor
+        .index;
+    let top_line = line_number_at_byte(text, byte_at(text, top_char));
+    let bot_line = line_number_at_byte(text, byte_at(text, bot_char));
+    top_line..bot_line + 1
+}
+
+/// Flips a task box clicked in the plain page, returning whether the text
+/// changed.
+#[allow(clippy::too_many_arguments)]
+fn apply_page_task_box(
+    ui: &Ui,
+    tab: &mut Tab,
+    id: egui::Id,
+    page: &Page,
+    clicked: bool,
+    changed: bool,
+    spans: &[markdown::Span],
+    galley: &Galley,
+    galley_pos: Pos2,
+) -> bool {
+    // A task item's box is chrome, not text: a click on it flips the source
+    // instead of only placing the caret.
+    if !clicked || page.readonly || changed {
+        return false;
+    }
+    let Some(range) = clicked_task_box(ui, galley, galley_pos, spans, &tab.text) else {
+        return false;
+    };
+    let before_text = tab.text.clone();
+    let before_selection = char_selection(ui.ctx(), id);
+    let checked = &tab.text[range.clone()] != "[ ]";
+    tab.text
+        .replace_range(range, if checked { "[ ]" } else { "[x]" });
+    tab.edited();
+    feed_undo(
+        ui.ctx(),
+        id,
+        &before_text,
+        before_selection.clone(),
+        &tab.text,
+        before_selection,
+    );
+    true
+}
+
+fn text_view(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    tokens: &Tokens,
+    font_size: f32,
+    page: &Page,
+    images: &mut Images,
+    tex: &mut TexService,
+) {
+    let id = edit_id(tab.id);
+    let target = page_jump_target(&tab.text, page.jump.as_ref());
+    let reveal = init_page_cursor(ui.ctx(), id, &tab.text, target);
 
     // Block chrome is painted behind the text, so it must be laid out before
     // the TextEdit draws. The TextEdit lays the same text out again (egui
@@ -395,69 +563,17 @@ fn text_view(
         && !page.source
         && ui.input(|input| input.key_pressed(eframe::egui::Key::Tab))
     {
-        let before_text = tab.text.clone();
-        let before_selection = grid.selection.clone().unwrap_or(0..0);
-        if let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
-            && changed
-        {
-            let after_selection = table_grid::load_state(ui.ctx(), id)
-                .selection
-                .unwrap_or_else(|| before_selection.clone());
-            tab.edited();
-            feed_undo(
-                ui.ctx(),
-                id,
-                &before_text,
-                before_selection,
-                &tab.text,
-                after_selection,
-            );
-            grid = table_grid::load_state(ui.ctx(), id);
-        }
+        grid = consume_segmented_tab(ui, tab, id);
     }
     let scan = document_scan(ui.ctx(), id, tab);
     if !page.source {
-        if !grid.segmented {
-            // A selection requested before the first segmented frame, or the
-            // whole-text caret, moves onto the segment or cell widget that
-            // takes over; a freshly opened table document has no other way to
-            // get a focused widget.
-            let (range, focus) = match grid.pending.take() {
-                Some(pending) => (pending.range, pending.focus),
-                None => (
-                    char_selection(ui.ctx(), id),
-                    ui.memory(|memory| memory.has_focus(id)),
-                ),
-            };
-            table_grid::invalidate(ui.ctx(), id, Some(range));
-            grid = table_grid::load_state(ui.ctx(), id);
-            if let Some(pending) = grid.pending.as_mut() {
-                pending.focus = focus;
-            }
-        }
-        grid.segmented = true;
-        table_grid::store_state(ui.ctx(), id, grid.clone());
+        initialize_segmented(ui, id, &mut grid);
         segmented_view(
             ui, tab, tokens, font_size, page, images, tex, width, scan, grid,
         );
         return;
     }
-    if grid.segmented {
-        // The page TextEdit is the only editor again: keep the segmented
-        // caret, then drop the segmented widget state.
-        if let Some(range) = grid.selection.clone() {
-            let chars = tab.text.chars().count();
-            store_page_cursor(ui.ctx(), id, range.start.min(chars)..range.end.min(chars));
-        }
-        table_grid::invalidate(ui.ctx(), id, None);
-        table_grid::clear_document_history(ui.ctx(), id);
-        grid = table_grid::load_state(ui.ctx(), id);
-        // A pending pick from the segmented widgets must not outrank the
-        // caret in the plain page after a source-mode round trip.
-        grid.pending = None;
-    }
-    grid.segmented = false;
-    table_grid::store_state(ui.ctx(), id, grid);
+    leave_segmented(ui, id, &tab.text, &mut grid);
     // Source mode is a plain text buffer: no spans, media or block chrome;
     // all styled WYSIWYG documents use the block editor above.
     let focus = page.focus;
@@ -495,27 +611,7 @@ fn text_view(
     open_clicked_link(ui, &view.response, &view.galley, view.galley_pos, |index| {
         hovered_link_span(&tab.text, &spans.links, None, index)
     });
-    // Typewriter mode: the caret's line stays in the middle of the view. Only
-    // when the caret moved, so the view can still be scrolled by hand.
-    let seen = egui::Id::new(("typewriter", id));
-    if page.typewriter {
-        let caret = TextEditState::load(ui.ctx(), id)
-            .and_then(|state| state.cursor.char_range())
-            .map(|range| range.primary.index);
-        let last: Option<usize> = ui.data(|data| data.get_temp(seen));
-        if let Some(at) = caret
-            && last != Some(at)
-        {
-            ui.data_mut(|data| data.insert_temp(seen, at));
-            let rect = view
-                .galley
-                .pos_from_ccursor(CCursor::new(at))
-                .translate(view.galley_pos.to_vec2());
-            ui.scroll_to_rect(rect, Some(Align::Center));
-        }
-    } else {
-        ui.data_mut(|data| data.remove::<usize>(seen));
-    }
+    follow_page_typewriter(ui, id, page.typewriter, &view.galley, view.galley_pos);
     if !changed && let Some(found) = &page.found {
         paint_matches(ui, view.galley_pos, &view.galley, found, tokens);
     }
@@ -529,45 +625,23 @@ fn text_view(
     );
     tab.caret_rect = caret;
     tab.selection_rect = selection;
-    let top_char = view
-        .galley
-        .cursor_from_pos(egui::vec2(0.0, (clip.top() - view.galley_pos.y).max(0.0)))
-        .ccursor
-        .index;
-    let bot_char = view
-        .galley
-        .cursor_from_pos(egui::vec2(
-            0.0,
-            (clip.bottom() - view.galley_pos.y).max(0.0),
-        ))
-        .ccursor
-        .index;
-    let top_line = line_number_at_byte(&tab.text, byte_at(&tab.text, top_char));
-    let bot_line = line_number_at_byte(&tab.text, byte_at(&tab.text, bot_char));
-    tab.visible_lines = Some(top_line..bot_line + 1);
-    // A task item's box is chrome, not text: a click on it flips the source
-    // instead of only placing the caret.
-    if view.response.clicked()
-        && !page.readonly
-        && !changed
-        && let Some(range) =
-            clicked_task_box(ui, &view.galley, view.galley_pos, &spans.spans, &tab.text)
-    {
-        let before_text = tab.text.clone();
-        let before_selection = char_selection(ui.ctx(), id);
-        let checked = &tab.text[range.clone()] != "[ ]";
-        tab.text
-            .replace_range(range, if checked { "[ ]" } else { "[x]" });
-        tab.edited();
-        feed_undo(
-            ui.ctx(),
-            id,
-            &before_text,
-            before_selection.clone(),
-            &tab.text,
-            before_selection,
-        );
-    }
+    tab.visible_lines = Some(visible_line_range(
+        &tab.text,
+        &view.galley,
+        view.galley_pos,
+        clip,
+    ));
+    apply_page_task_box(
+        ui,
+        tab,
+        id,
+        page,
+        view.response.clicked(),
+        changed,
+        &spans.spans,
+        &view.galley,
+        view.galley_pos,
+    );
     if let Some((start, _)) = target {
         // pos_from_ccursor is in galley space; scroll_to_rect wants screen space.
         let rect = view
