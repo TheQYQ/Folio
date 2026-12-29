@@ -264,6 +264,107 @@ fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Table-conversion state tracked while the parser streams events.
+struct TableState {
+    alignments: Vec<Alignment>,
+    cell: usize,
+    head: bool,
+    body: bool,
+}
+
+impl TableState {
+    fn new() -> Self {
+        Self {
+            alignments: Vec::new(),
+            cell: 0,
+            head: false,
+            body: false,
+        }
+    }
+
+    fn cell_tag(&self) -> &'static str {
+        if self.head { "th" } else { "td" }
+    }
+
+    fn alignment_name(&self, alignment: Alignment) -> Option<&'static str> {
+        match alignment {
+            Alignment::Left => Some("left"),
+            Alignment::Center => Some("center"),
+            Alignment::Right => Some("right"),
+            Alignment::None => None,
+        }
+    }
+
+    /// Rewrites one table-related event into raw HTML; returns `None` when it
+    /// consumed the event, or `Some(event)` when it is not table syntax.
+    fn event<'a>(&mut self, event: Event<'a>, events: &mut Vec<Event<'a>>) -> Option<Event<'a>> {
+        match event {
+            Event::Start(Tag::Table(table_alignments)) => {
+                self.alignments = table_alignments;
+                self.cell = 0;
+                self.head = true;
+                self.body = false;
+                events.push(raw_event("<table>\n"));
+                None
+            }
+            Event::Start(Tag::TableHead) => {
+                self.cell = 0;
+                events.push(raw_event("<thead>\n<tr>\n"));
+                None
+            }
+            Event::Start(Tag::TableRow) => {
+                self.cell = 0;
+                if self.head {
+                    events.push(raw_event("<tr>\n"));
+                } else {
+                    if !self.body {
+                        self.body = true;
+                        events.push(raw_event("<tbody>\n"));
+                    }
+                    events.push(raw_event("<tr>\n"));
+                }
+                None
+            }
+            Event::Start(Tag::TableCell) => {
+                let mut html = format!("<{}", self.cell_tag());
+                let alignment = self
+                    .alignments
+                    .get(self.cell)
+                    .copied()
+                    .and_then(|alignment| self.alignment_name(alignment));
+                if let Some(alignment) = alignment {
+                    html.push_str(&format!(" align=\"{alignment}\""));
+                }
+                html.push('>');
+                events.push(raw_event(html));
+                None
+            }
+            Event::End(TagEnd::TableCell) => {
+                events.push(raw_event(format!("</{}>\n", self.cell_tag())));
+                self.cell += 1;
+                None
+            }
+            Event::End(TagEnd::TableRow) => {
+                events.push(raw_event("</tr>\n"));
+                None
+            }
+            Event::End(TagEnd::TableHead) => {
+                self.head = false;
+                events.push(raw_event("</tr>\n</thead>\n"));
+                None
+            }
+            Event::End(TagEnd::Table) => {
+                if self.body {
+                    events.push(raw_event("</tbody>\n"));
+                }
+                events.push(raw_event("</table>\n"));
+                None
+            }
+            event => Some(event),
+        }
+    }
+}
+
 fn push_body_inner(
     out: &mut String,
     markdown: &str,
@@ -275,70 +376,14 @@ fn push_body_inner(
 ) {
     let parser = Parser::new_ext(markdown, options);
     let mut events = Vec::new();
-    let mut alignments = Vec::new();
-    let mut table_cell = 0;
-    let mut table_head = false;
-    let mut table_body = false;
+    let mut table = TableState::new();
     let mut in_image_alt = false;
 
     for event in parser {
+        let Some(event) = table.event(event, &mut events) else {
+            continue;
+        };
         match event {
-            Event::Start(Tag::Table(table_alignments)) => {
-                alignments = table_alignments;
-                table_cell = 0;
-                table_head = true;
-                table_body = false;
-                events.push(raw_event("<table>\n"));
-            }
-            Event::Start(Tag::TableHead) => {
-                table_cell = 0;
-                events.push(raw_event("<thead>\n<tr>\n"));
-            }
-            Event::Start(Tag::TableRow) => {
-                table_cell = 0;
-                if table_head {
-                    events.push(raw_event("<tr>\n"));
-                } else {
-                    if !table_body {
-                        table_body = true;
-                        events.push(raw_event("<tbody>\n"));
-                    }
-                    events.push(raw_event("<tr>\n"));
-                }
-            }
-            Event::Start(Tag::TableCell) => {
-                let tag = if table_head { "th" } else { "td" };
-                let mut html = format!("<{tag}");
-                let alignment = alignments
-                    .get(table_cell)
-                    .and_then(|alignment| match alignment {
-                        Alignment::Left => Some("left"),
-                        Alignment::Center => Some("center"),
-                        Alignment::Right => Some("right"),
-                        Alignment::None => None,
-                    });
-                if let Some(alignment) = alignment {
-                    html.push_str(&format!(" align=\"{alignment}\""));
-                }
-                html.push('>');
-                events.push(raw_event(html));
-            }
-            Event::End(TagEnd::TableCell) => {
-                let tag = if table_head { "th" } else { "td" };
-                events.push(raw_event(format!("</{tag}>\n")));
-                table_cell += 1;
-            }
-            Event::End(TagEnd::TableRow) => events.push(raw_event("</tr>\n")),
-            Event::End(TagEnd::TableHead) => {
-                table_head = false;
-                events.push(raw_event("</tr>\n</thead>\n"));
-            }
-            Event::End(TagEnd::Table) => {
-                if table_body {
-                    events.push(raw_event("</tbody>\n"));
-                }
-                events.push(raw_event("</table>\n"));
-            }
             event @ Event::Start(Tag::HtmlBlock) => {
                 if matches!(events.last(), Some(Event::Start(Tag::Item))) {
                     events.push(raw_event("\n"));
