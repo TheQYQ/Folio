@@ -587,6 +587,225 @@ pub fn show_table(
     output
 }
 
+struct CellVisuals {
+    inner_width: f32,
+    font: FontId,
+    alignment: Align,
+    fill: Color32,
+}
+
+fn cell_visuals(
+    header: bool,
+    tokens: &Tokens,
+    font_size: f32,
+    column_width: f32,
+    align: Option<crate::commands::ColumnAlign>,
+) -> CellVisuals {
+    let inner_width = (column_width - 2.0 * CELL_PAD_X).max(24.0);
+    let font = if header {
+        FontId::new(font_size, FontFamily::Name(crate::fonts::BOLD.into()))
+    } else {
+        FontId::new(font_size, FontFamily::Proportional)
+    };
+    let alignment = match align {
+        Some(crate::commands::ColumnAlign::Center) => Align::Center,
+        Some(crate::commands::ColumnAlign::Right) => Align::RIGHT,
+        _ => Align::LEFT,
+    };
+    let fill = if header {
+        style::color(tokens.colors.table_header)
+    } else {
+        Color32::TRANSPARENT
+    };
+    CellVisuals {
+        inner_width,
+        font,
+        alignment,
+        fill,
+    }
+}
+
+/// Applies a pending selection addressed to this cell, returning whether the
+/// cell consumed it.
+#[allow(clippy::too_many_arguments)]
+fn apply_cell_pending(
+    ui: &Ui,
+    state: &mut EditorState,
+    widget_id: Id,
+    location: CellLocation,
+    base_char: usize,
+    cell_chars: &Range<usize>,
+    map: &CellMap,
+    pending: Option<&PendingSelection>,
+) -> bool {
+    let Some(pending) = pending.filter(|pending| {
+        cell_chars.start <= pending.range.start && pending.range.end <= cell_chars.end
+    }) else {
+        return false;
+    };
+    let start = map.local_for_source(pending.range.start.saturating_sub(base_char));
+    let end = map.local_for_source(pending.range.end.saturating_sub(base_char));
+    store_cursor(ui.ctx(), widget_id, start..end);
+    if pending.focus {
+        ui.memory_mut(|memory| memory.request_focus(widget_id));
+        state.active_cell = Some(location);
+        state.active_segment = None;
+    }
+    if !state.cross_selection {
+        state.selection = Some(pending.range.clone());
+    }
+    true
+}
+
+/// The selection range the cell's focused `TextEdit` currently holds.
+fn cell_selection(ctx: &egui::Context, widget_id: Id, focused: bool) -> Range<usize> {
+    if !focused {
+        return 0..0;
+    }
+    TextEditState::load(ctx, widget_id)
+        .and_then(|state| state.cursor.char_range())
+        .map(|range| {
+            let [start, end] = range.sorted();
+            start.index..end.index
+        })
+        .unwrap_or(0..0)
+}
+
+/// Shows the link tooltip when the pointer hovers a link inside the cell.
+#[allow(clippy::too_many_arguments)]
+fn cell_pointer_tooltip(
+    ui: &Ui,
+    response: &eframe::egui::widgets::text_edit::TextEditOutput,
+    links: &[markdown::Link],
+    encoded: &str,
+    content_start: usize,
+    map: &CellMap,
+) {
+    let Some(pointer) = ui.ctx().pointer_hover_pos() else {
+        return;
+    };
+    if !response
+        .galley
+        .rect
+        .translate(response.galley_pos.to_vec2())
+        .contains(pointer)
+    {
+        return;
+    }
+    let local = response
+        .galley
+        .cursor_from_pos(pointer - response.galley_pos)
+        .ccursor
+        .index;
+    if let Some(link) = cell_link(links, encoded, content_start, map, local) {
+        super::view::show_link_tooltip(ui, response.response.id.with("link-url"), &link.target);
+        if ui.input(|input| input.modifiers.command) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+}
+
+/// Opens a link clicked inside the cell while the command modifier is held.
+#[allow(clippy::too_many_arguments)]
+fn cell_pointer_open(
+    ui: &Ui,
+    response: &eframe::egui::widgets::text_edit::TextEditOutput,
+    links: &[markdown::Link],
+    encoded: &str,
+    content_start: usize,
+    map: &CellMap,
+) {
+    if !response.response.clicked() || !ui.input(|input| input.modifiers.command) {
+        return;
+    }
+    let Some(pointer) = ui.ctx().pointer_interact_pos() else {
+        return;
+    };
+    if !response
+        .galley
+        .rect
+        .translate(response.galley_pos.to_vec2())
+        .contains(pointer)
+    {
+        return;
+    }
+    let local = response
+        .galley
+        .cursor_from_pos(pointer - response.galley_pos)
+        .ccursor
+        .index;
+    if let Some(link) = cell_link(links, encoded, content_start, map, local) {
+        ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
+    }
+}
+
+/// Writes the cell's rendered result back into the shared table output and
+/// updates the active cell/anchor state when this cell owns focus.
+#[allow(clippy::too_many_arguments)]
+fn finish_cell(
+    ui: &Ui,
+    state: &mut EditorState,
+    output: &mut TableOutput,
+    response: &eframe::egui::widgets::text_edit::TextEditOutput,
+    location: CellLocation,
+    base_char: usize,
+    cell: &TableCell,
+    encoded: &str,
+    raw: &str,
+    map: &CellMap,
+    readonly: bool,
+    changed: bool,
+    widget_id: Id,
+) {
+    let (caret, selection, cursor_index) = edit_cursor_rects(
+        response.response.has_focus(),
+        response.cursor_range,
+        &response.galley,
+        response.galley_pos,
+        ui.clip_rect(),
+    );
+    if let Some(caret) = caret {
+        output.caret_rect = Some(caret);
+    }
+    if let Some(selection) = selection {
+        output.selection_rect = Some(selection);
+    }
+    if let Some(local) = cursor_index {
+        output.caret_char = Some(base_char + map.source_for_local(local));
+    }
+    let edited_text = (!readonly && changed).then(|| escape_cell_input(raw));
+    if let Some(edited) = &edited_text {
+        output.edits.push(CellEdit {
+            range: cell.content.clone(),
+            encoded: edited.clone(),
+        });
+    }
+    if response.response.has_focus() {
+        state.active_cell = Some(location);
+        state.active_segment = None;
+        let next_text = match &edited_text {
+            Some(edited) => decode(edited).0,
+            None => raw.to_owned(),
+        };
+        let source_text = match &edited_text {
+            Some(edited) => edited.as_str(),
+            None => encoded,
+        };
+        let (range, anchor) = cell_anchor(widget_id, base_char, source_text, &next_text);
+        state.active_range = Some(range);
+        state.history = Some(anchor);
+        if !state.cross_selection
+            && let Some(range) = response
+                .cursor_range
+                .map(|cursor| cursor.as_sorted_char_range())
+        {
+            let start = base_char + map.source_for_local(range.start);
+            let end = base_char + map.source_for_local(range.end);
+            state.selection = Some(start.min(end)..start.max(end));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_cell(
     ui: &mut Ui,
@@ -613,64 +832,30 @@ fn show_cell(
     let widget_id = cell_id(id, state.epoch, location);
     let encoded = &source[cell.content.clone()];
     let (mut raw, map) = decode(encoded);
-    let pending = pending.cloned();
-    let mut handled = false;
+    let handled = apply_cell_pending(
+        ui,
+        state,
+        widget_id,
+        location,
+        base_char,
+        &cell_chars,
+        &map,
+        pending,
+    );
     let mut scroll = None;
 
-    if let Some(pending) = pending.filter(|pending| {
-        cell_chars.start <= pending.range.start && pending.range.end <= cell_chars.end
-    }) {
-        let start = map.local_for_source(pending.range.start.saturating_sub(base_char));
-        let end = map.local_for_source(pending.range.end.saturating_sub(base_char));
-        store_cursor(ui.ctx(), widget_id, start..end);
-        if pending.focus {
-            ui.memory_mut(|memory| memory.request_focus(widget_id));
-            state.active_cell = Some(location);
-            state.active_segment = None;
-        }
-        if !state.cross_selection {
-            state.selection = Some(pending.range.clone());
-        }
-        handled = true;
-    }
-
-    let inner_width = (column_width - 2.0 * CELL_PAD_X).max(24.0);
-    let font = if header {
-        FontId::new(font_size, FontFamily::Name(crate::fonts::BOLD.into()))
-    } else {
-        FontId::new(font_size, FontFamily::Proportional)
-    };
-    let alignment = match align {
-        Some(crate::commands::ColumnAlign::Center) => Align::Center,
-        Some(crate::commands::ColumnAlign::Right) => Align::RIGHT,
-        _ => Align::LEFT,
-    };
-    let fill = if header {
-        style::color(tokens.colors.table_header)
-    } else {
-        Color32::TRANSPARENT
-    };
+    let visuals = cell_visuals(header, tokens, font_size, column_width, align);
     let spans = cached_cell_spans(ui.ctx(), widget_id, &raw);
     let frame = egui::Frame::none()
-        .fill(fill)
+        .fill(visuals.fill)
         .inner_margin(Margin::symmetric(CELL_PAD_X, CELL_PAD_Y));
     let shown = frame.show(ui, |ui| {
-        ui.set_width(inner_width);
+        ui.set_width(visuals.inner_width);
         // A cell is one visual line: only the formula the caret or selection
         // actually touches shows its source; other formulas stay rendered
         // while the cell has focus. Unfocused cells never reveal sources.
         let focused = ui.memory(|memory| memory.has_focus(widget_id));
-        let selection = if focused {
-            TextEditState::load(ui.ctx(), widget_id)
-                .and_then(|state| state.cursor.char_range())
-                .map(|range| {
-                    let [start, end] = range.sorted();
-                    start.index..end.index
-                })
-                .unwrap_or(0..0)
-        } else {
-            0..0
-        };
+        let selection = cell_selection(ui.ctx(), widget_id, focused);
         let presentation = cell_text(ui, &raw, &spans, tokens, font_size, selection, focused, tex);
         let original = raw.clone();
         let mut layouter = |ui: &Ui, text: &str, width: f32| {
@@ -707,58 +892,19 @@ fn show_cell(
         track_widget(state, widget_id);
         let response = TextEdit::multiline(text)
             .id(widget_id)
-            .font(font)
+            .font(visuals.font)
             .text_color(style::color(tokens.colors.text))
-            .desired_width(inner_width)
+            .desired_width(visuals.inner_width)
             .desired_rows(1)
             .frame(false)
             .margin(Margin::ZERO)
             .lock_focus(true)
-            .horizontal_align(alignment)
+            .horizontal_align(visuals.alignment)
             .layouter(&mut layouter)
             .show(ui);
         let changed = response.response.changed();
-        if let Some(pointer) = ui.ctx().pointer_hover_pos()
-            && response
-                .galley
-                .rect
-                .translate(response.galley_pos.to_vec2())
-                .contains(pointer)
-        {
-            let local = response
-                .galley
-                .cursor_from_pos(pointer - response.galley_pos)
-                .ccursor
-                .index;
-            if let Some(link) = cell_link(links, encoded, cell.content.start, &map, local) {
-                super::view::show_link_tooltip(
-                    ui,
-                    response.response.id.with("link-url"),
-                    &link.target,
-                );
-                if ui.input(|input| input.modifiers.command) {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-            }
-        }
-        if response.response.clicked()
-            && ui.input(|input| input.modifiers.command)
-            && let Some(pointer) = ui.ctx().pointer_interact_pos()
-            && response
-                .galley
-                .rect
-                .translate(response.galley_pos.to_vec2())
-                .contains(pointer)
-        {
-            let local = response
-                .galley
-                .cursor_from_pos(pointer - response.galley_pos)
-                .ccursor
-                .index;
-            if let Some(link) = cell_link(links, encoded, cell.content.start, &map, local) {
-                ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
-            }
-        }
+        cell_pointer_tooltip(ui, &response, links, encoded, cell.content.start, &map);
+        cell_pointer_open(ui, &response, links, encoded, cell.content.start, &map);
         if !changed {
             draw_cell_formulas(
                 ui,
@@ -774,53 +920,10 @@ fn show_cell(
                 paint_matches(ui, response.galley_pos, &response.galley, &local, tokens);
             }
         }
-        let (caret, selection, cursor_index) = edit_cursor_rects(
-            response.response.has_focus(),
-            response.cursor_range,
-            &response.galley,
-            response.galley_pos,
-            ui.clip_rect(),
+        finish_cell(
+            ui, state, output, &response, location, base_char, cell, encoded, &raw, &map, readonly,
+            changed, widget_id,
         );
-        if let Some(caret) = caret {
-            output.caret_rect = Some(caret);
-        }
-        if let Some(selection) = selection {
-            output.selection_rect = Some(selection);
-        }
-        if let Some(local) = cursor_index {
-            output.caret_char = Some(base_char + map.source_for_local(local));
-        }
-        let edited_text = (!readonly && changed).then(|| escape_cell_input(&raw));
-        if let Some(edited) = &edited_text {
-            output.edits.push(CellEdit {
-                range: cell.content.clone(),
-                encoded: edited.clone(),
-            });
-        }
-        if response.response.has_focus() {
-            state.active_cell = Some(location);
-            state.active_segment = None;
-            let next_text = match &edited_text {
-                Some(edited) => decode(edited).0,
-                None => raw.clone(),
-            };
-            let source_text = match &edited_text {
-                Some(edited) => edited.as_str(),
-                None => encoded,
-            };
-            let (range, anchor) = cell_anchor(widget_id, base_char, source_text, &next_text);
-            state.active_range = Some(range);
-            state.history = Some(anchor);
-            if !state.cross_selection
-                && let Some(range) = response
-                    .cursor_range
-                    .map(|cursor| cursor.as_sorted_char_range())
-            {
-                let start = base_char + map.source_for_local(range.start);
-                let end = base_char + map.source_for_local(range.end);
-                state.selection = Some(start.min(end)..start.max(end));
-            }
-        }
         if handled {
             scroll = Some(response.response.rect);
         }
