@@ -3666,26 +3666,20 @@ impl Shell {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         strip.spacing_mut().item_spacing.x = control.space_xs;
-        enum TabMenu {
-            Close(usize),
-            CloseOthers(u64),
-            CloseSaved,
-            Reveal(PathBuf),
-        }
-
-        let (active, tabs) = (self.active, self.tabs.as_slice());
-        let has_saved = tabs.iter().any(|tab| !tab.is_dirty());
-        let has_others = tabs.len() > 1;
-        let (mut activated, mut closing, mut new): (Option<usize>, Option<usize>, bool) =
-            (None, None, false);
-        let mut tab_menu: Option<TabMenu> = None;
-        let mut tab_rects: Vec<Rect> = Vec::with_capacity(tabs.len());
-        let mut drag_start: Option<usize> = None;
+        let active = self.active;
+        let has_saved = self.tabs.iter().any(|tab| !tab.is_dirty());
+        let has_others = self.tabs.len() > 1;
+        let mut activated = None;
+        let mut closing = None;
+        let mut new = false;
+        let mut tab_menu = None;
+        let mut tab_rects = Vec::with_capacity(self.tabs.len());
+        let mut drag_start = None;
         ScrollArea::horizontal()
             .auto_shrink([false; 2])
             .show(&mut strip, |ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    for (index, tab) in tabs.iter().enumerate() {
+                    for (index, tab) in self.tabs.iter().enumerate() {
                         let tab_chip = document_tab(
                             ui,
                             tab.name(s.untitled),
@@ -3706,36 +3700,9 @@ impl Shell {
                         let tab_id = tab.id;
                         let tab_path = tab.path.clone();
                         response.context_menu(|ui| {
-                            if ui.add(menu_item(s.item_close_tab, "Ctrl+W")).clicked() {
-                                tab_menu = Some(TabMenu::Close(index));
-                            }
-                            if ui
-                                .add_enabled(has_others, menu_item(s.item_close_others, ""))
-                                .clicked()
-                            {
-                                tab_menu = Some(TabMenu::CloseOthers(tab_id));
-                            }
-                            if ui
-                                .add_enabled(has_saved, menu_item(s.item_close_saved, ""))
-                                .clicked()
-                            {
-                                tab_menu = Some(TabMenu::CloseSaved);
-                            }
-                            menu_separator(ui);
-                            if ui
-                                .add_enabled(tab_path.is_some(), menu_item(s.item_copy_path, ""))
-                                .clicked()
-                                && let Some(path) = &tab_path
-                            {
-                                ui.ctx().copy_text(path.display().to_string());
-                            }
-                            if ui
-                                .add_enabled(tab_path.is_some(), menu_item(s.item_reveal, ""))
-                                .clicked()
-                                && let Some(path) = tab_path.clone()
-                            {
-                                tab_menu = Some(TabMenu::Reveal(path));
-                            }
+                            tab_menu = tab_context_menu(
+                                ui, s, index, tab_id, tab_path, has_others, has_saved,
+                            );
                         });
                         if tab_chip.close.is_some_and(|close| close.clicked()) {
                             closing = Some(index);
@@ -3758,23 +3725,42 @@ impl Shell {
         if let Some(index) = drag_start {
             self.dragging_tab = Some(index);
         }
-        if let Some(from) = self.dragging_tab {
-            if ui.input(|input| input.pointer.primary_down()) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                if let Some(pos) = ui.ctx().pointer_interact_pos()
-                    && let Some(to) = tab_rects
-                        .iter()
-                        .position(|rect| rect.x_range().contains(pos.x))
-                    && to != from
-                {
-                    self.move_tab(from, to);
-                    self.dragging_tab = Some(to);
-                }
-            } else {
-                self.dragging_tab = None;
-            }
+        self.handle_tab_drag(ui, &tab_rects);
+        self.apply_tab_menu(tab_menu);
+        if let Some(index) = closing {
+            self.close_tab(index);
         }
-        match tab_menu {
+        if let Some(index) = activated {
+            self.activate(index);
+        }
+        if new {
+            self.new_file();
+        }
+    }
+
+    /// Reorders the tab strip while a tab is held and dragged over another.
+    fn handle_tab_drag(&mut self, ui: &Ui, tab_rects: &[Rect]) {
+        let Some(from) = self.dragging_tab else {
+            return;
+        };
+        if ui.input(|input| input.pointer.primary_down()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if let Some(pos) = ui.ctx().pointer_interact_pos()
+                && let Some(to) = tab_rects
+                    .iter()
+                    .position(|rect| rect.x_range().contains(pos.x))
+                && to != from
+            {
+                self.move_tab(from, to);
+                self.dragging_tab = Some(to);
+            }
+        } else {
+            self.dragging_tab = None;
+        }
+    }
+
+    fn apply_tab_menu(&mut self, menu: Option<TabMenu>) {
+        match menu {
             Some(TabMenu::Close(index)) => self.close_tab(index),
             Some(TabMenu::CloseOthers(id)) => self.close_other_tabs(id),
             Some(TabMenu::CloseSaved) => self.close_saved_tabs(),
@@ -3784,15 +3770,6 @@ impl Shell {
                 }
             }
             None => {}
-        }
-        if let Some(index) = closing {
-            self.close_tab(index);
-        }
-        if let Some(index) = activated {
-            self.activate(index);
-        }
-        if new {
-            self.new_file();
         }
     }
 
@@ -5565,6 +5542,58 @@ fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Out
 /// eframe runs for a close request can be skipped.
 fn can_skip_ui_on_close(close_requested: bool, tabs: &[Tab]) -> bool {
     close_requested && !tabs.iter().any(Tab::is_dirty)
+}
+
+/// A command from a tab's right-click menu.
+enum TabMenu {
+    Close(usize),
+    CloseOthers(u64),
+    CloseSaved,
+    Reveal(PathBuf),
+}
+
+/// Draws one tab's context menu and returns the command it chose.
+fn tab_context_menu(
+    ui: &mut Ui,
+    s: &crate::i18n::Strings,
+    index: usize,
+    tab_id: u64,
+    tab_path: Option<PathBuf>,
+    has_others: bool,
+    has_saved: bool,
+) -> Option<TabMenu> {
+    let mut menu = None;
+    if ui.add(menu_item(s.item_close_tab, "Ctrl+W")).clicked() {
+        menu = Some(TabMenu::Close(index));
+    }
+    if ui
+        .add_enabled(has_others, menu_item(s.item_close_others, ""))
+        .clicked()
+    {
+        menu = Some(TabMenu::CloseOthers(tab_id));
+    }
+    if ui
+        .add_enabled(has_saved, menu_item(s.item_close_saved, ""))
+        .clicked()
+    {
+        menu = Some(TabMenu::CloseSaved);
+    }
+    menu_separator(ui);
+    if ui
+        .add_enabled(tab_path.is_some(), menu_item(s.item_copy_path, ""))
+        .clicked()
+        && let Some(path) = &tab_path
+    {
+        ui.ctx().copy_text(path.display().to_string());
+    }
+    if ui
+        .add_enabled(tab_path.is_some(), menu_item(s.item_reveal, ""))
+        .clicked()
+        && let Some(path) = tab_path.clone()
+    {
+        menu = Some(TabMenu::Reveal(path));
+    }
+    menu
 }
 
 /// Every global keyboard shortcut consumed in one frame.
