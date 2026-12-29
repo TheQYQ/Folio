@@ -10,9 +10,21 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// A file watcher that reports external modifications.
 pub struct FileWatcher {
-    _watcher: RecommendedWatcher,
+    watcher: RecommendedWatcher,
     rx: Receiver<notify::Result<Event>>,
     target: PathBuf,
+    parent: PathBuf,
+}
+
+impl Drop for FileWatcher {
+    fn drop(&mut self) {
+        // `RecommendedWatcher`'s Windows backend only signals its server
+        // thread to stop when dropped, so the directory handles can outlive
+        // this value and make an immediate rename or delete fail with a
+        // sharing violation. `unwatch` waits for the handle to close first.
+        let _ = self.watcher.unwatch(&self.parent);
+        let _ = self.watcher.unwatch(&self.target);
+    }
 }
 
 impl FileWatcher {
@@ -61,10 +73,12 @@ impl FileWatcher {
         watcher.watch(parent, RecursiveMode::NonRecursive)?;
         watcher.watch(&target, RecursiveMode::NonRecursive)?;
 
+        let parent = parent.to_path_buf();
         Ok(Self {
-            _watcher: watcher,
+            watcher,
             rx,
             target,
+            parent,
         })
     }
 
