@@ -2,11 +2,11 @@
 
 | Field | Value |
 |---|---|
-| Observed at | 2026-12-29T14:24:41+08:00 |
-| Commit | `fc5a917479203619af2bb562b895beefe6771543` |
+| Observed at | 2026-12-29T14:29:16+08:00 |
+| Commit | `ac5a85dad498288ba11683f6d39b2e4f33863dda` |
 | Tool | `custom Python stdlib Rust token analyzer (.maintainability/collect_mi.py)` |
 | Language / stack | Rust 2024 workspace (6 crates, egui/eframe) |
-| Project MI (LOC-weighted) | **42.76** |
+| Project MI (LOC-weighted) | **42.82** |
 | Red modules (MI < 10.0) | 0 |
 | Red module LOC ratio | 0.00% |
 | Decision | **MODULARIZE_AND_DEVELOP** |
@@ -36,13 +36,13 @@ These are the suggested defaults from the task template; MI formulas that penali
 | `app::commands` | 2 | 2396 | 88 | 5.75 | 42.20 | OK |
 | `app::export` | 1 | 1789 | 77 | 3.62 | 43.36 | OK |
 | `app::tex` | 7 | 1571 | 76 | 2.93 | 45.87 | OK |
-| `markdown` | 2 | 1534 | 71 | 4.17 | 45.77 | OK |
+| `markdown` | 2 | 1571 | 75 | 3.95 | 47.04 | OK |
 | `document` | 3 | 1080 | 52 | 4.27 | 47.80 | OK |
 | `theme` | 2 | 840 | 37 | 1.41 | 49.42 | OK |
 | `fs` | 6 | 693 | 37 | 3.49 | 48.30 | OK |
 | `app::platform` | 1 | 442 | 19 | 3.63 | 45.89 | OK |
 | `config` | 1 | 147 | 15 | 0.60 | 60.84 | OK |
-| **Total / project** | 48 | 32611 | 1234 | 4.97 | **42.76** | OK |
+| **Total / project** | 48 | 32648 | 1238 | 4.95 | **42.82** | OK |
 
 ## 3. Red modules and red files
 
@@ -67,7 +67,6 @@ Lowest-MI functions (top 10):
 
 | Function | File:line | SLOC | CC | Volume | MI |
 |---|---|---:|---:|---:|---:|
-| `push_body_inner` | `crates/markdown/src/export.rs:267` | 129 | 34 | 5806 | 23.03 |
 | `compile_document_with` | `crates/app/src/bin/sodamd/tex/document.rs:86` | 134 | 25 | 7388 | 23.15 |
 | `file_tree` | `crates/app/src/bin/sodamd/main.rs:3813` | 138 | 22 | 7474 | 23.24 |
 | `segmented_view` | `crates/app/src/bin/sodamd/editor/view.rs:1416` | 150 | 14 | 7913 | 23.35 |
@@ -77,18 +76,19 @@ Lowest-MI functions (top 10):
 | `ui` | `crates/app/src/bin/sodamd/menus.rs:67` | 133 | 23 | 7026 | 23.64 |
 | `folder_search` | `crates/app/src/bin/sodamd/dialogs.rs:1238` | 133 | 20 | 7159 | 23.99 |
 | `label` | `crates/app/src/bin/sodamd/main.rs:565` | 71 | 67 | 6070 | 24.12 |
+| `palette` | `crates/app/src/bin/sodamd/main.rs:4693` | 131 | 16 | 8244 | 24.24 |
 
 ## 4. Trend
 
-- Observation history: 27 record(s) in `.maintainability/observations.jsonl` (this record included).
-- Recent project MI series (window 3): `[42.69, 42.74, 42.76]`
+- Observation history: 28 record(s) in `.maintainability/observations.jsonl` (this record included).
+- Recent project MI series (window 3): `[42.74, 42.76, 42.82]`
 - Trend: not a 3-point consecutive decline.
 
 ## 5. Decision basis and auxiliary evidence
 
-- Reason: project_mi=42.76 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.44%
-- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.44%; git churn (last 30 days, commits touching Rust) = 218; open defect rate unavailable offline (no issue tracker access, not fabricated).
-- 30-day commit frequency by module (commits touching the module): `app::shell`=101, `app::editor`=96, `app::ui`=65, `app::commands`=25, `markdown`=21, `theme`=17, `fs`=16, `document`=15, `app::platform`=11, `app::export`=10, `config`=9, `app::tex`=2, `other`=2.
+- Reason: project_mi=42.82 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.45%
+- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.45%; git churn (last 30 days, commits touching Rust) = 219; open defect rate unavailable offline (no issue tracker access, not fabricated).
+- 30-day commit frequency by module (commits touching the module): `app::shell`=101, `app::editor`=96, `app::ui`=65, `app::commands`=25, `markdown`=22, `theme`=17, `fs`=16, `document`=15, `app::platform`=11, `app::export`=10, `config`=9, `app::tex`=2, `other`=2.
 - Test-only code excluded from MI weights: yes; tests remain in the normal test/gate runs.
 
 ## 6. This round's execution
