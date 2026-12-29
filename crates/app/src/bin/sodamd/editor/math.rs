@@ -398,161 +398,145 @@ impl Parser {
             return self.expand_macro(&def);
         }
         Some(match name {
-            "frac" | "dfrac" => {
-                let numerator = self.group()?;
-                let denominator = self.group()?;
-                MathNode::Fraction(Box::new(numerator), Box::new(denominator))
-            }
-            "overset" | "underset" | "stackrel" => {
-                let annotation = self.group()?;
-                let base = self.group()?;
-                MathNode::Stack {
-                    base: Box::new(base),
-                    annotation: Box::new(annotation),
-                    above: name != "underset",
-                }
-            }
-            "phantom" | "hphantom" | "vphantom" => {
-                let body = self.group()?;
-                MathNode::Phantom {
-                    body: Box::new(body),
-                    keep_width: name != "vphantom",
-                    keep_height: name != "hphantom",
-                }
-            }
-            "smash" => {
-                let save = self.at;
-                self.skip_spaces();
-                let (keep_ascent, keep_descent) = if self.peek() == Some('[') {
-                    let raw = self.take_raw_delimited('[', ']')?;
-                    match raw.trim() {
-                        "t" => (true, false),
-                        "b" => (false, true),
-                        _ => return None,
-                    }
-                } else {
-                    self.at = save;
-                    (false, false)
-                };
-                MathNode::Smash {
-                    body: Box::new(self.group()?),
-                    keep_ascent,
-                    keep_descent,
-                }
-            }
-            "substack" => {
-                let raw = self.read_raw_group()?;
-                let rows = split_rows(&raw)?
-                    .into_iter()
-                    .map(|row| {
-                        parse_fragment(&row, Rc::clone(&self.env), self.depth)
-                            .map(|node| vec![node])
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                MathNode::Environment {
-                    kind: EnvKind::Gathered,
-                    rows,
-                    row_gaps: Vec::new(),
-                }
-            }
-            "binom" | "dbinom" | "tbinom" => {
-                let top = self.group()?;
-                let bottom = self.group()?;
-                MathNode::Binom {
-                    top: Box::new(top),
-                    bottom: Box::new(bottom),
-                }
-            }
-            "sqrt" => {
-                let save = self.at;
-                self.skip_spaces();
-                if self.peek() == Some('[') {
-                    let raw = self.take_raw_delimited('[', ']')?;
-                    let index = parse_fragment(&raw, Rc::clone(&self.env), self.depth)?;
-                    let arg = self.group()?;
-                    MathNode::SqrtIndex {
-                        arg: Box::new(arg),
-                        index: Box::new(index),
-                    }
-                } else {
-                    self.at = save;
-                    MathNode::Sqrt(Box::new(self.group()?))
-                }
-            }
-            "overline" | "underline" => {
-                let body = self.group()?;
-                MathNode::Overline {
-                    body: Box::new(body),
-                    under: name == "underline",
-                }
-            }
-            "hat" | "widehat" => self.accent("ˆ")?,
-            "bar" => self.accent("¯")?,
-            "vec" => self.accent("→")?,
-            "tilde" | "widetilde" => self.accent("˜")?,
-            "dot" => self.accent("˙")?,
-            "ddot" => self.accent("¨")?,
-            "check" => self.accent("ˇ")?,
-            "breve" => self.accent("˘")?,
-            "acute" => self.accent("´")?,
-            "grave" => self.accent("`")?,
-            "text" | "mathrm" | "operatorname" | "mathsf" | "textrm" | "textnormal" => {
-                restyle(self.group()?, upright_style)
-            }
-            "mathbf" | "textbf" => restyle(self.group()?, bold_upright_style),
-            "mathbb" => restyle(self.group()?, blackboard_style),
-            "mathcal" => restyle(self.group()?, script_style),
-            "mathit" | "textit" => restyle(self.group()?, italic_style),
-            "boldsymbol" => restyle(self.group()?, bold_style),
-            "mathtt" | "texttt" => restyle(self.group()?, mono_style),
-            "begin" => {
-                let raw = self.read_raw_group()?;
-                let env_name = raw.trim();
-                let kind = environment_kind(env_name)?;
-                if matches!(env_name, "alignedat" | "alignat" | "alignat*") {
-                    let columns: usize = self.read_raw_group()?.trim().parse().ok()?;
-                    if !(1..=9).contains(&columns) {
-                        return None;
-                    }
-                }
-                self.parse_environment(env_name, kind)?
-            }
+            "frac" | "dfrac" => self.command_fraction()?,
+            "overset" | "underset" | "stackrel" => self.command_stack(name)?,
+            "phantom" | "hphantom" | "vphantom" => self.command_phantom(name)?,
+            "smash" => self.command_smash()?,
+            "substack" => self.command_substack()?,
+            "binom" | "dbinom" | "tbinom" => self.command_binom()?,
+            "sqrt" => self.command_sqrt()?,
+            "overline" | "underline" => self.command_overline(name)?,
+            "begin" => self.command_begin()?,
             "end" => return None,
-            "left" | "right" => {
-                let save = self.at;
-                self.skip_spaces();
-                if self.peek() == Some('.') {
-                    self.at += 1;
-                } else {
-                    self.at = save;
-                }
-                MathNode::Space(0.0)
-            }
-            "," | ";" | ":" | " " => MathNode::Space(0.2),
-            "quad" => MathNode::Space(1.0),
-            "qquad" => MathNode::Space(2.0),
-            "!" => MathNode::Space(-0.1),
-            "\\" => MathNode::Space(0.5),
+            "left" | "right" => self.command_left_right(),
+            _ if let Some(glyph) = accent_glyph(name) => self.accent(glyph)?,
+            _ if let Some(transform) = font_transform(name) => restyle(self.group()?, transform),
+            _ if let Some(space) = spacing_command(name) => MathNode::Space(space),
             _ if is_operator(name) => MathNode::Operator(name.to_owned()),
-            _ => match symbol(name) {
-                Some((text, italic)) => MathNode::Symbol {
-                    text: text.to_owned(),
-                    style: if italic {
-                        GlyphStyle::ITALIC
-                    } else {
-                        GlyphStyle::UPRIGHT
-                    },
-                    spaced: false,
-                },
-                // An unknown command keeps its name: the formula stays
-                // readable instead of falling back to raw TeX.
-                None => MathNode::Symbol {
-                    text: name.to_owned(),
-                    style: GlyphStyle::UPRIGHT,
-                    spaced: false,
-                },
-            },
+            _ => command_symbol(name),
         })
+    }
+
+    fn command_fraction(&mut self) -> Option<MathNode> {
+        let numerator = self.group()?;
+        let denominator = self.group()?;
+        Some(MathNode::Fraction(
+            Box::new(numerator),
+            Box::new(denominator),
+        ))
+    }
+
+    fn command_stack(&mut self, name: &str) -> Option<MathNode> {
+        let annotation = self.group()?;
+        let base = self.group()?;
+        Some(MathNode::Stack {
+            base: Box::new(base),
+            annotation: Box::new(annotation),
+            above: name != "underset",
+        })
+    }
+
+    fn command_phantom(&mut self, name: &str) -> Option<MathNode> {
+        let body = self.group()?;
+        Some(MathNode::Phantom {
+            body: Box::new(body),
+            keep_width: name != "vphantom",
+            keep_height: name != "hphantom",
+        })
+    }
+
+    fn command_smash(&mut self) -> Option<MathNode> {
+        let save = self.at;
+        self.skip_spaces();
+        let (keep_ascent, keep_descent) = if self.peek() == Some('[') {
+            let raw = self.take_raw_delimited('[', ']')?;
+            match raw.trim() {
+                "t" => (true, false),
+                "b" => (false, true),
+                _ => return None,
+            }
+        } else {
+            self.at = save;
+            (false, false)
+        };
+        Some(MathNode::Smash {
+            body: Box::new(self.group()?),
+            keep_ascent,
+            keep_descent,
+        })
+    }
+
+    fn command_substack(&mut self) -> Option<MathNode> {
+        let raw = self.read_raw_group()?;
+        let rows = split_rows(&raw)?
+            .into_iter()
+            .map(|row| {
+                parse_fragment(&row, Rc::clone(&self.env), self.depth).map(|node| vec![node])
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(MathNode::Environment {
+            kind: EnvKind::Gathered,
+            rows,
+            row_gaps: Vec::new(),
+        })
+    }
+
+    fn command_binom(&mut self) -> Option<MathNode> {
+        let top = self.group()?;
+        let bottom = self.group()?;
+        Some(MathNode::Binom {
+            top: Box::new(top),
+            bottom: Box::new(bottom),
+        })
+    }
+
+    fn command_sqrt(&mut self) -> Option<MathNode> {
+        let save = self.at;
+        self.skip_spaces();
+        if self.peek() == Some('[') {
+            let raw = self.take_raw_delimited('[', ']')?;
+            let index = parse_fragment(&raw, Rc::clone(&self.env), self.depth)?;
+            let arg = self.group()?;
+            Some(MathNode::SqrtIndex {
+                arg: Box::new(arg),
+                index: Box::new(index),
+            })
+        } else {
+            self.at = save;
+            Some(MathNode::Sqrt(Box::new(self.group()?)))
+        }
+    }
+
+    fn command_overline(&mut self, name: &str) -> Option<MathNode> {
+        let body = self.group()?;
+        Some(MathNode::Overline {
+            body: Box::new(body),
+            under: name == "underline",
+        })
+    }
+
+    fn command_begin(&mut self) -> Option<MathNode> {
+        let raw = self.read_raw_group()?;
+        let env_name = raw.trim();
+        let kind = environment_kind(env_name)?;
+        if matches!(env_name, "alignedat" | "alignat" | "alignat*") {
+            let columns: usize = self.read_raw_group()?.trim().parse().ok()?;
+            if !(1..=9).contains(&columns) {
+                return None;
+            }
+        }
+        self.parse_environment(env_name, kind)
+    }
+
+    fn command_left_right(&mut self) -> MathNode {
+        let save = self.at;
+        self.skip_spaces();
+        if self.peek() == Some('.') {
+            self.at += 1;
+        } else {
+            self.at = save;
+        }
+        MathNode::Space(0.0)
     }
 
     fn accent(&mut self, glyph: &'static str) -> Option<MathNode> {
@@ -912,6 +896,70 @@ impl Parser {
                 spaced: false,
             },
         }
+    }
+}
+
+/// The accent glyph for a TeX accent command.
+fn accent_glyph(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "hat" | "widehat" => "ˆ",
+        "bar" => "¯",
+        "vec" => "→",
+        "tilde" | "widetilde" => "˜",
+        "dot" => "˙",
+        "ddot" => "¨",
+        "check" => "ˇ",
+        "breve" => "˘",
+        "acute" => "´",
+        "grave" => "`",
+        _ => return None,
+    })
+}
+
+/// The glyph-style transform for a TeX font command.
+fn font_transform(name: &str) -> Option<fn(GlyphStyle) -> GlyphStyle> {
+    Some(match name {
+        "text" | "mathrm" | "operatorname" | "mathsf" | "textrm" | "textnormal" => upright_style,
+        "mathbf" | "textbf" => bold_upright_style,
+        "mathbb" => blackboard_style,
+        "mathcal" => script_style,
+        "mathit" | "textit" => italic_style,
+        "boldsymbol" => bold_style,
+        "mathtt" | "texttt" => mono_style,
+        _ => return None,
+    })
+}
+
+/// The fixed width in em of a TeX spacing command.
+fn spacing_command(name: &str) -> Option<f32> {
+    Some(match name {
+        "," | ";" | ":" | " " => 0.2,
+        "quad" => 1.0,
+        "qquad" => 2.0,
+        "!" => -0.1,
+        "\\" => 0.5,
+        _ => return None,
+    })
+}
+
+/// A symbol node for a TeX symbol command; an unknown command keeps its name
+/// so the formula stays readable instead of falling back to raw TeX.
+fn command_symbol(name: &str) -> MathNode {
+    match symbol(name) {
+        Some((text, italic)) => MathNode::Symbol {
+            text: text.to_owned(),
+            style: if italic {
+                GlyphStyle::ITALIC
+            } else {
+                GlyphStyle::UPRIGHT
+            },
+            spaced: false,
+        },
+        None => MathNode::Symbol {
+            text: name.to_owned(),
+            style: GlyphStyle::UPRIGHT,
+            spaced: false,
+        },
     }
 }
 
