@@ -611,75 +611,105 @@ impl Command {
     /// What the palette lists it as.
     fn label(self, lang: Lang) -> Cow<'static, str> {
         let s = strings(lang);
-        match self {
-            Command::Undo => s.item_undo.into(),
-            Command::Redo => s.item_redo.into(),
-            Command::New => s.item_new_file.into(),
-            Command::Open => s.item_open.into(),
-            Command::OpenFolder => s.item_open_folder.into(),
-            Command::Save => s.item_save.into(),
-            Command::SaveAs => s.item_save_as.into(),
-            Command::ExportHtml => s.item_export_html.into(),
-            Command::ExportPdf => s.item_export_pdf.into(),
-            Command::Print => s.item_print.into(),
-            Command::CompileLatex => s.item_compile_latex.into(),
-            Command::Find => s.item_find.into(),
-            Command::Replace => s.item_replace.into(),
-            Command::SearchFolder => s.item_search_folder.into(),
-            Command::SourceMode => s.item_source_mode.into(),
-            Command::ToggleSidebar => s.item_toggle_sidebar.into(),
-            Command::Settings => s.settings.into(),
-            Command::About => s.item_about.into(),
-            Command::ZoomIn => s.item_zoom_in.into(),
-            Command::ZoomOut => s.item_zoom_out.into(),
-            Command::ZoomReset => s.item_zoom_reset.into(),
-            Command::Fullscreen => s.item_fullscreen.into(),
-            Command::LightTheme => s.light.into(),
-            Command::DarkTheme => s.dark.into(),
-            Command::CloseTab => s.item_close_tab.into(),
-            Command::NextTab => s.item_next_tab.into(),
-            Command::PrevTab => s.item_prev_tab.into(),
-            Command::TableRow => s.item_table_row.into(),
-            Command::TableColumn => s.item_table_column.into(),
-            Command::TableRowDelete => s.item_table_row_delete.into(),
-            Command::TableColumnDelete => s.item_table_column_delete.into(),
-            Command::LineEnding => s.item_line_ending.into(),
-            Command::AlignLeft => s.item_align_left.into(),
-            Command::AlignCenter => s.item_align_center.into(),
-            Command::AlignRight => s.item_align_right.into(),
-            Command::Heading(level) => s.heading(level).into(),
-            Command::Paragraph => s.item_paragraph.into(),
-            Command::HeadingUp => s.item_heading_up.into(),
-            Command::HeadingDown => s.item_heading_down.into(),
-            Command::BulletList => s.item_bullet_list.into(),
-            Command::OrderedList => s.item_ordered_list.into(),
-            Command::TaskList => s.item_task_list.into(),
-            Command::TaskStatus => s.item_task_status.into(),
-            Command::BlockQuote => s.item_block_quote.into(),
-            Command::CodeBlock => s.item_code_block.into(),
-            Command::MathBlock => s.item_math_block.into(),
-            Command::Table => s.item_table.into(),
-            Command::HorizontalRule => s.item_horizontal_rule.into(),
-            Command::Indent => s.item_indent.into(),
-            Command::Outdent => s.item_outdent.into(),
-            Command::Bold => s.item_bold.into(),
-            Command::Italic => s.item_italic.into(),
-            Command::Strikethrough => s.item_strikethrough.into(),
-            Command::InlineCode => s.item_inline_code.into(),
-            Command::InlineMath => s.item_inline_math.into(),
-            Command::Link => s.item_link.into(),
-            Command::Image => s.item_image.into(),
-            Command::CleanupAssets => s.item_cleanup_assets.into(),
-            Command::Cut => s.item_cut.into(),
-            Command::Copy => s.item_copy.into(),
-            Command::SelectAll => s.item_select_all.into(),
-            Command::MoveLineUp => s.item_move_line_up.into(),
-            Command::MoveLineDown => s.item_move_line_down.into(),
-            Command::DeleteLine => s.item_delete_line.into(),
-            Command::JumpTop => s.item_jump_top.into(),
-            Command::JumpBottom => s.item_jump_bottom.into(),
+        if let Command::Heading(level) = self {
+            return s.heading(level).into();
         }
+        file_command_label(self, s)
+            .or_else(|| edit_command_label(self, s))
+            .or_else(|| paragraph_command_label(self, s))
+            .or_else(|| format_command_label(self, s))
+            .unwrap_or_default()
+            .into()
     }
+}
+
+fn file_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'static str> {
+    Some(match command {
+        Command::Undo => s.item_undo,
+        Command::Redo => s.item_redo,
+        Command::New => s.item_new_file,
+        Command::Open => s.item_open,
+        Command::OpenFolder => s.item_open_folder,
+        Command::Save => s.item_save,
+        Command::SaveAs => s.item_save_as,
+        Command::ExportHtml => s.item_export_html,
+        Command::ExportPdf => s.item_export_pdf,
+        Command::Print => s.item_print,
+        Command::CompileLatex => s.item_compile_latex,
+        Command::Find => s.item_find,
+        Command::Replace => s.item_replace,
+        Command::SearchFolder => s.item_search_folder,
+        Command::SourceMode => s.item_source_mode,
+        Command::ToggleSidebar => s.item_toggle_sidebar,
+        Command::Settings => s.settings,
+        Command::About => s.item_about,
+        Command::ZoomIn => s.item_zoom_in,
+        Command::ZoomOut => s.item_zoom_out,
+        Command::ZoomReset => s.item_zoom_reset,
+        Command::Fullscreen => s.item_fullscreen,
+        Command::LightTheme => s.light,
+        Command::DarkTheme => s.dark,
+        Command::CloseTab => s.item_close_tab,
+        Command::NextTab => s.item_next_tab,
+        Command::PrevTab => s.item_prev_tab,
+        _ => return None,
+    })
+}
+
+fn edit_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'static str> {
+    Some(match command {
+        Command::TableRow => s.item_table_row,
+        Command::TableColumn => s.item_table_column,
+        Command::TableRowDelete => s.item_table_row_delete,
+        Command::TableColumnDelete => s.item_table_column_delete,
+        Command::LineEnding => s.item_line_ending,
+        Command::AlignLeft => s.item_align_left,
+        Command::AlignCenter => s.item_align_center,
+        Command::AlignRight => s.item_align_right,
+        Command::Cut => s.item_cut,
+        Command::Copy => s.item_copy,
+        Command::SelectAll => s.item_select_all,
+        Command::MoveLineUp => s.item_move_line_up,
+        Command::MoveLineDown => s.item_move_line_down,
+        Command::DeleteLine => s.item_delete_line,
+        Command::JumpTop => s.item_jump_top,
+        Command::JumpBottom => s.item_jump_bottom,
+        _ => return None,
+    })
+}
+
+fn paragraph_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'static str> {
+    Some(match command {
+        Command::Paragraph => s.item_paragraph,
+        Command::HeadingUp => s.item_heading_up,
+        Command::HeadingDown => s.item_heading_down,
+        Command::BulletList => s.item_bullet_list,
+        Command::OrderedList => s.item_ordered_list,
+        Command::TaskList => s.item_task_list,
+        Command::TaskStatus => s.item_task_status,
+        Command::BlockQuote => s.item_block_quote,
+        Command::CodeBlock => s.item_code_block,
+        Command::MathBlock => s.item_math_block,
+        Command::Table => s.item_table,
+        Command::HorizontalRule => s.item_horizontal_rule,
+        Command::Indent => s.item_indent,
+        Command::Outdent => s.item_outdent,
+        _ => return None,
+    })
+}
+
+fn format_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'static str> {
+    Some(match command {
+        Command::Bold => s.item_bold,
+        Command::Italic => s.item_italic,
+        Command::Strikethrough => s.item_strikethrough,
+        Command::InlineCode => s.item_inline_code,
+        Command::InlineMath => s.item_inline_math,
+        Command::Link => s.item_link,
+        Command::Image => s.item_image,
+        Command::CleanupAssets => s.item_cleanup_assets,
+        _ => return None,
+    })
 }
 
 /// The find bar and what it found.
