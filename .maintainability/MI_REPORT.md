@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Observed at | 2026-12-29T08:41:37+08:00 |
-| Commit | `63388e13db6dba449ba4129e1ef0309d3f6d38e4` |
+| Observed at | 2026-12-29T09:17:03+08:00 |
+| Commit | `1254621f2dd404e87fc267b6cad19c24660918dc` |
 | Tool | `custom Python stdlib Rust token analyzer (.maintainability/collect_mi.py)` |
 | Language / stack | Rust 2024 workspace (6 crates, egui/eframe) |
 | Project MI (LOC-weighted) | **41.52** |
@@ -39,10 +39,10 @@ These are the suggested defaults from the task template; MI formulas that penali
 | `markdown` | 2 | 1529 | 67 | 4.49 | 43.58 | OK |
 | `document` | 3 | 1080 | 52 | 4.27 | 47.80 | OK |
 | `theme` | 2 | 840 | 37 | 1.41 | 49.42 | OK |
-| `fs` | 6 | 684 | 36 | 3.56 | 48.20 | OK |
+| `fs` | 6 | 693 | 37 | 3.49 | 48.30 | OK |
 | `app::platform` | 1 | 442 | 19 | 3.63 | 45.89 | OK |
 | `config` | 1 | 147 | 15 | 0.60 | 60.84 | OK |
-| **Total / project** | 48 | 31952 | 1177 | 5.17 | **41.52** | OK |
+| **Total / project** | 48 | 31961 | 1178 | 5.17 | **41.52** | OK |
 
 ## 3. Red modules and red files
 
@@ -80,15 +80,15 @@ Lowest-MI functions (top 10):
 
 ## 4. Trend
 
-- Observation history: 11 record(s) in `.maintainability/observations.jsonl` (this record included).
-- Recent project MI series (window 3): `[41.12, 41.36, 41.52]`
+- Observation history: 12 record(s) in `.maintainability/observations.jsonl` (this record included).
+- Recent project MI series (window 3): `[41.36, 41.52, 41.52]`
 - Trend: not a 3-point consecutive decline.
 
 ## 5. Decision basis and auxiliary evidence
 
-- Reason: project_mi=41.52 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.67%
-- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.67%; git churn (last 30 days, commits touching Rust) = 202; open defect rate unavailable offline (no issue tracker access, not fabricated).
-- 30-day commit frequency by module (commits touching the module): `app::shell`=97, `app::editor`=88, `app::ui`=63, `app::commands`=25, `markdown`=20, `theme`=17, `document`=15, `fs`=15, `app::platform`=11, `app::export`=10, `config`=9, `app::tex`=2, `other`=2.
+- Reason: project_mi=41.52 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.68%
+- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.68%; git churn (last 30 days, commits touching Rust) = 203; open defect rate unavailable offline (no issue tracker access, not fabricated).
+- 30-day commit frequency by module (commits touching the module): `app::shell`=97, `app::editor`=88, `app::ui`=63, `app::commands`=25, `markdown`=20, `theme`=17, `fs`=16, `document`=15, `app::platform`=11, `app::export`=10, `config`=9, `app::tex`=2, `other`=2.
 - Test-only code excluded from MI weights: yes; tests remain in the normal test/gate runs.
 
 ## 6. This round's execution
