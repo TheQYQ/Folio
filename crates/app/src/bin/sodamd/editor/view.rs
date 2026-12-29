@@ -1550,6 +1550,144 @@ fn segmented_view(
     table_grid::store_state(ui.ctx(), id, grid);
 }
 
+/// Builds a segment's layout job from pre-parsed spans and image/formula
+/// reserve rows.
+#[allow(clippy::too_many_arguments)]
+fn segment_layout_job(
+    ui: &Ui,
+    text: &str,
+    spans: &[markdown::Span],
+    reveal: &Range<usize>,
+    picture_rows: &[layout::Reserve],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    focus: bool,
+    reserve_rows: bool,
+) -> LayoutJob {
+    let mut job = layout::job_revealing(text, spans, tokens, font_size, width, reveal);
+    if reserve_rows {
+        layout::image_rows(&mut job, picture_rows);
+    }
+    layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
+    if focus {
+        layout::dim_outside(&mut job, reveal, tokens);
+    }
+    job
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_segment_galley(
+    ui: &Ui,
+    text: &str,
+    spans: &[markdown::Span],
+    reveal: &Range<usize>,
+    picture_rows: &[layout::Reserve],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    focus: bool,
+) -> Arc<Galley> {
+    layout::hang_fitted(width, spans, |wrap| {
+        let job = segment_layout_job(
+            ui,
+            text,
+            spans,
+            reveal,
+            picture_rows,
+            tokens,
+            font_size,
+            wrap,
+            focus,
+            true,
+        );
+        ui.fonts(|fonts| fonts.layout_job(job))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_segment_edited(
+    ui: &Ui,
+    text: &str,
+    original: &str,
+    spans: &[markdown::Span],
+    reveal: &Range<usize>,
+    picture_rows: &[layout::Reserve],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    focus: bool,
+) -> Arc<Galley> {
+    let fallback;
+    // A keystroke is applied to the segment inside TextEdit before it is
+    // written back to the document. Spans and reserved rows measured from the
+    // old slice no longer cover that buffer, so lay out this one frame from
+    // the edited text alone; the next frame reparses the document.
+    let (spans, reserve_rows) = if text == original {
+        (spans, true)
+    } else {
+        fallback = parse_spans(text, false);
+        (fallback.as_slice(), false)
+    };
+    layout::hang_fitted(width, spans, |wrap| {
+        let job = segment_layout_job(
+            ui,
+            text,
+            spans,
+            reveal,
+            picture_rows,
+            tokens,
+            font_size,
+            wrap,
+            focus,
+            reserve_rows,
+        );
+        ui.fonts(|fonts| fonts.layout_job(job))
+    })
+}
+
+/// Draws the segment's links, images and formulas over its laid-out text.
+#[allow(clippy::too_many_arguments)]
+fn segment_media(
+    ui: &Ui,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    document: &str,
+    global: &Range<usize>,
+    all_links: &[markdown::Link],
+    pictures: &[Picture],
+    formulas: &[Formula],
+    width: f32,
+    tokens: &Tokens,
+    font_size: f32,
+    images: &mut Images,
+) {
+    open_clicked_link(
+        ui,
+        &output.response,
+        &output.galley,
+        output.galley_pos,
+        |index| hovered_link_span(document, all_links, Some(global), index),
+    );
+    draw_pictures(
+        ui,
+        &output.galley,
+        output.galley_pos,
+        pictures,
+        width,
+        tokens,
+        images,
+    );
+    draw_formulas(
+        ui,
+        &output.galley,
+        output.galley_pos,
+        formulas,
+        width,
+        tokens,
+        font_size,
+    );
+}
+
 /// Records and writes back the replacements collected during the segmented
 /// pass, returning whether the document text changed.
 fn apply_segment_replacements(
@@ -1929,31 +2067,22 @@ fn segment_editor(
     let focus = page.focus;
     let mut picture_rows = pictures.rows.clone();
     picture_rows.extend(formulas.rows.iter().cloned());
-    let build = |ui: &Ui,
-                 text: &str,
-                 width: f32,
-                 spans: &[markdown::Span],
-                 reserve_rows: bool|
-     -> LayoutJob {
-        let mut job = layout::job_revealing(text, spans, tokens, font_size, width, &reveal);
-        if reserve_rows {
-            layout::image_rows(&mut job, &picture_rows);
-        }
-        layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
-        if focus {
-            layout::dim_outside(&mut job, &reveal, tokens);
-        }
-        job
-    };
     // Block chrome is painted behind the text, so lay the segment out before
     // the TextEdit draws; egui's job cache serves the TextEdit the same galley.
     let origin = ui.cursor().min;
     // Build outside the font lock: `align_markers` measures through
     // `ui.fonts`, and re-entering the lock from inside it deadlocks.
-    let galley = layout::hang_fitted(width, &local_spans, |wrap| {
-        let job = build(ui, &local, wrap, &local_spans, true);
-        ui.fonts(|fonts| fonts.layout_job(job))
-    });
+    let galley = layout_segment_galley(
+        ui,
+        &local,
+        &local_spans,
+        &reveal,
+        &picture_rows,
+        tokens,
+        font_size,
+        width,
+        focus,
+    );
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
         let to = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.end)));
@@ -1967,21 +2096,18 @@ fn segment_editor(
         focus_line,
     );
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
-        let fallback;
-        // A keystroke is applied to the segment inside TextEdit before it is
-        // written back to the document. Spans and reserved rows measured from
-        // the old slice no longer cover that buffer, so lay out this one frame
-        // from the edited text alone; the next frame reparses the document.
-        let (spans, reserve_rows) = if text == original {
-            (local_spans.as_slice(), true)
-        } else {
-            fallback = parse_spans(text, false);
-            (fallback.as_slice(), false)
-        };
-        layout::hang_fitted(width, spans, |wrap| {
-            let job = build(ui, text, wrap, spans, reserve_rows);
-            ui.fonts(|fonts| fonts.layout_job(job))
-        })
+        layout_segment_edited(
+            ui,
+            text,
+            original,
+            &local_spans,
+            &reveal,
+            &picture_rows,
+            tokens,
+            font_size,
+            width,
+            focus,
+        )
     };
     // Same read-only buffer as the plain page: selectable but uneditable.
     let mut readonly_text = local.as_str();
@@ -2012,30 +2138,18 @@ fn segment_editor(
     // A segment widget counts characters in its own text: map the clicked
     // character back into the document before resolving the link there.
     if !edited {
-        open_clicked_link(
+        segment_media(
             ui,
-            &output.response,
-            &output.galley,
-            output.galley_pos,
-            |index| hovered_link_span(&tab.text, all_links, Some(global), index),
-        );
-        draw_pictures(
-            ui,
-            &output.galley,
-            output.galley_pos,
+            &output,
+            &tab.text,
+            global,
+            all_links,
             &pictures.drawn,
-            width,
-            tokens,
-            images,
-        );
-        draw_formulas(
-            ui,
-            &output.galley,
-            output.galley_pos,
             &formulas.drawn,
             width,
             tokens,
             font_size,
+            images,
         );
     }
     let picked_lang = segment_code_controls(
