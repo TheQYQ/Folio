@@ -624,6 +624,112 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
     }
 }
 
+/// Draws the diagnostics list of a finished `.tex` compile.
+fn latex_diagnostics(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    outcome: &crate::tex::document::CompileOutcome,
+    body_max_height: f32,
+) {
+    if outcome.diagnostics.is_empty() {
+        dialog_copy(ui, tokens, s.latex_no_diagnostics);
+        return;
+    }
+    settings_label(ui, tokens, s.latex_diagnostics);
+    ui.add_space(tokens.control.space_xs);
+    egui::ScrollArea::vertical()
+        .id_salt("latex diagnostics")
+        .max_height(body_max_height * 0.35)
+        .show(ui, |ui| {
+            for diagnostic in &outcome.diagnostics {
+                let location = match (&diagnostic.file, diagnostic.line) {
+                    (Some(file), Some(line)) => format!("{file}:{line}"),
+                    (Some(file), None) => file.clone(),
+                    (None, Some(line)) => format!("line {line}"),
+                    (None, None) => String::new(),
+                };
+                let text = if location.is_empty() {
+                    diagnostic.message.clone()
+                } else {
+                    format!("{location}: {}", diagnostic.message)
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(text)
+                            .font(FontId::monospace(tokens.typography.caption))
+                            .color(style::color(tokens.colors.text_secondary)),
+                    )
+                    .wrap(),
+                );
+            }
+        });
+}
+
+/// Draws the body of the `.tex` compile status dialog.
+fn latex_compile_body(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    state: &crate::LatexCompileState,
+    body_max_height: f32,
+) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(state.path.to_string_lossy())
+                .font(FontId::monospace(tokens.typography.caption))
+                .color(style::color(tokens.colors.text_secondary)),
+        )
+        .wrap(),
+    );
+    ui.add_space(tokens.control.space_sm);
+    let crate::LatexCompileStatus::Done(outcome) = &state.status else {
+        dialog_copy(ui, tokens, s.latex_compiling);
+        return;
+    };
+    let title = if outcome.success {
+        s.latex_compile_succeeded
+    } else {
+        s.latex_compile_failed
+    };
+    ui.add(egui::Label::new(
+        RichText::new(title)
+            .font(FontId::new(
+                tokens.typography.ui,
+                FontFamily::Name(fonts::BOLD.into()),
+            ))
+            .color(style::color(if outcome.success {
+                tokens.colors.text
+            } else {
+                tokens.colors.error_text
+            })),
+    ));
+    ui.add_space(tokens.control.space_sm);
+    dialog_copy(ui, tokens, &outcome.summary);
+    ui.add_space(tokens.control.space_md);
+    latex_diagnostics(ui, tokens, s, outcome, body_max_height);
+    if !outcome.log_tail.is_empty() {
+        ui.add_space(tokens.control.space_md);
+        egui::CollapsingHeader::new(s.latex_log_tail)
+            .default_open(!outcome.success)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("latex log tail")
+                    .max_height(body_max_height * 0.4)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&outcome.log_tail)
+                                    .font(FontId::monospace(tokens.typography.caption))
+                                    .color(style::color(tokens.colors.text_secondary)),
+                            )
+                            .wrap(),
+                        );
+                    });
+            });
+    }
+}
+
 /// Compilation progress, diagnostics, and actions for a `.tex` document.
 fn latex_compile(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) {
     let s = strings(shell.lang);
@@ -652,105 +758,7 @@ fn latex_compile(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
                 .id_salt("latex compile body")
                 .max_height(body_max_height)
                 .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(state.path.to_string_lossy())
-                                .font(FontId::monospace(tokens.typography.caption))
-                                .color(style::color(tokens.colors.text_secondary)),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(tokens.control.space_sm);
-                    match &state.status {
-                        crate::LatexCompileStatus::Compiling => {
-                            dialog_copy(ui, tokens, s.latex_compiling);
-                        }
-                        crate::LatexCompileStatus::Done(outcome) => {
-                            let title = if outcome.success {
-                                s.latex_compile_succeeded
-                            } else {
-                                s.latex_compile_failed
-                            };
-                            ui.add(egui::Label::new(
-                                RichText::new(title)
-                                    .font(FontId::new(
-                                        tokens.typography.ui,
-                                        FontFamily::Name(fonts::BOLD.into()),
-                                    ))
-                                    .color(style::color(if outcome.success {
-                                        tokens.colors.text
-                                    } else {
-                                        tokens.colors.error_text
-                                    })),
-                            ));
-                            ui.add_space(tokens.control.space_sm);
-                            dialog_copy(ui, tokens, &outcome.summary);
-                            ui.add_space(tokens.control.space_md);
-                            if outcome.diagnostics.is_empty() {
-                                dialog_copy(ui, tokens, s.latex_no_diagnostics);
-                            } else {
-                                settings_label(ui, tokens, s.latex_diagnostics);
-                                ui.add_space(tokens.control.space_xs);
-                                egui::ScrollArea::vertical()
-                                    .id_salt("latex diagnostics")
-                                    .max_height(body_max_height * 0.35)
-                                    .show(ui, |ui| {
-                                        for diagnostic in &outcome.diagnostics {
-                                            let location = match (&diagnostic.file, diagnostic.line)
-                                            {
-                                                (Some(file), Some(line)) => {
-                                                    format!("{file}:{line}")
-                                                }
-                                                (Some(file), None) => file.clone(),
-                                                (None, Some(line)) => format!("line {line}"),
-                                                (None, None) => String::new(),
-                                            };
-                                            let text = if location.is_empty() {
-                                                diagnostic.message.clone()
-                                            } else {
-                                                format!("{location}: {}", diagnostic.message)
-                                            };
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(text)
-                                                        .font(FontId::monospace(
-                                                            tokens.typography.caption,
-                                                        ))
-                                                        .color(style::color(
-                                                            tokens.colors.text_secondary,
-                                                        )),
-                                                )
-                                                .wrap(),
-                                            );
-                                        }
-                                    });
-                            }
-                            if !outcome.log_tail.is_empty() {
-                                ui.add_space(tokens.control.space_md);
-                                egui::CollapsingHeader::new(s.latex_log_tail)
-                                    .default_open(!outcome.success)
-                                    .show(ui, |ui| {
-                                        egui::ScrollArea::vertical()
-                                            .id_salt("latex log tail")
-                                            .max_height(body_max_height * 0.4)
-                                            .show(ui, |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&outcome.log_tail)
-                                                            .font(FontId::monospace(
-                                                                tokens.typography.caption,
-                                                            ))
-                                                            .color(style::color(
-                                                                tokens.colors.text_secondary,
-                                                            )),
-                                                    )
-                                                    .wrap(),
-                                                );
-                                            });
-                                    });
-                            }
-                        }
-                    }
+                    latex_compile_body(ui, tokens, s, &state, body_max_height);
                 });
             dialog_footer(ui, tokens, |ui| {
                 if let crate::LatexCompileStatus::Done(outcome) = &state.status {
