@@ -361,6 +361,53 @@ enum TreeMenu {
     Reveal(PathBuf),
 }
 
+/// Draws one file-tree row's context menu and returns the chosen action.
+fn tree_context_menu(ui: &mut Ui, s: &crate::i18n::Strings, entry: &TreeEntry) -> Option<TreeMenu> {
+    let mut menu = None;
+    // A new entry goes next to the click: inside a folder, or beside a file.
+    let dir = if entry.dir {
+        entry.path.clone()
+    } else {
+        entry.path.parent().unwrap_or(&entry.path).to_path_buf()
+    };
+    if ui.add(menu_item(s.item_new_file, "")).clicked() {
+        menu = Some(TreeMenu::Edit(TreeEdit::NewFile {
+            dir: dir.clone(),
+            name: "untitled.md".to_string(),
+        }));
+        ui.close_menu();
+    }
+    if ui.add(menu_item(s.item_new_folder, "")).clicked() {
+        menu = Some(TreeMenu::Edit(TreeEdit::NewFolder {
+            dir,
+            name: "new-folder".to_string(),
+        }));
+        ui.close_menu();
+    }
+    if ui.add(menu_item(s.item_rename, "")).clicked() {
+        let name = entry
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        menu = Some(TreeMenu::Edit(TreeEdit::Rename {
+            path: entry.path.clone(),
+            name,
+        }));
+        ui.close_menu();
+    }
+    if ui.add(menu_item(s.item_delete, "")).clicked() {
+        menu = Some(TreeMenu::Delete(entry.path.clone()));
+        ui.close_menu();
+    }
+    if ui.add(menu_item(s.item_reveal, "")).clicked() {
+        menu = Some(TreeMenu::Reveal(entry.path.clone()));
+        ui.close_menu();
+    }
+    menu
+}
+
 /// A button of the unsaved-changes prompt.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Decision {
@@ -3812,49 +3859,7 @@ impl Shell {
 
     fn file_tree(&mut self, ui: &mut Ui, tokens: &Tokens) {
         if self.folder.is_none() {
-            let s = strings(self.lang);
-            let (control, colors, typography) =
-                (&tokens.control, &tokens.colors, &tokens.typography);
-            let mut open = false;
-            ui.add_space(control.space_xl * 1.5);
-            egui::Frame::none()
-                .inner_margin(egui::Margin::symmetric(control.space_lg, 0.0))
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        let badge_size = egui::vec2(44.0, 44.0);
-                        let (badge, _) = ui.allocate_exact_size(badge_size, Sense::hover());
-                        ui.painter().rect_filled(
-                            badge,
-                            Rounding::same(control.radius_large),
-                            style::color(colors.surface_alt),
-                        );
-                        icons::folder_empty(
-                            ui.painter(),
-                            badge.center(),
-                            style::color(colors.text_muted),
-                        );
-                        ui.add_space(control.space_md);
-                        ui.add(egui::Label::new(
-                            RichText::new(s.no_folder_open)
-                                .font(FontId::proportional(typography.ui))
-                                .color(style::color(colors.text_secondary)),
-                        ));
-                        ui.add_space(control.space_md);
-                        if style::secondary_button(
-                            ui,
-                            tokens,
-                            s.item_open_folder,
-                            egui::vec2(0.0, control.button_height_small),
-                        )
-                        .clicked()
-                        {
-                            open = true;
-                        }
-                    });
-                });
-            if open {
-                self.pick_folder();
-            }
+            self.empty_file_tree(ui, tokens);
             return;
         }
         let s = strings(self.lang);
@@ -3872,48 +3877,7 @@ impl Shell {
                         clicked = Some(index);
                     }
                     row.context_menu(|ui| {
-                        // A new entry goes next to the click: inside a folder,
-                        // or beside a file.
-                        let dir = if entry.dir {
-                            entry.path.clone()
-                        } else {
-                            entry.path.parent().unwrap_or(&entry.path).to_path_buf()
-                        };
-                        if ui.add(menu_item(s.item_new_file, "")).clicked() {
-                            menu = Some(TreeMenu::Edit(TreeEdit::NewFile {
-                                dir: dir.clone(),
-                                name: "untitled.md".to_string(),
-                            }));
-                            ui.close_menu();
-                        }
-                        if ui.add(menu_item(s.item_new_folder, "")).clicked() {
-                            menu = Some(TreeMenu::Edit(TreeEdit::NewFolder {
-                                dir,
-                                name: "new-folder".to_string(),
-                            }));
-                            ui.close_menu();
-                        }
-                        if ui.add(menu_item(s.item_rename, "")).clicked() {
-                            let name = entry
-                                .path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
-                            menu = Some(TreeMenu::Edit(TreeEdit::Rename {
-                                path: entry.path.clone(),
-                                name,
-                            }));
-                            ui.close_menu();
-                        }
-                        if ui.add(menu_item(s.item_delete, "")).clicked() {
-                            menu = Some(TreeMenu::Delete(entry.path.clone()));
-                            ui.close_menu();
-                        }
-                        if ui.add(menu_item(s.item_reveal, "")).clicked() {
-                            menu = Some(TreeMenu::Reveal(entry.path.clone()));
-                            ui.close_menu();
-                        }
+                        menu = tree_context_menu(ui, s, entry);
                     });
                 }
             });
@@ -3931,6 +3895,55 @@ impl Shell {
                 self.open_file(path);
             }
         }
+        self.apply_tree_menu(menu);
+    }
+
+    fn empty_file_tree(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let mut open = false;
+        ui.add_space(control.space_xl * 1.5);
+        egui::Frame::none()
+            .inner_margin(egui::Margin::symmetric(control.space_lg, 0.0))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    let badge_size = egui::vec2(44.0, 44.0);
+                    let (badge, _) = ui.allocate_exact_size(badge_size, Sense::hover());
+                    ui.painter().rect_filled(
+                        badge,
+                        Rounding::same(control.radius_large),
+                        style::color(colors.surface_alt),
+                    );
+                    icons::folder_empty(
+                        ui.painter(),
+                        badge.center(),
+                        style::color(colors.text_muted),
+                    );
+                    ui.add_space(control.space_md);
+                    ui.add(egui::Label::new(
+                        RichText::new(s.no_folder_open)
+                            .font(FontId::proportional(typography.ui))
+                            .color(style::color(colors.text_secondary)),
+                    ));
+                    ui.add_space(control.space_md);
+                    if style::secondary_button(
+                        ui,
+                        tokens,
+                        s.item_open_folder,
+                        egui::vec2(0.0, control.button_height_small),
+                    )
+                    .clicked()
+                    {
+                        open = true;
+                    }
+                });
+            });
+        if open {
+            self.pick_folder();
+        }
+    }
+
+    fn apply_tree_menu(&mut self, menu: Option<TreeMenu>) {
         match menu {
             Some(TreeMenu::Edit(edit)) => {
                 self.tree_edit = Some(edit);
