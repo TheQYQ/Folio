@@ -458,15 +458,10 @@ fn math_img_html(tex: &str, image: &HtmlMathImage, display: bool) -> String {
 /// When `sanitize_standalone` is true (document exports), inline event handler
 /// attributes and dangerous URL schemes (`javascript:`, `vbscript:`, non-image
 /// `data:`) are additionally neutralized without affecting fragment GFM output.
-fn finish_events(
-    events: Vec<Event<'_>>,
-    sanitize_standalone: bool,
-    gfm_extensions: bool,
-) -> Vec<Event<'_>> {
-    // pulldown-cmark splits text at potential delimiters; the reference
-    // renderer sees one text node, and autolink boundaries depend on that.
-    // Buffer consecutive `Text` events in a `String` for amortized O(N) merging.
-    let mut merged: Vec<Event<'_>> = Vec::with_capacity(events.len());
+/// Buffers consecutive `Text` events into a single node so later scans see
+/// the same boundaries as the GFM reference renderer.
+fn merge_text_events<'a>(events: Vec<Event<'a>>) -> Vec<Event<'a>> {
+    let mut merged: Vec<Event<'a>> = Vec::with_capacity(events.len());
     let mut pending_text: Option<String> = None;
     for event in events {
         if let Event::Text(text) = event {
@@ -485,7 +480,71 @@ fn finish_events(
     if let Some(buf) = pending_text {
         merged.push(Event::Text(buf.into()));
     }
-    let events = merged;
+    merged
+}
+
+/// Whether the event should be dropped because a nested `<strong>` collapses
+/// into its direct `<strong>` parent in the GFM reference renderer.
+fn show_event(event: Event<'_>, strong_stack: &mut Vec<bool>) -> bool {
+    match &event {
+        Event::Start(tag) => {
+            let strong = matches!(tag, Tag::Strong);
+            let nested = strong && strong_stack.last() == Some(&true);
+            strong_stack.push(strong);
+            !nested
+        }
+        Event::End(TagEnd::Strong) => {
+            let nested = strong_stack.pop() == Some(true) && strong_stack.last() == Some(&true);
+            !nested
+        }
+        Event::End(_) => {
+            strong_stack.pop();
+            true
+        }
+        _ => true,
+    }
+}
+
+/// Filters one text node for GFM autolinks or quotes outside links and code.
+fn finish_text<'a>(
+    out: &mut Vec<Event<'a>>,
+    text: CowStr<'a>,
+    gfm_extensions: bool,
+    in_link_or_code: bool,
+) {
+    if gfm_extensions && !in_link_or_code {
+        push_autolinks(out, &text);
+    } else if text.contains('"') {
+        out.push(raw_event(escape_gfm_text(&text)));
+    } else {
+        out.push(Event::Text(text));
+    }
+}
+
+/// Applies GFM tagfiltering and standalone sanitizing to raw HTML events.
+fn finish_html<'a>(html: CowStr<'a>, gfm_extensions: bool, sanitize_standalone: bool) -> String {
+    let filtered = if gfm_extensions {
+        tagfilter(&html)
+    } else {
+        html.to_string()
+    };
+    if sanitize_standalone {
+        sanitize_raw_html_events(&filtered)
+    } else {
+        filtered
+    }
+}
+
+fn finish_events(
+    events: Vec<Event<'_>>,
+    sanitize_standalone: bool,
+    gfm_extensions: bool,
+) -> Vec<Event<'_>> {
+    // Adjacent `Text` events were merged above, so each remaining one is a
+    // whole text node. GitHub's literal autolinks are scanned per text node:
+    // any other event (line break, inline code/HTML, a table cell's rewritten
+    // tags) ends the previous node, so the next text starts at a boundary.
+    let events = merge_text_events(events);
     let mut out = Vec::with_capacity(events.len());
     let mut link_depth = 0usize;
     let mut code_depth = 0usize;
@@ -494,30 +553,9 @@ fn finish_events(
     // as one `<strong>foo</strong>`, while nested `<em>` stays nested. Only a
     // direct `<strong>` parent collapses, so `<strong><em><strong>` is kept.
     let mut strong_stack: Vec<bool> = Vec::new();
-    // Adjacent `Text` events were merged above, so each remaining one is a
-    // whole text node. GitHub's literal autolinks are scanned per text node:
-    // any other event (line break, inline code/HTML, a table cell's rewritten
-    // tags) ends the previous node, so the next text starts at a boundary.
     for event in events {
-        match &event {
-            Event::Start(tag) => {
-                let strong = matches!(tag, Tag::Strong);
-                let nested = strong && strong_stack.last() == Some(&true);
-                strong_stack.push(strong);
-                if nested {
-                    continue;
-                }
-            }
-            Event::End(TagEnd::Strong) => {
-                let nested = strong_stack.pop() == Some(true) && strong_stack.last() == Some(&true);
-                if nested {
-                    continue;
-                }
-            }
-            Event::End(_) => {
-                strong_stack.pop();
-            }
-            _ => {}
+        if !show_event(event.clone(), &mut strong_stack) {
+            continue;
         }
         match event {
             Event::Start(Tag::Link {
@@ -559,46 +597,20 @@ fn finish_events(
                 in_image_alt = false;
                 out.push(event);
             }
-            Event::Text(text) if link_depth == 0 && code_depth == 0 && !in_image_alt => {
-                if gfm_extensions {
-                    push_autolinks(&mut out, &text);
-                } else if text.contains('"') {
-                    out.push(raw_event(escape_gfm_text(&text)));
-                } else {
-                    out.push(Event::Text(text));
-                }
-            }
             Event::Text(text) => {
-                if text.contains('"') {
-                    out.push(raw_event(escape_gfm_text(&text)));
-                } else {
-                    out.push(Event::Text(text));
-                }
+                finish_text(
+                    &mut out,
+                    text,
+                    gfm_extensions,
+                    link_depth > 0 || code_depth > 0 || in_image_alt,
+                );
             }
             Event::Html(html) => {
-                let filtered = if gfm_extensions {
-                    tagfilter(&html)
-                } else {
-                    html.to_string()
-                };
-                let safe = if sanitize_standalone {
-                    sanitize_raw_html_events(&filtered)
-                } else {
-                    filtered
-                };
+                let safe = finish_html(html, gfm_extensions, sanitize_standalone);
                 out.push(Event::Html(safe.into()));
             }
             Event::InlineHtml(html) => {
-                let filtered = if gfm_extensions {
-                    tagfilter(&html)
-                } else {
-                    html.to_string()
-                };
-                let safe = if sanitize_standalone {
-                    sanitize_raw_html_events(&filtered)
-                } else {
-                    filtered
-                };
+                let safe = finish_html(html, gfm_extensions, sanitize_standalone);
                 out.push(Event::InlineHtml(safe.into()));
             }
             event => out.push(event),
