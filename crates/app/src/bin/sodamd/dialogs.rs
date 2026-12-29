@@ -452,6 +452,24 @@ fn settings_body(
     tex_status: &str,
     draft: &mut SettingsDraft,
 ) {
+    appearance_rows(ui, tokens, s, draft);
+    ui.add_space(tokens.control.space_lg);
+    editor_metric_rows(ui, tokens, s, draft);
+    ui.add_space(tokens.control.space_lg);
+    switch_row(ui, tokens, s.show_sidebar, &mut draft.sidebar);
+    ui.add_space(tokens.control.space_lg);
+    switch_row(ui, tokens, s.autosave, &mut draft.autosave);
+    ui.add_space(tokens.control.space_lg);
+    latex_section_rows(ui, tokens, s, tex_status, draft);
+}
+
+/// The language and theme pickers.
+fn appearance_rows(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    draft: &mut SettingsDraft,
+) {
     settings_label(ui, tokens, s.language);
     if let Some(index) = segmented(
         ui,
@@ -466,7 +484,15 @@ fn settings_body(
     if let Some(index) = segmented(ui, tokens, &[s.light, s.dark], usize::from(draft.dark)) {
         draft.dark = index == 1;
     }
-    ui.add_space(tokens.control.space_lg);
+}
+
+/// The editor metrics: font size, line height and page width steppers.
+fn editor_metric_rows(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    draft: &mut SettingsDraft,
+) {
     stepper_row(
         ui,
         tokens,
@@ -496,13 +522,32 @@ fn settings_body(
         40.0,
         0,
     );
-    ui.add_space(tokens.control.space_lg);
-    switch_row(ui, tokens, s.show_sidebar, &mut draft.sidebar);
-    ui.add_space(tokens.control.space_lg);
-    switch_row(ui, tokens, s.autosave, &mut draft.autosave);
-    ui.add_space(tokens.control.space_lg);
+}
+
+/// The LaTeX section: enable switch, tool status, portable binary directory,
+/// preamble and document engine.
+fn latex_section_rows(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    tex_status: &str,
+    draft: &mut SettingsDraft,
+) {
     settings_label(ui, tokens, s.latex_section);
     ui.add_space(tokens.control.space_sm);
+    latex_tool_rows(ui, tokens, s, tex_status, draft);
+    ui.add_space(tokens.control.space_sm);
+    latex_document_rows(ui, tokens, s, draft);
+}
+
+/// The LaTeX enable switch, tool status line and binary directory picker.
+fn latex_tool_rows(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    tex_status: &str,
+    draft: &mut SettingsDraft,
+) {
     switch_row(ui, tokens, s.latex_enable, &mut draft.latex_enabled);
     ui.add_space(tokens.control.space_sm);
     ui.add(
@@ -536,7 +581,15 @@ fn settings_body(
             draft.texlive_bin_dir = folder.to_string_lossy().into_owned();
         }
     });
-    ui.add_space(tokens.control.space_sm);
+}
+
+/// The LaTeX preamble editor and document engine picker.
+fn latex_document_rows(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    draft: &mut SettingsDraft,
+) {
     settings_label(ui, tokens, s.latex_preamble);
     ui.add(
         egui::TextEdit::multiline(&mut draft.latex_preamble)

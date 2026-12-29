@@ -6,6 +6,7 @@
 
 use std::ops::Range;
 
+use eframe::egui::epaint::text::{Glyph, Row};
 use eframe::egui::text::CCursor;
 use eframe::egui::{
     Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Rounding, Stroke, Ui, vec2,
@@ -114,40 +115,17 @@ fn heading_rule_bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> 
 fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
     let mut cursor = ByteCursor::new(galley.text());
     let mut bands = Vec::new();
-    let mut row_idx = 0usize;
-    let mut row_start = 0usize;
-    for span in spans.iter().filter(|span| {
-        span.style.inline_code
-            && !span.style.marker
-            && !span.style.table_cell
-            && !span.style.code_block
-            && !span.style.front_matter
-    }) {
-        let Some(start) = cursor.char_at(span.range.start) else {
+    let mut row_cursor = RowCursor::default();
+    for span in spans {
+        if !is_inline_code_span(span) {
+            continue;
+        }
+        let Some((start, end)) = inline_code_chars(&mut cursor, span) else {
             continue;
         };
-        let Some(end) = cursor.char_at(span.range.end) else {
-            continue;
-        };
-        if end <= start {
-            continue;
-        }
-        if start < row_start {
-            row_idx = 0;
-            row_start = 0;
-        }
-        while row_idx < galley.rows.len() {
-            let row = &galley.rows[row_idx];
-            let next_start = row_start + row.glyphs.len() + usize::from(row.ends_with_newline);
-            if next_start <= start {
-                row_start = next_start;
-                row_idx += 1;
-            } else {
-                break;
-            }
-        }
-        let mut idx = row_idx;
-        let mut cur_start = row_start;
+        row_cursor.locate(&galley.rows, start);
+        let mut idx = row_cursor.idx;
+        let mut cur_start = row_cursor.start;
         while idx < galley.rows.len() {
             let row = &galley.rows[idx];
             let row_glyph_end = cur_start + row.glyphs.len();
@@ -156,66 +134,14 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
             if ov_start < ov_end {
                 let g_start = ov_start - cur_start;
                 let g_end = ov_end - cur_start;
-                let first = &row.glyphs[g_start];
-                let last = &row.glyphs[g_end - 1];
-                let x_min = first.pos.x;
-                let x_max = last.pos.x + last.advance_width;
-                if x_max > x_min {
-                    let pad_x = 3.0_f32;
-                    let min_gap = 1.5_f32;
-                    let is_visible_neighbor = |g: &&eframe::egui::epaint::text::Glyph| {
-                        !g.chr.is_whitespace() && !(g.chr == '`' && g.advance_width <= 2.0)
-                    };
-                    let left = row.glyphs[..g_start]
-                        .iter()
-                        .rev()
-                        .find(is_visible_neighbor)
-                        .map_or_else(
-                            || (x_min - pad_x).max(row.rect.left()),
-                            |prev| {
-                                let prev_right = prev.pos.x + prev.advance_width;
-                                (x_min - pad_x)
-                                    .max(prev_right + min_gap)
-                                    .min(x_min.max(prev_right))
-                            },
-                        );
-                    let right = row.glyphs[g_end..].iter().find(is_visible_neighbor).map_or(
-                        x_max + pad_x,
-                        |next| {
-                            (x_max + pad_x)
-                                .min(next.pos.x - min_gap)
-                                .max(x_max.min(next.pos.x))
-                        },
-                    );
-                    let mut y_top = f32::INFINITY;
-                    let mut y_bot = f32::NEG_INFINITY;
-                    for glyph in &row.glyphs[g_start..g_end] {
-                        if glyph.font_height > 0.0 {
-                            let top = glyph.pos.y - glyph.font_ascent;
-                            y_top = y_top.min(top);
-                            y_bot = y_bot.max(top + glyph.font_height);
-                        }
-                    }
-                    let (top, bottom) = if y_top.is_finite() && y_bot.is_finite() {
-                        let top = (y_top - 1.5).max(row.rect.top() + 2.5);
-                        let bottom = (y_bot + 1.5).min(row.rect.bottom() - 2.5);
-                        if top < bottom {
-                            (top, bottom)
-                        } else {
-                            (row.rect.top() + 2.0, row.rect.bottom() - 2.0)
-                        }
-                    } else {
-                        (row.rect.top() + 2.0, row.rect.bottom() - 2.0)
-                    };
-                    if right > left {
-                        bands.push(Band {
-                            kind: Kind::InlineCode,
-                            rect: Rect::from_min_max(
-                                Pos2::new(left, top),
-                                Pos2::new(right, bottom),
-                            ),
-                        });
-                    }
+                if let Some((left, right)) = inline_code_x_bounds(row, g_start, g_end)
+                    && right > left
+                {
+                    let (top, bottom) = inline_code_y_bounds(row, g_start, g_end);
+                    bands.push(Band {
+                        kind: Kind::InlineCode,
+                        rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)),
+                    });
                 }
             }
             cur_start = row_glyph_end + usize::from(row.ends_with_newline);
@@ -226,6 +152,110 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
         }
     }
     bands
+}
+
+fn is_inline_code_span(span: &Span) -> bool {
+    span.style.inline_code
+        && !span.style.marker
+        && !span.style.table_cell
+        && !span.style.code_block
+        && !span.style.front_matter
+}
+
+/// The span's character range, or `None` when it is empty or off the text.
+fn inline_code_chars(cursor: &mut ByteCursor<'_>, span: &Span) -> Option<(usize, usize)> {
+    let start = cursor.char_at(span.range.start)?;
+    let end = cursor.char_at(span.range.end)?;
+    (end > start).then_some((start, end))
+}
+
+/// The visual row `start` falls in: rows are walked only forward unless the
+/// span order moves back, in which case the search restarts at the top.
+#[derive(Default)]
+struct RowCursor {
+    idx: usize,
+    start: usize,
+}
+
+impl RowCursor {
+    fn locate(&mut self, rows: &[Row], start: usize) {
+        if start < self.start {
+            self.idx = 0;
+            self.start = 0;
+        }
+        while self.idx < rows.len() {
+            let row = &rows[self.idx];
+            let next_start = self.start + row.glyphs.len() + usize::from(row.ends_with_newline);
+            if next_start <= start {
+                self.start = next_start;
+                self.idx += 1;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn is_visible_neighbor(glyph: &&Glyph) -> bool {
+    !glyph.chr.is_whitespace() && !(glyph.chr == '`' && glyph.advance_width <= 2.0)
+}
+
+/// The pill's left and right edges on `row`, padded but kept clear of
+/// neighboring glyphs; `None` when the covered glyphs have no width.
+fn inline_code_x_bounds(row: &Row, g_start: usize, g_end: usize) -> Option<(f32, f32)> {
+    let first = &row.glyphs[g_start];
+    let last = &row.glyphs[g_end - 1];
+    let x_min = first.pos.x;
+    let x_max = last.pos.x + last.advance_width;
+    if x_max <= x_min {
+        return None;
+    }
+    let pad_x = 3.0_f32;
+    let min_gap = 1.5_f32;
+    let left = row.glyphs[..g_start]
+        .iter()
+        .rev()
+        .find(is_visible_neighbor)
+        .map_or_else(
+            || (x_min - pad_x).max(row.rect.left()),
+            |prev| {
+                let prev_right = prev.pos.x + prev.advance_width;
+                (x_min - pad_x)
+                    .max(prev_right + min_gap)
+                    .min(x_min.max(prev_right))
+            },
+        );
+    let right =
+        row.glyphs[g_end..]
+            .iter()
+            .find(is_visible_neighbor)
+            .map_or(x_max + pad_x, |next| {
+                (x_max + pad_x)
+                    .min(next.pos.x - min_gap)
+                    .max(x_max.min(next.pos.x))
+            });
+    Some((left, right))
+}
+
+/// The pill's top and bottom on `row`, kept inside the row's band.
+fn inline_code_y_bounds(row: &Row, g_start: usize, g_end: usize) -> (f32, f32) {
+    let mut y_top = f32::INFINITY;
+    let mut y_bot = f32::NEG_INFINITY;
+    for glyph in &row.glyphs[g_start..g_end] {
+        if glyph.font_height > 0.0 {
+            let top = glyph.pos.y - glyph.font_ascent;
+            y_top = y_top.min(top);
+            y_bot = y_bot.max(top + glyph.font_height);
+        }
+    }
+    if y_top.is_finite() && y_bot.is_finite() {
+        let top = (y_top - 1.5).max(row.rect.top() + 2.5);
+        let bottom = (y_bot + 1.5).min(row.rect.bottom() - 2.5);
+        if top < bottom {
+            return (top, bottom);
+        }
+    }
+    (row.rect.top() + 2.0, row.rect.bottom() - 2.0)
 }
 
 /// The horizontal room block chrome may take from the page padding: the

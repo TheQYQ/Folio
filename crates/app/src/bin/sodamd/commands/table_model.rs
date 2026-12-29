@@ -96,18 +96,7 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
         let (prefix, _) = row_content_start(source);
         let content = &source[prefix..];
 
-        if let Some((byte, length)) = fence_marker(content) {
-            match fence {
-                None => fence = Some((byte, length)),
-                Some((open, width))
-                    if byte == open
-                        && length >= width
-                        && fence_close_has_only_space(content, length) =>
-                {
-                    fence = None;
-                }
-                Some(_) => {}
-            }
+        if track_fence(&mut fence, content) {
             paragraph_open = false;
             index += 1;
             continue;
@@ -122,74 +111,14 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
             continue;
         }
 
-        let Some(meta) = parse_row_meta(text, line, 0, true) else {
-            paragraph_open = true;
-            index += 1;
-            continue;
-        };
-        let (header, heavy, list_header, prefix_len) = meta;
-        let container_indent = if list_header { prefix_len } else { 0 };
-        let Some(delimiter_line) = lines.get(index + 1) else {
-            paragraph_open = true;
-            index += 1;
-            continue;
-        };
-        let Some(delimiter) =
-            parse_row_meta(text, delimiter_line, container_indent, true).map(|meta| meta.0)
+        let Some((header, delimiter, alignments, container_indent)) =
+            parse_table_head(text, &lines, index, paragraph_open)
         else {
             paragraph_open = true;
             index += 1;
             continue;
         };
-        let Some(alignments) = delimiter_alignments(text, &delimiter) else {
-            paragraph_open = true;
-            index += 1;
-            continue;
-        };
-        if alignments.len() != header.cells.len() || (!heavy && paragraph_open) {
-            paragraph_open = true;
-            index += 1;
-            continue;
-        }
-
-        let mut body = Vec::new();
-        let mut last = index + 1;
-        let mut next = index + 2;
-        while next < lines.len() {
-            let candidate = &lines[next];
-            let source = &text[candidate.start..candidate.end];
-            if source.starts_with('\t') {
-                break;
-            }
-            let leading = source.bytes().take_while(|byte| *byte == b' ').count();
-            if leading < container_indent {
-                break;
-            }
-            let inner = &source[container_indent..];
-            let inner_indent = inner.bytes().take_while(|byte| *byte == b' ').count();
-            if inner_indent >= 4 || inner.starts_with('\t') {
-                break;
-            }
-            let (candidate_prefix, candidate_list) = row_content_start(inner);
-            let candidate_content = &inner[candidate_prefix..];
-            if fence_marker(candidate_content).is_some()
-                || starts_block_quote(inner)
-                || candidate_list
-                || atx_heading_row(candidate_content)
-                || thematic_break_row(candidate_content)
-                || candidate_content.trim().is_empty()
-            {
-                break;
-            }
-            let Some(row) =
-                parse_row_meta(text, candidate, container_indent, false).map(|meta| meta.0)
-            else {
-                break;
-            };
-            body.push(row);
-            last = next;
-            next += 1;
-        }
+        let (body, last) = collect_body_rows(text, &lines, index, container_indent);
 
         blocks.push(TableBlock {
             range: line.start..lines[last].next,
@@ -203,6 +132,98 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
     }
 
     blocks
+}
+
+/// Updates the open fence state for a fence-marker line. Returns `false` when
+/// `content` is not a fence marker at all.
+fn track_fence(fence: &mut Option<(u8, usize)>, content: &str) -> bool {
+    let Some((byte, length)) = fence_marker(content) else {
+        return false;
+    };
+    match *fence {
+        None => *fence = Some((byte, length)),
+        Some((open, width))
+            if byte == open && length >= width && fence_close_has_only_space(content, length) =>
+        {
+            *fence = None;
+        }
+        Some(_) => {}
+    }
+    true
+}
+
+/// Parses the header and delimiter rows starting at `index` and validates the
+/// delimiter alignments. Returns the rows, alignments and header container
+/// indent, or `None` when the lines do not form a valid table head.
+fn parse_table_head(
+    text: &str,
+    lines: &[SourceLine],
+    index: usize,
+    paragraph_open: bool,
+) -> Option<(TableRow, TableRow, Vec<Option<ColumnAlign>>, usize)> {
+    let line = &lines[index];
+    let (header, heavy, list_header, prefix_len) = parse_row_meta(text, line, 0, true)?;
+    let container_indent = if list_header { prefix_len } else { 0 };
+    let delimiter_line = lines.get(index + 1)?;
+    let delimiter =
+        parse_row_meta(text, delimiter_line, container_indent, true).map(|meta| meta.0)?;
+    let alignments = delimiter_alignments(text, &delimiter)?;
+    if alignments.len() != header.cells.len() || (!heavy && paragraph_open) {
+        return None;
+    }
+    Some((header, delimiter, alignments, container_indent))
+}
+
+/// Whether a line at `container_indent` cannot continue a table body.
+fn breaks_table_body(source: &str, container_indent: usize) -> bool {
+    if source.starts_with('\t') {
+        return true;
+    }
+    let leading = source.bytes().take_while(|byte| *byte == b' ').count();
+    if leading < container_indent {
+        return true;
+    }
+    let inner = &source[container_indent..];
+    let inner_indent = inner.bytes().take_while(|byte| *byte == b' ').count();
+    if inner_indent >= 4 || inner.starts_with('\t') {
+        return true;
+    }
+    let (prefix, list_marker) = row_content_start(inner);
+    let content = &inner[prefix..];
+    fence_marker(content).is_some()
+        || starts_block_quote(inner)
+        || list_marker
+        || atx_heading_row(content)
+        || thematic_break_row(content)
+        || content.trim().is_empty()
+}
+
+/// Collects contiguous body rows after the delimiter and returns them with
+/// the index of the last table line.
+fn collect_body_rows(
+    text: &str,
+    lines: &[SourceLine],
+    index: usize,
+    container_indent: usize,
+) -> (Vec<TableRow>, usize) {
+    let mut body = Vec::new();
+    let mut last = index + 1;
+    let mut next = index + 2;
+    while next < lines.len() {
+        let candidate = &lines[next];
+        let source = &text[candidate.start..candidate.end];
+        if breaks_table_body(source, container_indent) {
+            break;
+        }
+        let Some(row) = parse_row_meta(text, candidate, container_indent, false).map(|meta| meta.0)
+        else {
+            break;
+        };
+        body.push(row);
+        last = next;
+        next += 1;
+    }
+    (body, last)
 }
 
 /// Locates an editable cell at a document byte offset, including padding and
