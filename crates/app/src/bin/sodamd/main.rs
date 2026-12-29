@@ -611,75 +611,134 @@ impl Command {
     /// What the palette lists it as.
     fn label(self, lang: Lang) -> Cow<'static, str> {
         let s = strings(lang);
-        match self {
-            Command::Undo => s.item_undo.into(),
-            Command::Redo => s.item_redo.into(),
-            Command::New => s.item_new_file.into(),
-            Command::Open => s.item_open.into(),
-            Command::OpenFolder => s.item_open_folder.into(),
-            Command::Save => s.item_save.into(),
-            Command::SaveAs => s.item_save_as.into(),
-            Command::ExportHtml => s.item_export_html.into(),
-            Command::ExportPdf => s.item_export_pdf.into(),
-            Command::Print => s.item_print.into(),
-            Command::CompileLatex => s.item_compile_latex.into(),
-            Command::Find => s.item_find.into(),
-            Command::Replace => s.item_replace.into(),
-            Command::SearchFolder => s.item_search_folder.into(),
-            Command::SourceMode => s.item_source_mode.into(),
-            Command::ToggleSidebar => s.item_toggle_sidebar.into(),
-            Command::Settings => s.settings.into(),
-            Command::About => s.item_about.into(),
-            Command::ZoomIn => s.item_zoom_in.into(),
-            Command::ZoomOut => s.item_zoom_out.into(),
-            Command::ZoomReset => s.item_zoom_reset.into(),
-            Command::Fullscreen => s.item_fullscreen.into(),
-            Command::LightTheme => s.light.into(),
-            Command::DarkTheme => s.dark.into(),
-            Command::CloseTab => s.item_close_tab.into(),
-            Command::NextTab => s.item_next_tab.into(),
-            Command::PrevTab => s.item_prev_tab.into(),
-            Command::TableRow => s.item_table_row.into(),
-            Command::TableColumn => s.item_table_column.into(),
-            Command::TableRowDelete => s.item_table_row_delete.into(),
-            Command::TableColumnDelete => s.item_table_column_delete.into(),
-            Command::LineEnding => s.item_line_ending.into(),
-            Command::AlignLeft => s.item_align_left.into(),
-            Command::AlignCenter => s.item_align_center.into(),
-            Command::AlignRight => s.item_align_right.into(),
-            Command::Heading(level) => s.heading(level).into(),
-            Command::Paragraph => s.item_paragraph.into(),
-            Command::HeadingUp => s.item_heading_up.into(),
-            Command::HeadingDown => s.item_heading_down.into(),
-            Command::BulletList => s.item_bullet_list.into(),
-            Command::OrderedList => s.item_ordered_list.into(),
-            Command::TaskList => s.item_task_list.into(),
-            Command::TaskStatus => s.item_task_status.into(),
-            Command::BlockQuote => s.item_block_quote.into(),
-            Command::CodeBlock => s.item_code_block.into(),
-            Command::MathBlock => s.item_math_block.into(),
-            Command::Table => s.item_table.into(),
-            Command::HorizontalRule => s.item_horizontal_rule.into(),
-            Command::Indent => s.item_indent.into(),
-            Command::Outdent => s.item_outdent.into(),
-            Command::Bold => s.item_bold.into(),
-            Command::Italic => s.item_italic.into(),
-            Command::Strikethrough => s.item_strikethrough.into(),
-            Command::InlineCode => s.item_inline_code.into(),
-            Command::InlineMath => s.item_inline_math.into(),
-            Command::Link => s.item_link.into(),
-            Command::Image => s.item_image.into(),
-            Command::CleanupAssets => s.item_cleanup_assets.into(),
-            Command::Cut => s.item_cut.into(),
-            Command::Copy => s.item_copy.into(),
-            Command::SelectAll => s.item_select_all.into(),
-            Command::MoveLineUp => s.item_move_line_up.into(),
-            Command::MoveLineDown => s.item_move_line_down.into(),
-            Command::DeleteLine => s.item_delete_line.into(),
-            Command::JumpTop => s.item_jump_top.into(),
-            Command::JumpBottom => s.item_jump_bottom.into(),
+        if let Command::Heading(level) = self {
+            return s.heading(level).into();
         }
+        file_command_label(self, s)
+            .or_else(|| edit_command_label(self, s))
+            .or_else(|| paragraph_command_label(self, s))
+            .or_else(|| format_command_label(self, s))
+            .unwrap_or_default()
+            .into()
     }
+}
+
+fn file_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'static str> {
+    Some(match command {
+        Command::Undo => s.item_undo,
+        Command::Redo => s.item_redo,
+        Command::New => s.item_new_file,
+        Command::Open => s.item_open,
+        Command::OpenFolder => s.item_open_folder,
+        Command::Save => s.item_save,
+        Command::SaveAs => s.item_save_as,
+        Command::ExportHtml => s.item_export_html,
+        Command::ExportPdf => s.item_export_pdf,
+        Command::Print => s.item_print,
+        Command::CompileLatex => s.item_compile_latex,
+        Command::Find => s.item_find,
+        Command::Replace => s.item_replace,
+        Command::SearchFolder => s.item_search_folder,
+        Command::SourceMode => s.item_source_mode,
+        Command::ToggleSidebar => s.item_toggle_sidebar,
+        Command::Settings => s.settings,
+        Command::About => s.item_about,
+        Command::ZoomIn => s.item_zoom_in,
+        Command::ZoomOut => s.item_zoom_out,
+        Command::ZoomReset => s.item_zoom_reset,
+        Command::Fullscreen => s.item_fullscreen,
+        Command::LightTheme => s.light,
+        Command::DarkTheme => s.dark,
+        Command::CloseTab => s.item_close_tab,
+        Command::NextTab => s.item_next_tab,
+        Command::PrevTab => s.item_prev_tab,
+        _ => return None,
+    })
+}
+
+fn edit_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'static str> {
+    Some(match command {
+        Command::TableRow => s.item_table_row,
+        Command::TableColumn => s.item_table_column,
+        Command::TableRowDelete => s.item_table_row_delete,
+        Command::TableColumnDelete => s.item_table_column_delete,
+        Command::LineEnding => s.item_line_ending,
+        Command::AlignLeft => s.item_align_left,
+        Command::AlignCenter => s.item_align_center,
+        Command::AlignRight => s.item_align_right,
+        Command::Cut => s.item_cut,
+        Command::Copy => s.item_copy,
+        Command::SelectAll => s.item_select_all,
+        Command::MoveLineUp => s.item_move_line_up,
+        Command::MoveLineDown => s.item_move_line_down,
+        Command::DeleteLine => s.item_delete_line,
+        Command::JumpTop => s.item_jump_top,
+        Command::JumpBottom => s.item_jump_bottom,
+        _ => return None,
+    })
+}
+
+fn paragraph_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'static str> {
+    Some(match command {
+        Command::Paragraph => s.item_paragraph,
+        Command::HeadingUp => s.item_heading_up,
+        Command::HeadingDown => s.item_heading_down,
+        Command::BulletList => s.item_bullet_list,
+        Command::OrderedList => s.item_ordered_list,
+        Command::TaskList => s.item_task_list,
+        Command::TaskStatus => s.item_task_status,
+        Command::BlockQuote => s.item_block_quote,
+        Command::CodeBlock => s.item_code_block,
+        Command::MathBlock => s.item_math_block,
+        Command::Table => s.item_table,
+        Command::HorizontalRule => s.item_horizontal_rule,
+        Command::Indent => s.item_indent,
+        Command::Outdent => s.item_outdent,
+        _ => return None,
+    })
+}
+
+fn format_command_label(command: Command, s: &crate::i18n::Strings) -> Option<&'static str> {
+    Some(match command {
+        Command::Bold => s.item_bold,
+        Command::Italic => s.item_italic,
+        Command::Strikethrough => s.item_strikethrough,
+        Command::InlineCode => s.item_inline_code,
+        Command::InlineMath => s.item_inline_math,
+        Command::Link => s.item_link,
+        Command::Image => s.item_image,
+        Command::CleanupAssets => s.item_cleanup_assets,
+        _ => return None,
+    })
+}
+
+/// The palette footer: keyboard hints for navigation, running, and closing.
+fn palette_footer(ui: &mut Ui, tokens: &Tokens, s: &crate::i18n::Strings) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    ui.add_space(control.space_sm);
+    let (rule, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), control.border_width),
+        Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rule, Rounding::ZERO, style::color(colors.border));
+    ui.add_space(control.space_sm);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = control.space_xs;
+        for (key, label) in [
+            ("↑↓", s.palette_select),
+            ("Enter", s.palette_run),
+            ("Esc", s.close),
+        ] {
+            kbd(ui, tokens, key);
+            ui.label(
+                RichText::new(label)
+                    .font(FontId::proportional(typography.caption))
+                    .color(style::color(colors.text_tertiary)),
+            );
+            ui.add_space(control.space_sm);
+        }
+    });
 }
 
 /// The find bar and what it found.
@@ -734,29 +793,23 @@ struct FindBarActions {
     every: bool,
 }
 
-/// Draws the floating find/replace bar and reports the controls the user
-/// activated while it is open.
-fn draw_find_bar(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    s: &crate::i18n::Strings,
-    view: FindBarView,
-    query: &mut String,
-    replacement: &mut String,
-) -> FindBarActions {
-    let mut actions = FindBarActions::default();
-    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-    let muted = style::color(colors.text_tertiary);
-    let shown = if view.count == 0 {
-        0
-    } else {
-        view.current.min(view.count - 1) + 1
-    };
-    let counter = format!("{shown}/{}", view.count);
+/// Geometry of the find bar for one frame: width, field width and the
+/// right/top anchor offsets.
+struct FindBarLayout {
+    bar_width: f32,
+    field_width: f32,
+    top: f32,
+    right: f32,
+}
+
+fn find_bar_layout(ui: &Ui, tokens: &Tokens, counter: &str) -> FindBarLayout {
+    let control = &tokens.control;
+    let typography = &tokens.typography;
+    let muted = style::color(tokens.colors.text_tertiary);
     let counter_width = ui
         .painter()
         .layout_no_wrap(
-            counter.clone(),
+            counter.to_owned(),
             FontId::new(typography.caption, FontFamily::Monospace),
             muted,
         )
@@ -772,14 +825,95 @@ fn draw_find_bar(
         - control.border_width)
         .max(control.hit_min * 4.0);
     // Fixed to the editor's top-right corner, above the scrolled sheet.
-    let top = page.top() - ui.ctx().screen_rect().top() + control.space_sm;
-    let right = ui.ctx().screen_rect().right() - page.right() + control.space_md;
+    FindBarLayout {
+        bar_width,
+        field_width,
+        top: page.top() - ui.ctx().screen_rect().top() + control.space_sm,
+        right: ui.ctx().screen_rect().right() - page.right() + control.space_md,
+    }
+}
+
+fn find_bar_replace_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    replacement: &mut String,
+    field_width: f32,
+    has: bool,
+    actions: &mut FindBarActions,
+) {
+    let control = &tokens.control;
+    ui.add_space(control.space_sm);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = control.space_sm;
+        text_input(
+            ui,
+            tokens,
+            replacement,
+            TextInputOptions {
+                id: "replace text",
+                hint: s.replace_hint,
+                width: field_width,
+                font_size: tokens.typography.ui,
+                leading: None,
+            },
+        );
+        if ui
+            .add_enabled(
+                has,
+                egui::Button::new(s.replace)
+                    .frame(false)
+                    .min_size(egui::vec2(0.0, control.button_height)),
+            )
+            .clicked()
+        {
+            actions.once = true;
+        }
+        if has {
+            if style::primary_button(
+                ui,
+                tokens,
+                s.replace_all,
+                egui::vec2(0.0, control.button_height),
+            )
+            .clicked()
+            {
+                actions.every = true;
+            }
+        } else {
+            ui.add_enabled(
+                false,
+                egui::Button::new(s.replace_all).min_size(egui::vec2(0.0, control.button_height)),
+            );
+        }
+    });
+}
+
+/// Draws the floating find/replace bar and reports the controls the user
+/// activated while it is open.
+fn draw_find_bar(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    view: FindBarView,
+    query: &mut String,
+    replacement: &mut String,
+) -> FindBarActions {
+    let mut actions = FindBarActions::default();
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let shown = if view.count == 0 {
+        0
+    } else {
+        view.current.min(view.count - 1) + 1
+    };
+    let counter = format!("{shown}/{}", view.count);
+    let layout = find_bar_layout(ui, tokens, &counter);
     egui::Area::new(egui::Id::new("find bar"))
         .order(egui::Order::Foreground)
-        .anchor(Align2::RIGHT_TOP, egui::vec2(-right, top))
+        .anchor(Align2::RIGHT_TOP, egui::vec2(-layout.right, layout.top))
         .show(ui.ctx(), |ui| {
             style::overlay_frame(tokens, control.space_md).show(ui, |ui| {
-                ui.set_width(bar_width);
+                ui.set_width(layout.bar_width);
                 ui.vertical(|ui| {
                     actions.close = overlay_header(
                         ui,
@@ -801,7 +935,7 @@ fn draw_find_bar(
                             TextInputOptions {
                                 id: "find query",
                                 hint: s.find_hint,
-                                width: field_width,
+                                width: layout.field_width,
                                 font_size: typography.ui,
                                 leading: Some(icons::search),
                             },
@@ -825,7 +959,7 @@ fn draw_find_bar(
                         };
                         ui.add_space(control.space_xs);
                         ui.label(
-                            RichText::new(counter)
+                            RichText::new(&counter)
                                 .font(FontId::new(typography.caption, FontFamily::Monospace))
                                 .color(style::color(counter_color)),
                         );
@@ -838,52 +972,15 @@ fn draw_find_bar(
                         }
                     });
                     if view.replacing {
-                        ui.add_space(control.space_sm);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = control.space_sm;
-                            text_input(
-                                ui,
-                                tokens,
-                                replacement,
-                                TextInputOptions {
-                                    id: "replace text",
-                                    hint: s.replace_hint,
-                                    width: field_width,
-                                    font_size: typography.ui,
-                                    leading: None,
-                                },
-                            );
-                            let has = view.count > 0;
-                            if ui
-                                .add_enabled(
-                                    has,
-                                    egui::Button::new(s.replace)
-                                        .frame(false)
-                                        .min_size(egui::vec2(0.0, control.button_height)),
-                                )
-                                .clicked()
-                            {
-                                actions.once = true;
-                            }
-                            if has {
-                                if style::primary_button(
-                                    ui,
-                                    tokens,
-                                    s.replace_all,
-                                    egui::vec2(0.0, control.button_height),
-                                )
-                                .clicked()
-                                {
-                                    actions.every = true;
-                                }
-                            } else {
-                                ui.add_enabled(
-                                    false,
-                                    egui::Button::new(s.replace_all)
-                                        .min_size(egui::vec2(0.0, control.button_height)),
-                                );
-                            }
-                        });
+                        find_bar_replace_row(
+                            ui,
+                            tokens,
+                            s,
+                            replacement,
+                            layout.field_width,
+                            view.count > 0,
+                            &mut actions,
+                        );
                     }
                 });
             });
@@ -1306,127 +1403,163 @@ impl Shell {
             results.push(item);
         }
         for item in results {
-            match item {
-                BackgroundResult::FolderSearch {
-                    generation,
-                    query,
-                    hits,
-                } => {
-                    if generation != self.search.generation {
-                        continue;
-                    }
-                    self.search.searching = false;
-                    self.search.searched = Some(query);
-                    self.search.hits = hits;
+            self.apply_background_result(item);
+        }
+    }
+
+    fn apply_background_result(&mut self, item: BackgroundResult) {
+        match item {
+            BackgroundResult::FolderSearch {
+                generation,
+                query,
+                hits,
+            } => self.apply_folder_search(generation, query, hits),
+            BackgroundResult::AssetCleanup {
+                generation,
+                path,
+                result,
+            } => self.apply_asset_cleanup(generation, path, result),
+            BackgroundResult::HtmlExport { path, result } => self.apply_html_export(path, result),
+            BackgroundResult::LatexCompile {
+                generation,
+                path,
+                outcome,
+            } => self.apply_latex_compile(generation, path, outcome),
+            BackgroundResult::PdfExport { path, result } => self.apply_pdf_export(path, result),
+            BackgroundResult::PrintPdf { path, result } => self.apply_print_pdf(path, result),
+        }
+    }
+
+    fn apply_folder_search(
+        &mut self,
+        generation: u64,
+        query: String,
+        hits: Vec<(PathBuf, usize, String)>,
+    ) {
+        if generation != self.search.generation {
+            return;
+        }
+        self.search.searching = false;
+        self.search.searched = Some(query);
+        self.search.hits = hits;
+    }
+
+    fn apply_asset_cleanup(
+        &mut self,
+        generation: u64,
+        path: PathBuf,
+        result: io::Result<editor::assets::AssetCleanup>,
+    ) {
+        if generation != self.asset_scan_gen {
+            return;
+        }
+        self.asset_scanning = false;
+        match result {
+            Ok(plan) if plan.orphans.is_empty() => {
+                self.export_status = Some(strings(self.lang).asset_cleanup_none.into());
+            }
+            Ok(plan) => {
+                self.export_status = None;
+                self.asset_cleanup = Some(plan);
+            }
+            Err(error) => {
+                self.export_status = None;
+                self.error = Some((path, error.to_string()));
+            }
+        }
+    }
+
+    fn apply_html_export(
+        &mut self,
+        path: PathBuf,
+        result: Result<sodamd_markdown::export::HtmlImageReport, String>,
+    ) {
+        let report = match result {
+            Ok(report) => report,
+            Err(error) => {
+                self.export_status = None;
+                self.error = Some((path, error));
+                return;
+            }
+        };
+        self.export_status = Some(strings(self.lang).html_exported(report.embedded));
+        let mut warnings = Vec::new();
+        if !report.missing.is_empty() {
+            warnings.push(strings(self.lang).html_missing_images(&report.missing));
+        }
+        if !report.math_fallbacks.is_empty() {
+            warnings.push(strings(self.lang).math_fallbacks(report.math_fallbacks.len()));
+        }
+        if !warnings.is_empty() {
+            self.error = Some((path, warnings.join(" ")));
+        }
+    }
+
+    fn apply_latex_compile(
+        &mut self,
+        generation: u64,
+        path: PathBuf,
+        outcome: tex::document::CompileOutcome,
+    ) {
+        let current = self
+            .latex_compile
+            .as_ref()
+            .is_some_and(|state| state.generation == generation);
+        if !current {
+            return;
+        }
+        if let Some(state) = self.latex_compile.as_mut() {
+            state.status = LatexCompileStatus::Done(outcome.clone());
+        }
+        if outcome.success {
+            self.export_status = Some(strings(self.lang).latex_compiled_and_opened.into());
+            if let Some(pdf) = &outcome.pdf
+                && let Err(error) = chrome::open_path(pdf)
+            {
+                let message = format!("{} {error}", strings(self.lang).latex_open_failed);
+                self.error = Some((path, message));
+            }
+        } else {
+            self.export_status = None;
+        }
+    }
+
+    fn apply_pdf_export(&mut self, path: PathBuf, result: Result<pdf_export::PdfReport, String>) {
+        match result {
+            Ok(report) => {
+                self.export_status = Some(format!("PDF: {}", path.display()));
+                if report.has_warnings()
+                    && let Some(message) = strings(self.lang).pdf_export_warnings(
+                        &report.missing_images,
+                        report.has_raw_html,
+                        report.has_footnotes,
+                        &report.save_warnings,
+                        report.math_fallbacks,
+                    )
+                {
+                    self.error = Some((path, message));
                 }
-                BackgroundResult::AssetCleanup {
-                    generation,
-                    path,
-                    result,
-                } => {
-                    if generation != self.asset_scan_gen {
-                        continue;
-                    }
-                    self.asset_scanning = false;
-                    match result {
-                        Ok(plan) if plan.orphans.is_empty() => {
-                            self.export_status = Some(strings(self.lang).asset_cleanup_none.into());
-                        }
-                        Ok(plan) => {
-                            self.export_status = None;
-                            self.asset_cleanup = Some(plan);
-                        }
-                        Err(error) => {
-                            self.export_status = None;
-                            self.error = Some((path, error.to_string()));
-                        }
-                    }
+            }
+            Err(error) => {
+                self.export_status = None;
+                self.error = Some((path, error));
+            }
+        }
+    }
+
+    fn apply_print_pdf(&mut self, path: PathBuf, result: Result<pdf_export::PdfReport, String>) {
+        match result {
+            Ok(_) => {
+                self.export_status = None;
+                if chrome::print_pdf(&path).is_err() {
+                    let message = strings(self.lang).print_failed.to_string();
+                    self.error = Some((path.clone(), message));
                 }
-                BackgroundResult::HtmlExport { path, result } => match result {
-                    Ok(report) => {
-                        self.export_status =
-                            Some(strings(self.lang).html_exported(report.embedded));
-                        let mut warnings = Vec::new();
-                        if !report.missing.is_empty() {
-                            warnings.push(strings(self.lang).html_missing_images(&report.missing));
-                        }
-                        if !report.math_fallbacks.is_empty() {
-                            warnings.push(
-                                strings(self.lang).math_fallbacks(report.math_fallbacks.len()),
-                            );
-                        }
-                        if !warnings.is_empty() {
-                            self.error = Some((path, warnings.join(" ")));
-                        }
-                    }
-                    Err(error) => {
-                        self.export_status = None;
-                        self.error = Some((path, error));
-                    }
-                },
-                BackgroundResult::LatexCompile {
-                    generation,
-                    path,
-                    outcome,
-                } => {
-                    let current = self
-                        .latex_compile
-                        .as_ref()
-                        .is_some_and(|state| state.generation == generation);
-                    if !current {
-                        continue;
-                    }
-                    if let Some(state) = self.latex_compile.as_mut() {
-                        state.status = LatexCompileStatus::Done(outcome.clone());
-                    }
-                    if outcome.success {
-                        self.export_status =
-                            Some(strings(self.lang).latex_compiled_and_opened.into());
-                        if let Some(pdf) = &outcome.pdf
-                            && let Err(error) = chrome::open_path(pdf)
-                        {
-                            let message =
-                                format!("{} {error}", strings(self.lang).latex_open_failed);
-                            self.error = Some((path, message));
-                        }
-                    } else {
-                        self.export_status = None;
-                    }
-                }
-                BackgroundResult::PdfExport { path, result } => match result {
-                    Ok(report) => {
-                        self.export_status = Some(format!("PDF: {}", path.display()));
-                        if report.has_warnings()
-                            && let Some(message) = strings(self.lang).pdf_export_warnings(
-                                &report.missing_images,
-                                report.has_raw_html,
-                                report.has_footnotes,
-                                &report.save_warnings,
-                                report.math_fallbacks,
-                            )
-                        {
-                            self.error = Some((path, message));
-                        }
-                    }
-                    Err(error) => {
-                        self.export_status = None;
-                        self.error = Some((path, error));
-                    }
-                },
-                BackgroundResult::PrintPdf { path, result } => match result {
-                    Ok(_) => {
-                        self.export_status = None;
-                        if chrome::print_pdf(&path).is_err() {
-                            let message = strings(self.lang).print_failed.to_string();
-                            self.error = Some((path.clone(), message));
-                        }
-                        self.print_temps.push(path);
-                    }
-                    Err(error) => {
-                        self.export_status = None;
-                        self.error = Some((path, error));
-                    }
-                },
+                self.print_temps.push(path);
+            }
+            Err(error) => {
+                self.export_status = None;
+                self.error = Some((path, error));
             }
         }
     }
@@ -4708,29 +4841,12 @@ impl Shell {
             return;
         }
         let s = strings(self.lang);
-        let query = self.palette.query.to_lowercase();
-        let matches: Vec<Command> = Command::ALL
-            .into_iter()
-            .filter(|command| command.label(self.lang).to_lowercase().contains(&query))
-            .collect();
+        let matches = self.palette_matches();
         let last = matches.len().saturating_sub(1);
-        let mut moved_by_key = false;
-        // The arrows move the selection before the list is drawn.
-        ctx.input_mut(|input| {
-            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                let next = (self.palette.selected + 1).min(last);
-                moved_by_key = next != self.palette.selected;
-                self.palette.selected = next;
-            }
-            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                let next = self.palette.selected.saturating_sub(1);
-                moved_by_key = next != self.palette.selected || moved_by_key;
-                self.palette.selected = next;
-            }
-        });
+        let moved_by_key = self.move_palette_selection(ctx, last);
         self.palette.selected = self.palette.selected.min(last);
         let mut run = None;
-        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let (control, typography) = (&tokens.control, &tokens.typography);
         let screen = ctx.screen_rect();
         let padding = control.space_lg;
         let width = tokens.layout.palette_width.min(
@@ -4770,61 +4886,12 @@ impl Shell {
                             dialog_copy(ui, tokens, s.palette_empty);
                         });
                         ui.add_space(control.space_xl);
-                    } else {
-                        egui::ScrollArea::vertical()
-                            .id_salt("palette matches")
-                            .max_height(control.button_height * 8.0 + control.space_xs * 16.0)
-                            .show(ui, |ui| {
-                                // Rows read as one list, not as spaced paragraphs.
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                for (index, command) in matches.iter().enumerate() {
-                                    let selected = index == self.palette.selected;
-                                    let row = palette_row(
-                                        ui,
-                                        tokens,
-                                        &command.label(self.lang),
-                                        selected,
-                                    );
-                                    if selected && moved_by_key {
-                                        row.scroll_to_me(None);
-                                    }
-                                    if row.clicked() {
-                                        run = Some(*command);
-                                    }
-                                }
-                            });
+                    } else if let Some(command) =
+                        self.palette_list(ui, tokens, self.lang, &matches, moved_by_key)
+                    {
+                        run = Some(command);
                     }
-                    ui.add_space(control.space_sm);
-                    let (rule, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), control.border_width),
-                        Sense::hover(),
-                    );
-                    ui.painter()
-                        .rect_filled(rule, Rounding::ZERO, style::color(colors.border));
-                    ui.add_space(control.space_sm);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = control.space_xs;
-                        kbd(ui, tokens, "↑↓");
-                        ui.label(
-                            RichText::new(s.palette_select)
-                                .font(FontId::proportional(typography.caption))
-                                .color(style::color(colors.text_tertiary)),
-                        );
-                        ui.add_space(control.space_sm);
-                        kbd(ui, tokens, "Enter");
-                        ui.label(
-                            RichText::new(s.palette_run)
-                                .font(FontId::proportional(typography.caption))
-                                .color(style::color(colors.text_tertiary)),
-                        );
-                        ui.add_space(control.space_sm);
-                        kbd(ui, tokens, "Esc");
-                        ui.label(
-                            RichText::new(s.close)
-                                .font(FontId::proportional(typography.caption))
-                                .color(style::color(colors.text_tertiary)),
-                        );
-                    });
+                    palette_footer(ui, tokens, s);
                 });
             });
         if outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
@@ -4835,6 +4902,62 @@ impl Shell {
             self.close_palette(ctx);
             self.run_command(command, ctx);
         }
+    }
+
+    fn palette_matches(&self) -> Vec<Command> {
+        let query = self.palette.query.to_lowercase();
+        Command::ALL
+            .into_iter()
+            .filter(|command| command.label(self.lang).to_lowercase().contains(&query))
+            .collect()
+    }
+
+    fn move_palette_selection(&mut self, ctx: &egui::Context, last: usize) -> bool {
+        let mut moved_by_key = false;
+        // The arrows move the selection before the list is drawn.
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                let next = (self.palette.selected + 1).min(last);
+                moved_by_key = next != self.palette.selected;
+                self.palette.selected = next;
+            }
+            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                let next = self.palette.selected.saturating_sub(1);
+                moved_by_key = next != self.palette.selected || moved_by_key;
+                self.palette.selected = next;
+            }
+        });
+        moved_by_key
+    }
+
+    fn palette_list(
+        &self,
+        ui: &mut Ui,
+        tokens: &Tokens,
+        lang: Lang,
+        matches: &[Command],
+        moved_by_key: bool,
+    ) -> Option<Command> {
+        let control = &tokens.control;
+        let mut run = None;
+        egui::ScrollArea::vertical()
+            .id_salt("palette matches")
+            .max_height(control.button_height * 8.0 + control.space_xs * 16.0)
+            .show(ui, |ui| {
+                // Rows read as one list, not as spaced paragraphs.
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (index, command) in matches.iter().enumerate() {
+                    let selected = index == self.palette.selected;
+                    let row = palette_row(ui, tokens, &command.label(lang), selected);
+                    if selected && moved_by_key {
+                        row.scroll_to_me(None);
+                    }
+                    if row.clicked() {
+                        run = Some(*command);
+                    }
+                }
+            });
+        run
     }
 
     /// Closes the palette and gives the keyboard back to the editor.
