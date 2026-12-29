@@ -83,96 +83,113 @@ pub fn compile_document(request: &CompileRequest) -> CompileOutcome {
 }
 
 /// Compiles with an injected runner (used by tests).
-pub fn compile_document_with(request: &CompileRequest, runner: &dyn Runner) -> CompileOutcome {
-    if request.tools.latexmk.is_none()
-        && request
-            .tools
-            .engine_path(resolve_engine(&request.text, &request.engine_setting))
-            .is_none()
-    {
-        return CompileOutcome {
-            success: false,
-            pdf: None,
-            log: None,
-            diagnostics: Vec::new(),
-            log_tail: String::new(),
-            summary: "No TeX Live PDF engine was found. Install TeX Live or set its bin directory in Settings.".to_owned(),
-        };
+/// Where a document compile writes its snapshot and engine outputs.
+struct BuildLayout {
+    source_dir: PathBuf,
+    build_dir: PathBuf,
+    snapshot: PathBuf,
+    stem: String,
+}
+
+impl BuildLayout {
+    fn prepare(request: &CompileRequest) -> Result<Self, String> {
+        let source_dir = request
+            .source_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let doc_hash = cache::hash_parts(&[
+            b"sodamd-document-v1",
+            request.source_path.to_string_lossy().as_bytes(),
+        ]);
+        let build_dir = request.build_root.join(&doc_hash);
+        let _ = fs::remove_dir_all(&build_dir);
+        fs::create_dir_all(&build_dir)
+            .map_err(|error| format!("Cannot create build directory: {error}"))?;
+        let file_name = request
+            .source_path
+            .file_name()
+            .map(|name| name.to_os_string())
+            .unwrap_or_else(|| OsString::from("document.tex"));
+        let stem = request
+            .source_path
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".to_owned());
+        let snapshot = build_dir.join(&file_name);
+        fs::write(&snapshot, request.text.as_bytes())
+            .map_err(|error| format!("Cannot write document snapshot: {error}"))?;
+        Ok(Self {
+            source_dir,
+            build_dir,
+            snapshot,
+            stem,
+        })
     }
-    let source_dir = request
-        .source_path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let doc_hash = cache::hash_parts(&[
-        b"sodamd-document-v1",
-        request.source_path.to_string_lossy().as_bytes(),
-    ]);
-    let build_dir = request.build_root.join(&doc_hash);
-    let _ = fs::remove_dir_all(&build_dir);
-    if let Err(error) = fs::create_dir_all(&build_dir) {
-        return stale_failure(format!("Cannot create build directory: {error}"));
+
+    fn log_path(&self) -> PathBuf {
+        self.build_dir.join(format!("{}.log", self.stem))
     }
-    let file_name = request
-        .source_path
-        .file_name()
-        .map(|name| name.to_os_string())
-        .unwrap_or_else(|| OsString::from("document.tex"));
-    let stem = request
-        .source_path
-        .file_stem()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "document".to_owned());
-    let snapshot = build_dir.join(&file_name);
-    if let Err(error) = fs::write(&snapshot, request.text.as_bytes()) {
-        return stale_failure(format!("Cannot write document snapshot: {error}"));
+
+    fn pdf_path(&self) -> PathBuf {
+        self.build_dir.join(format!("{}.pdf", self.stem))
     }
-    let engine = resolve_engine(&request.text, &request.engine_setting);
+}
+
+/// Runs the compile command selected by the request: latexmk when present,
+/// otherwise the chosen engine twice at most when the log asks for a rerun.
+fn run_compile(
+    request: &CompileRequest,
+    runner: &dyn Runner,
+    layout: &BuildLayout,
+    engine: Engine,
+) -> Result<process::ProcessOutput, String> {
     let env = [(OsString::from("max_print_line"), OsString::from("1000"))];
-    let mut output;
     if let Some(latexmk) = &request.tools.latexmk {
-        let args = latexmk_args(&snapshot, &build_dir, engine);
-        output = runner.run(&CommandSpec {
+        let args = latexmk_args(&layout.snapshot, &layout.build_dir, engine);
+        return Ok(runner.run(&CommandSpec {
             program: latexmk,
             args: &args,
-            cwd: &source_dir,
+            cwd: &layout.source_dir,
+            env: &env,
+            timeout: COMPILE_TIMEOUT,
+        }));
+    }
+    let Some(program) = request.tools.engine_path(engine).map(Path::to_path_buf) else {
+        return Err(format!("TeX engine {} is not installed.", engine.label()));
+    };
+    let mut runs = 0;
+    loop {
+        runs += 1;
+        let args = engine_args(&layout.snapshot, &layout.build_dir);
+        let output = runner.run(&CommandSpec {
+            program: &program,
+            args: &args,
+            cwd: &layout.source_dir,
             env: &env,
             timeout: COMPILE_TIMEOUT,
         });
-    } else {
-        let Some(program) = request.tools.engine_path(engine).map(Path::to_path_buf) else {
-            return stale_failure(format!("TeX engine {} is not installed.", engine.label()));
-        };
-        let mut runs = 0;
-        loop {
-            runs += 1;
-            let args = engine_args(&snapshot, &build_dir);
-            output = runner.run(&CommandSpec {
-                program: &program,
-                args: &args,
-                cwd: &source_dir,
-                env: &env,
-                timeout: COMPILE_TIMEOUT,
-            });
-            if !output.success() || runs >= 2 {
-                break;
-            }
-            let log = build_dir.join(format!("{stem}.log"));
-            let text = process::read_tail(&log, process::MAX_LOG_TAIL_BYTES);
-            if !needs_rerun(&text) {
-                break;
-            }
+        if !output.success() || runs >= 2 {
+            return Ok(output);
+        }
+        let text = process::read_tail(&layout.log_path(), process::MAX_LOG_TAIL_BYTES);
+        if !needs_rerun(&text) {
+            return Ok(output);
         }
     }
+}
 
-    let log_path = build_dir.join(format!("{stem}.log"));
-    let pdf_path = build_dir.join(format!("{stem}.pdf"));
-    let log_tail = process::read_tail(&log_path, process::MAX_LOG_TAIL_BYTES);
-    let mut diagnostics = parse_diagnostics(&log_tail);
+/// Rewrites diagnostics that name the temporary snapshot back to the source
+/// path the user opened.
+fn remap_diagnostic_files(
+    diagnostics: &mut [super::document::Diagnostic],
+    snapshot: &Path,
+    source_path: &Path,
+) {
     let snapshot_text = snapshot.to_string_lossy().into_owned();
-    let source_text = request.source_path.to_string_lossy().into_owned();
-    for diagnostic in &mut diagnostics {
+    let source_text = source_path.to_string_lossy().into_owned();
+    for diagnostic in diagnostics {
         if let Some(file) = &mut diagnostic.file
             && (file.eq_ignore_ascii_case(&snapshot_text)
                 || file
@@ -182,16 +199,25 @@ pub fn compile_document_with(request: &CompileRequest, runner: &dyn Runner) -> C
             *file = source_text.clone();
         }
     }
-    let pdf_ok = pdf_path.metadata().is_ok_and(|meta| meta.len() > 0);
-    let success = output.success() && pdf_ok;
-    let summary = if success {
-        "Document compiled successfully.".to_owned()
-    } else if output.timed_out {
-        "TeX compilation timed out.".to_owned()
-    } else if let Some(error) = &output.io_error {
-        error.clone()
-    } else if !output.success() {
-        diagnostics
+}
+
+/// Picks the human-readable summary shown in the compile dialog.
+fn compile_summary(
+    output: &process::ProcessOutput,
+    diagnostics: &[Diagnostic],
+    success: bool,
+) -> String {
+    if success {
+        return "Document compiled successfully.".to_owned();
+    }
+    if output.timed_out {
+        return "TeX compilation timed out.".to_owned();
+    }
+    if let Some(error) = &output.io_error {
+        return error.clone();
+    }
+    if !output.success() {
+        return diagnostics
             .first()
             .map(|diagnostic| diagnostic.message.clone())
             .or_else(|| {
@@ -203,10 +229,39 @@ pub fn compile_document_with(request: &CompileRequest, runner: &dyn Runner) -> C
                     .map(str::trim)
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| format!("TeX compilation failed ({}).", output.summary()))
-    } else {
-        "TeX finished but no PDF was produced.".to_owned()
+            .unwrap_or_else(|| format!("TeX compilation failed ({}).", output.summary()));
+    }
+    "TeX finished but no PDF was produced.".to_owned()
+}
+
+pub fn compile_document_with(request: &CompileRequest, runner: &dyn Runner) -> CompileOutcome {
+    if request.tools.latexmk.is_none()
+        && request
+            .tools
+            .engine_path(resolve_engine(&request.text, &request.engine_setting))
+            .is_none()
+    {
+        return stale_failure(
+            "No TeX Live PDF engine was found. Install TeX Live or set its bin directory in Settings.".to_owned(),
+        );
+    }
+    let layout = match BuildLayout::prepare(request) {
+        Ok(layout) => layout,
+        Err(error) => return stale_failure(error),
     };
+    let engine = resolve_engine(&request.text, &request.engine_setting);
+    let output = match run_compile(request, runner, &layout, engine) {
+        Ok(output) => output,
+        Err(error) => return stale_failure(error),
+    };
+    let log_path = layout.log_path();
+    let pdf_path = layout.pdf_path();
+    let log_tail = process::read_tail(&log_path, process::MAX_LOG_TAIL_BYTES);
+    let mut diagnostics = parse_diagnostics(&log_tail);
+    remap_diagnostic_files(&mut diagnostics, &layout.snapshot, &request.source_path);
+    let pdf_ok = pdf_path.metadata().is_ok_and(|meta| meta.len() > 0);
+    let success = output.success() && pdf_ok;
+    let summary = compile_summary(&output, &diagnostics, success);
     let outcome = CompileOutcome {
         success,
         pdf: (success || pdf_ok).then_some(pdf_path),
