@@ -7,7 +7,9 @@
 use std::ops::Range;
 
 use eframe::egui::text::CCursor;
-use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
+use eframe::egui::{
+    Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Rounding, Stroke, Ui, vec2,
+};
 use sodamd_theme::Tokens;
 
 use super::markdown::{Span, Style};
@@ -581,6 +583,170 @@ fn task_box(start: usize, galley: &Galley, row: Rect, checked: bool) -> Option<B
     })
 }
 
+/// The tint applied to one band's chrome, fading it when it lies off the
+/// caret's line in focus mode.
+struct BandTint<'a> {
+    colors: &'a sodamd_theme::Colors,
+    faded: bool,
+}
+
+impl BandTint<'_> {
+    fn color(&self, color: Color32) -> Color32 {
+        if self.faded {
+            color.lerp_to_gamma(style::color(self.colors.surface), 0.7)
+        } else {
+            color
+        }
+    }
+}
+
+fn paint_code_block(painter: &Painter, rect: Rect, tokens: &Tokens, tint: &BandTint) {
+    // Rounded 8px corners and a crisp hairline border kept inside the block's
+    // galley rows so adjacent lines are never covered.
+    let rounding = Rounding::same(tokens.control.radius_medium);
+    painter.rect_filled(
+        rect,
+        rounding,
+        tint.color(style::color(tokens.colors.code_bg)),
+    );
+    painter.rect_stroke(
+        rect,
+        rounding,
+        Stroke::new(
+            tokens.control.border_width,
+            tint.color(style::color(tokens.colors.border)),
+        ),
+    );
+}
+
+fn paint_front_matter(painter: &Painter, rect: Rect, tokens: &Tokens, tint: &BandTint) {
+    let colors = &tokens.colors;
+    let rounding = Rounding::same(tokens.control.radius_medium);
+    painter.rect_filled(
+        rect,
+        rounding,
+        tint.color(style::color(colors.bg.mix(colors.surface_alt, 0.55))),
+    );
+    painter.rect_stroke(
+        rect,
+        rounding,
+        Stroke::new(
+            tokens.control.border_width,
+            tint.color(style::color(colors.border)),
+        ),
+    );
+    let accent_bar = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() + tokens.control.space_xs),
+        Pos2::new(rect.left() + 3.0, rect.bottom() - tokens.control.space_xs),
+    );
+    painter.rect_filled(
+        accent_bar,
+        Rounding::same(1.5),
+        tint.color(style::color(colors.accent.mix(colors.border, 0.55))),
+    );
+    painter.text(
+        Pos2::new(
+            rect.right() - tokens.control.space_sm,
+            rect.top() + tokens.control.space_xs,
+        ),
+        Align2::RIGHT_TOP,
+        "YAML",
+        FontId::monospace((tokens.typography.caption * 0.9).max(9.0)),
+        tint.color(style::color(colors.text_tertiary)),
+    );
+}
+
+fn paint_block_quote(
+    painter: &Painter,
+    band_left: f32,
+    rect: Rect,
+    tokens: &Tokens,
+    tint: &BandTint,
+) {
+    let colors = &tokens.colors;
+    let pad = band_padding(tokens);
+    if (band_left + pad).abs() < 0.5 {
+        let bg = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
+            Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
+        );
+        painter.rect_filled(
+            bg,
+            Rounding::same(tokens.control.radius_small),
+            tint.color(style::color(colors.quote_bg)),
+        );
+    }
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() - 2.0),
+        Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
+    );
+    painter.rect_filled(
+        bar,
+        Rounding::same(1.5),
+        tint.color(style::color(colors.border_strong)),
+    );
+}
+
+fn paint_alert(painter: &Painter, rect: Rect, alert: AlertKind, tokens: &Tokens, tint: &BandTint) {
+    let colors = &tokens.colors;
+    let accent_rgba = match alert {
+        AlertKind::Note => colors.accent,
+        AlertKind::Tip => colors.success,
+        AlertKind::Important => colors.accent_active,
+        AlertKind::Warning => colors.warning,
+        AlertKind::Caution => colors.error,
+    };
+    let pad = band_padding(tokens);
+    let bg = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
+        Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
+    );
+    painter.rect_filled(
+        bg,
+        Rounding::same(tokens.control.radius_small),
+        tint.color(style::color(colors.bg.mix(accent_rgba, 0.07))),
+    );
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() - 2.0),
+        Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
+    );
+    painter.rect_filled(
+        bar,
+        Rounding::same(1.5),
+        tint.color(style::color(accent_rgba)),
+    );
+}
+
+fn paint_task_box(painter: &Painter, rect: Rect, checked: bool, tokens: &Tokens, tint: &BandTint) {
+    let colors = &tokens.colors;
+    // Crisp 14px rounded square centered in the marker room, with breathing
+    // room before the item label.
+    let size = (tokens.typography.body * 0.875).round();
+    let room = tokens.control.space_lg + tokens.control.space_xs;
+    let rect = Rect::from_center_size(
+        Pos2::new(rect.left() + (room - 3.0) / 2.0, rect.center().y),
+        vec2(size, size),
+    );
+    let rounding = Rounding::same(3.5);
+    let width = tokens.control.border_width * 1.5;
+    if checked {
+        painter.rect_filled(rect, rounding, tint.color(style::color(colors.accent)));
+        // A check mark in the page's own color, on the accent.
+        let inset = rect.shrink(rect.width() * 0.25);
+        let pen = Stroke::new(width, tint.color(style::color(colors.on_accent)));
+        let low = Pos2::new(inset.left(), inset.center().y + 0.3);
+        let corner = Pos2::new(inset.center().x - 0.5, inset.bottom());
+        painter.line_segment([low, corner], pen);
+        painter.line_segment([corner, Pos2::new(inset.right(), inset.top())], pen);
+    } else {
+        painter.rect_stroke(
+            rect,
+            rounding,
+            Stroke::new(width, tint.color(style::color(colors.text_muted))),
+        );
+    }
+}
+
 /// Paints `bands` behind text drawn at `origin`; in focus mode the chrome off
 /// `caret_line` fades with the text.
 pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line: Option<Rect>) {
@@ -590,117 +756,19 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
     for band in bands {
         let rect = band.rect.translate(origin.to_vec2());
         let faded = caret_line.is_some_and(|line| !line.intersects(rect));
-        let tint = |color: Color32| {
-            if faded {
-                color.lerp_to_gamma(style::color(colors.surface), 0.7)
-            } else {
-                color
-            }
-        };
+        let tint = BandTint { colors, faded };
         match band.kind {
-            Kind::CodeBlock => {
-                // Rounded 8px corners and a crisp hairline border kept inside
-                // the block's galley rows so adjacent lines are never covered.
-                let rounding = Rounding::same(tokens.control.radius_medium);
-                painter.rect_filled(rect, rounding, tint(style::color(colors.code_bg)));
-                painter.rect_stroke(
-                    rect,
-                    rounding,
-                    Stroke::new(
-                        tokens.control.border_width,
-                        tint(style::color(colors.border)),
-                    ),
-                );
-            }
-            Kind::FrontMatter => {
-                let rounding = Rounding::same(tokens.control.radius_medium);
-                painter.rect_filled(
-                    rect,
-                    rounding,
-                    tint(style::color(colors.bg.mix(colors.surface_alt, 0.55))),
-                );
-                painter.rect_stroke(
-                    rect,
-                    rounding,
-                    Stroke::new(
-                        tokens.control.border_width,
-                        tint(style::color(colors.border)),
-                    ),
-                );
-                let accent_bar = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() + tokens.control.space_xs),
-                    Pos2::new(rect.left() + 3.0, rect.bottom() - tokens.control.space_xs),
-                );
-                painter.rect_filled(
-                    accent_bar,
-                    Rounding::same(1.5),
-                    tint(style::color(colors.accent.mix(colors.border, 0.55))),
-                );
-                painter.text(
-                    Pos2::new(
-                        rect.right() - tokens.control.space_sm,
-                        rect.top() + tokens.control.space_xs,
-                    ),
-                    Align2::RIGHT_TOP,
-                    "YAML",
-                    FontId::monospace((tokens.typography.caption * 0.9).max(9.0)),
-                    tint(style::color(colors.text_tertiary)),
-                );
-            }
-            Kind::BlockQuote => {
-                let pad = band_padding(tokens);
-                if (band.rect.left() + pad).abs() < 0.5 {
-                    let bg = Rect::from_min_max(
-                        Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
-                        Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
-                    );
-                    painter.rect_filled(
-                        bg,
-                        Rounding::same(tokens.control.radius_small),
-                        tint(style::color(colors.quote_bg)),
-                    );
-                }
-                let bar = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() - 2.0),
-                    Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
-                );
-                painter.rect_filled(
-                    bar,
-                    Rounding::same(1.5),
-                    tint(style::color(colors.border_strong)),
-                );
-            }
-            Kind::Alert(alert) => {
-                let accent_rgba = match alert {
-                    AlertKind::Note => colors.accent,
-                    AlertKind::Tip => colors.success,
-                    AlertKind::Important => colors.accent_active,
-                    AlertKind::Warning => colors.warning,
-                    AlertKind::Caution => colors.error,
-                };
-                let pad = band_padding(tokens);
-                let bg = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
-                    Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
-                );
-                painter.rect_filled(
-                    bg,
-                    Rounding::same(tokens.control.radius_small),
-                    tint(style::color(colors.bg.mix(accent_rgba, 0.07))),
-                );
-                let bar = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() - 2.0),
-                    Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
-                );
-                painter.rect_filled(bar, Rounding::same(1.5), tint(style::color(accent_rgba)));
-            }
+            Kind::CodeBlock => paint_code_block(painter, rect, tokens, &tint),
+            Kind::FrontMatter => paint_front_matter(painter, rect, tokens, &tint),
+            Kind::BlockQuote => paint_block_quote(painter, band.rect.left(), rect, tokens, &tint),
+            Kind::Alert(alert) => paint_alert(painter, rect, alert, tokens, &tint),
             Kind::HeadingRule => {
                 painter.hline(
                     rect.x_range(),
                     rect.bottom() + 6.0,
                     Stroke::new(
                         tokens.control.border_width,
-                        tint(style::color(colors.divider)),
+                        tint.color(style::color(colors.divider)),
                     ),
                 );
             }
@@ -708,7 +776,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                 painter.rect_filled(
                     rect,
                     Rounding::same(4.0),
-                    tint(style::color(colors.inline_code_bg)),
+                    tint.color(style::color(colors.inline_code_bg)),
                 );
             }
             Kind::ThematicBreak => {
@@ -717,7 +785,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                     rect.center().y,
                     Stroke::new(
                         tokens.control.border_width,
-                        tint(style::color(colors.divider)),
+                        tint.color(style::color(colors.divider)),
                     ),
                 );
             }
@@ -725,14 +793,14 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                 painter.rect_filled(
                     rect,
                     Rounding::ZERO,
-                    tint(style::color(colors.table_header)),
+                    tint.color(style::color(colors.table_header)),
                 );
                 painter.hline(
                     rect.x_range(),
                     rect.bottom(),
                     Stroke::new(
                         tokens.control.border_width,
-                        tint(style::color(colors.border)),
+                        tint.color(style::color(colors.border)),
                     ),
                 );
             }
@@ -746,37 +814,10 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                         rect.center().y,
                     ),
                     radius,
-                    tint(style::color(colors.text_muted)),
+                    tint.color(style::color(colors.text_muted)),
                 );
             }
-            Kind::TaskBox { checked } => {
-                // Crisp 14px rounded square centered in the marker room, with
-                // breathing room before the item label.
-                let size = (tokens.typography.body * 0.875).round();
-                let room = tokens.control.space_lg + tokens.control.space_xs;
-                let rect = Rect::from_center_size(
-                    Pos2::new(rect.left() + (room - 3.0) / 2.0, rect.center().y),
-                    vec2(size, size),
-                );
-                let rounding = Rounding::same(3.5);
-                let width = tokens.control.border_width * 1.5;
-                if checked {
-                    painter.rect_filled(rect, rounding, tint(style::color(colors.accent)));
-                    // A check mark in the page's own color, on the accent.
-                    let inset = rect.shrink(rect.width() * 0.25);
-                    let pen = Stroke::new(width, tint(style::color(colors.on_accent)));
-                    let low = Pos2::new(inset.left(), inset.center().y + 0.3);
-                    let corner = Pos2::new(inset.center().x - 0.5, inset.bottom());
-                    painter.line_segment([low, corner], pen);
-                    painter.line_segment([corner, Pos2::new(inset.right(), inset.top())], pen);
-                } else {
-                    painter.rect_stroke(
-                        rect,
-                        rounding,
-                        Stroke::new(width, tint(style::color(colors.text_muted))),
-                    );
-                }
-            }
+            Kind::TaskBox { checked } => paint_task_box(painter, rect, checked, tokens, &tint),
         }
     }
 }
