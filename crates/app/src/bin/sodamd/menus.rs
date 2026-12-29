@@ -357,6 +357,125 @@ enum ContextAction {
     Cmd(Command),
 }
 
+/// One right-click's context for the root context menu.
+#[derive(Clone, Copy)]
+struct ContextMenuRoot {
+    readonly: bool,
+    has_selection: bool,
+    in_table: bool,
+}
+
+/// One right-click's full context, including the open submenu.
+struct ContextMenuBody {
+    pos: egui::Pos2,
+    readonly: bool,
+    has_selection: bool,
+    in_table: bool,
+    open: Option<ContextSubmenu>,
+}
+
+fn clear_context_submenu_state(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|data| data.remove::<ContextSubmenuState>(id));
+}
+
+fn saved_context_submenu(
+    ctx: &egui::Context,
+    id: egui::Id,
+    pos: egui::Pos2,
+) -> Option<ContextSubmenu> {
+    ctx.data(|data| data.get_temp::<ContextSubmenuState>(id))
+        .filter(|state| state.menu_pos == pos)
+        .and_then(|state| state.open)
+}
+
+fn context_menu_clicked_outside(ctx: &egui::Context) -> bool {
+    let pressed_outside = ctx.input(|input| {
+        input
+            .pointer
+            .any_pressed()
+            .then(|| input.pointer.interact_pos())
+            .flatten()
+    });
+    pressed_outside.is_some_and(|point| {
+        ctx.layer_id_at(point)
+            .is_none_or(|layer| layer.order != egui::Order::Foreground)
+    })
+}
+
+fn context_submenu_position(
+    screen: egui::Rect,
+    parent: egui::Rect,
+    trigger: egui::Rect,
+    tokens: &Tokens,
+) -> (f32, f32) {
+    let sub_x = if parent.right() + CONTEXT_MENU_WIDTH + 8.0 <= screen.right() {
+        parent.right() - 2.0
+    } else {
+        (parent.left() - CONTEXT_MENU_WIDTH + 2.0).max(4.0)
+    };
+    let sub_y = (trigger.top() - tokens.control.space_xs).max(4.0);
+    (sub_x, sub_y)
+}
+
+fn context_menu_root_body(
+    ui: &mut Ui,
+    s: &crate::i18n::Strings,
+    root: &ContextMenuRoot,
+    open: &mut Option<ContextSubmenu>,
+    trigger_rect: &mut Option<egui::Rect>,
+) -> Option<ContextAction> {
+    let mut action = None;
+    if context_item_clicked(
+        ui,
+        s.item_cut,
+        "Ctrl+X",
+        !root.readonly && root.has_selection,
+        open,
+    ) {
+        action = Some(ContextAction::Cut);
+    }
+    if context_item_clicked(ui, s.item_copy, "Ctrl+C", root.has_selection, open) {
+        action = Some(ContextAction::Copy);
+    }
+    if context_item_clicked(ui, s.item_paste, "Ctrl+V", !root.readonly, open) {
+        action = Some(ContextAction::Paste);
+    }
+    if context_item_clicked(ui, s.item_select_all, "Ctrl+A", true, open) {
+        action = Some(ContextAction::SelectAll);
+    }
+    menu_separator(ui);
+    ui.add_enabled_ui(!root.readonly, |ui| {
+        context_submenu_trigger(
+            ui,
+            s.menu_insert,
+            ContextSubmenu::Insert,
+            open,
+            trigger_rect,
+            root.readonly,
+        );
+        context_submenu_trigger(
+            ui,
+            s.menu_format,
+            ContextSubmenu::Format,
+            open,
+            trigger_rect,
+            root.readonly,
+        );
+        if root.in_table {
+            menu_separator(ui);
+            context_submenu_trigger(
+                ui,
+                s.item_table,
+                ContextSubmenu::Table,
+                open,
+                trigger_rect,
+                root.readonly,
+            );
+        }
+    });
+    action
+}
+
 /// Paints a fixed-width context menu frame with the standard row spacing.
 fn context_menu_frame(ui: &mut Ui, tokens: &Tokens, add: impl FnOnce(&mut Ui)) {
     style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
@@ -1024,148 +1143,48 @@ impl Shell {
     /// Context menu shown on right-click inside the editor pane.
     pub(crate) fn editor_context_menu(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         let submenu_state_id = egui::Id::new("editor-context-submenu");
-
         let Some(pos) = self.editor_menu else {
-            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
+            clear_context_submenu_state(ctx, submenu_state_id);
             return;
         };
-        if self.modal_open() || self.active.is_none() {
+        let dismissed = self.modal_open()
+            || self.active.is_none()
+            || ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        if dismissed {
             self.editor_menu = None;
-            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
-            return;
-        }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.editor_menu = None;
-            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
+            clear_context_submenu_state(ctx, submenu_state_id);
             return;
         }
 
         let s = strings(self.lang);
         let readonly = self.readonly;
-        let (has_selection, in_table) = self.active_tab().map_or((false, false), |tab| {
-            let sel = editor::selection(ctx, editor::edit_id(tab.id));
-            (
-                !sel.is_empty(),
-                commands::in_table(&tab.text, sel.start..sel.start),
-            )
-        });
-        let mut open = ctx
-            .data(|data| data.get_temp::<ContextSubmenuState>(submenu_state_id))
-            .filter(|state| state.menu_pos == pos)
-            .and_then(|state| state.open);
+        let (has_selection, in_table) = self.context_menu_context(ctx);
+        let mut open = saved_context_submenu(ctx, submenu_state_id, pos);
         if readonly || (open == Some(ContextSubmenu::Table) && !in_table) {
             open = None;
         }
-        let mut trigger_rect: Option<egui::Rect> = None;
-        let mut action = None;
-
-        let area_resp = egui::Area::new(egui::Id::new("editor context menu"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .constrain(true)
-            .show(ctx, |ui| {
-                context_menu_frame(ui, tokens, |ui| {
-                    if context_item_clicked(
-                        ui,
-                        s.item_cut,
-                        "Ctrl+X",
-                        !readonly && has_selection,
-                        &mut open,
-                    ) {
-                        action = Some(ContextAction::Cut);
-                    }
-                    if context_item_clicked(ui, s.item_copy, "Ctrl+C", has_selection, &mut open) {
-                        action = Some(ContextAction::Copy);
-                    }
-                    if context_item_clicked(ui, s.item_paste, "Ctrl+V", !readonly, &mut open) {
-                        action = Some(ContextAction::Paste);
-                    }
-                    if context_item_clicked(ui, s.item_select_all, "Ctrl+A", true, &mut open) {
-                        action = Some(ContextAction::SelectAll);
-                    }
-                    menu_separator(ui);
-                    ui.add_enabled_ui(!readonly, |ui| {
-                        context_submenu_trigger(
-                            ui,
-                            s.menu_insert,
-                            ContextSubmenu::Insert,
-                            &mut open,
-                            &mut trigger_rect,
-                            readonly,
-                        );
-                        context_submenu_trigger(
-                            ui,
-                            s.menu_format,
-                            ContextSubmenu::Format,
-                            &mut open,
-                            &mut trigger_rect,
-                            readonly,
-                        );
-                        if in_table {
-                            menu_separator(ui);
-                            context_submenu_trigger(
-                                ui,
-                                s.item_table,
-                                ContextSubmenu::Table,
-                                &mut open,
-                                &mut trigger_rect,
-                                readonly,
-                            );
-                        }
-                    });
-                });
-            });
-
-        let parent_rect = area_resp.response.rect;
-        if !readonly
-            && let Some(sub) = open
-            && let Some(trigger) = trigger_rect
-        {
-            let screen = ctx.screen_rect();
-            let sub_x = if parent_rect.right() + CONTEXT_MENU_WIDTH + 8.0 <= screen.right() {
-                parent_rect.right() - 2.0
-            } else {
-                (parent_rect.left() - CONTEXT_MENU_WIDTH + 2.0).max(4.0)
-            };
-            let sub_y = (trigger.top() - tokens.control.space_xs).max(4.0);
-            egui::Area::new(egui::Id::new("editor context submenu"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(egui::pos2(sub_x, sub_y))
-                .constrain(true)
-                .show(ctx, |ui| {
-                    context_menu_frame(ui, tokens, |ui| {
-                        action = context_submenu_body(ui, s, sub);
-                    });
-                });
-        }
+        let (action, open) = self.draw_context_menu_tree(
+            ctx,
+            tokens,
+            s,
+            ContextMenuBody {
+                pos,
+                readonly,
+                has_selection,
+                in_table,
+                open,
+            },
+        );
 
         if let Some(action) = action {
             self.editor_menu = None;
-            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
-            match action {
-                ContextAction::Cut => self.copy_selection(ctx, true),
-                ContextAction::Copy => self.copy_selection(ctx, false),
-                ContextAction::Paste => self.paste_clipboard(ctx),
-                ContextAction::SelectAll => self.select_all(ctx),
-                ContextAction::Image => self.insert_image(ctx),
-                ContextAction::Cmd(cmd) => self.run_command(cmd, ctx),
-            }
+            clear_context_submenu_state(ctx, submenu_state_id);
+            self.apply_context_action(ctx, action);
             return;
         }
-        let pressed_outside = ctx.input(|input| {
-            input
-                .pointer
-                .any_pressed()
-                .then(|| input.pointer.interact_pos())
-                .flatten()
-        });
-        if let Some(point) = pressed_outside
-            && ctx
-                .layer_id_at(point)
-                .is_none_or(|layer| layer.order != egui::Order::Foreground)
-        {
+        if context_menu_clicked_outside(ctx) {
             self.editor_menu = None;
-            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
+            clear_context_submenu_state(ctx, submenu_state_id);
             return;
         }
         ctx.data_mut(|data| {
@@ -1177,6 +1196,80 @@ impl Shell {
                 },
             );
         });
+    }
+
+    /// Whether the active document has a selection and whether the caret sits
+    /// in a table, shown as the Cut/Copy and Table submenu availability.
+    fn context_menu_context(&self, ctx: &egui::Context) -> (bool, bool) {
+        self.active_tab().map_or((false, false), |tab| {
+            let sel = editor::selection(ctx, editor::edit_id(tab.id));
+            (
+                !sel.is_empty(),
+                commands::in_table(&tab.text, sel.start..sel.start),
+            )
+        })
+    }
+
+    /// Draws the root context menu and, when a submenu is open, that submenu.
+    fn draw_context_menu_tree(
+        &self,
+        ctx: &egui::Context,
+        tokens: &Tokens,
+        s: &crate::i18n::Strings,
+        state: ContextMenuBody,
+    ) -> (Option<ContextAction>, Option<ContextSubmenu>) {
+        let mut open = state.open;
+        let mut trigger_rect: Option<egui::Rect> = None;
+        let mut action = None;
+        let area_resp = egui::Area::new(egui::Id::new("editor context menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(state.pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                context_menu_frame(ui, tokens, |ui| {
+                    action = context_menu_root_body(
+                        ui,
+                        s,
+                        &ContextMenuRoot {
+                            readonly: state.readonly,
+                            has_selection: state.has_selection,
+                            in_table: state.in_table,
+                        },
+                        &mut open,
+                        &mut trigger_rect,
+                    );
+                });
+            });
+
+        let parent_rect = area_resp.response.rect;
+        if state.readonly {
+            return (action, open);
+        }
+        if let (Some(sub), Some(trigger)) = (open, trigger_rect) {
+            let (sub_x, sub_y) =
+                context_submenu_position(ctx.screen_rect(), parent_rect, trigger, tokens);
+            egui::Area::new(egui::Id::new("editor context submenu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(egui::pos2(sub_x, sub_y))
+                .constrain(true)
+                .show(ctx, |ui| {
+                    context_menu_frame(ui, tokens, |ui| {
+                        action = context_submenu_body(ui, s, sub);
+                    });
+                });
+        }
+        (action, open)
+    }
+
+    fn apply_context_action(&mut self, ctx: &egui::Context, action: ContextAction) {
+        match action {
+            ContextAction::Cut => self.copy_selection(ctx, true),
+            ContextAction::Copy => self.copy_selection(ctx, false),
+            ContextAction::Paste => self.paste_clipboard(ctx),
+            ContextAction::SelectAll => self.select_all(ctx),
+            ContextAction::Image => self.insert_image(ctx),
+            ContextAction::Cmd(cmd) => self.run_command(cmd, ctx),
+        }
     }
 
     /// Floating inline-format and block-conversion strip centered above a
