@@ -2797,6 +2797,117 @@ pub fn select_all(ctx: &egui::Context, tab: &Tab) {
 /// Handles arrow keys that cross an editable block boundary in segmented
 /// mode, extending a document-level selection for Shift+arrows. Returns true
 /// when the key was consumed; arrows inside one block stay with `TextEdit`.
+/// The first non-modifier arrow press in this frame, with its Shift state.
+fn navigation_arrow(ctx: &egui::Context) -> Option<(egui::Key, bool)> {
+    ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if matches!(
+                key,
+                egui::Key::ArrowLeft
+                    | egui::Key::ArrowRight
+                    | egui::Key::ArrowUp
+                    | egui::Key::ArrowDown
+            ) && !modifiers.ctrl
+                && !modifiers.alt =>
+            {
+                Some((*key, modifiers.shift))
+            }
+            _ => None,
+        })
+    })
+}
+
+/// Whether the caret at `caret_local` sits at the edge crossed by `key`.
+fn arrow_crosses_segment_edge(
+    key: egui::Key,
+    caret_local: usize,
+    local_len: usize,
+    local: &str,
+) -> bool {
+    let line_of = |index: usize| local.chars().take(index).filter(|c| *c == '\n').count();
+    let last_line = local.chars().filter(|c| *c == '\n').count();
+    match key {
+        egui::Key::ArrowLeft => caret_local == 0,
+        egui::Key::ArrowRight => caret_local == local_len,
+        egui::Key::ArrowUp => line_of(caret_local) == 0,
+        egui::Key::ArrowDown => line_of(caret_local) == last_line,
+        _ => false,
+    }
+}
+
+fn handle_arrow_without_shift(
+    ctx: &egui::Context,
+    id: egui::Id,
+    state: &EditorState,
+    key: egui::Key,
+    caret: usize,
+) -> bool {
+    let target = if matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowUp) {
+        state.selection.as_ref().map_or(caret, |range| range.start)
+    } else {
+        state.selection.as_ref().map_or(caret, |range| range.end)
+    };
+    let consumed = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+    if consumed {
+        table_grid::request_selection(ctx, id, target..target, true);
+    }
+    consumed
+}
+
+fn navigation_target(
+    text: &str,
+    key: egui::Key,
+    crossing: bool,
+    caret: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+) -> Option<usize> {
+    match key {
+        egui::Key::ArrowLeft | egui::Key::ArrowUp => {
+            if crossing {
+                prev
+            } else {
+                Some(caret.saturating_sub(1))
+            }
+        }
+        egui::Key::ArrowRight | egui::Key::ArrowDown => {
+            if crossing {
+                next
+            } else {
+                Some((caret + 1).min(text.chars().count()))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn cross_selection_focus_range(
+    text: &str,
+    ranges: &[Range<usize>],
+    index: usize,
+    key: egui::Key,
+    crossing: bool,
+) -> Option<Range<usize>> {
+    if !crossing {
+        return None;
+    }
+    let focus_index = match key {
+        egui::Key::ArrowLeft | egui::Key::ArrowUp => index.checked_sub(1),
+        egui::Key::ArrowRight | egui::Key::ArrowDown => {
+            Some(index + 1).filter(|index| *index < ranges.len())
+        }
+        _ => None,
+    };
+    focus_index
+        .and_then(|index| ranges.get(index))
+        .map(|range| char_index(text, range.start)..char_index(text, range.end))
+}
+
 pub fn handle_block_navigation(ctx: &egui::Context, text: &str, id: egui::Id) -> bool {
     let state = table_grid::load_state(ctx, id);
     if !state.segmented || state.active_cell.is_some() {
@@ -2823,8 +2934,6 @@ pub fn handle_block_navigation(ctx: &egui::Context, text: &str, id: egui::Id) ->
     let local_len = local.chars().count();
     let caret_local = cursor.primary.index.min(local_len);
     let anchor_local = cursor.secondary.index.min(local_len);
-    let line_of = |index: usize| local.chars().take(index).filter(|c| *c == '\n').count();
-    let last_line = local.chars().filter(|c| *c == '\n').count();
     let caret = widget_start + caret_local;
     let anchor = widget_start + anchor_local;
     let prev = index
@@ -2835,71 +2944,18 @@ pub fn handle_block_navigation(ctx: &egui::Context, text: &str, id: egui::Id) ->
         .get(index + 1)
         .map(|range| char_index(text, range.start));
 
-    let arrow = ctx.input(|input| {
-        input.events.iter().find_map(|event| match event {
-            egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } if matches!(
-                key,
-                egui::Key::ArrowLeft
-                    | egui::Key::ArrowRight
-                    | egui::Key::ArrowUp
-                    | egui::Key::ArrowDown
-            ) && !modifiers.ctrl
-                && !modifiers.alt =>
-            {
-                Some((*key, modifiers.shift))
-            }
-            _ => None,
-        })
-    });
-    let Some((key, shift)) = arrow else {
+    let Some((key, shift)) = navigation_arrow(ctx) else {
         return false;
     };
-    let crossing = match key {
-        egui::Key::ArrowLeft => caret_local == 0,
-        egui::Key::ArrowRight => caret_local == local_len,
-        egui::Key::ArrowUp => line_of(caret_local) == 0,
-        egui::Key::ArrowDown => line_of(caret_local) == last_line,
-        _ => false,
-    };
+    let crossing = arrow_crosses_segment_edge(key, caret_local, local_len, local);
     let cross_active = state.cross_selection;
     if !cross_active && (!shift || !crossing) {
         return false;
     }
     if !shift {
-        let target = if matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowUp) {
-            state.selection.as_ref().map_or(caret, |range| range.start)
-        } else {
-            state.selection.as_ref().map_or(caret, |range| range.end)
-        };
-        let consumed = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
-        if consumed {
-            table_grid::request_selection(ctx, id, target..target, true);
-        }
-        return consumed;
+        return handle_arrow_without_shift(ctx, id, &state, key, caret);
     }
-    let target = match key {
-        egui::Key::ArrowLeft | egui::Key::ArrowUp => {
-            if crossing {
-                prev
-            } else {
-                Some(caret.saturating_sub(1))
-            }
-        }
-        egui::Key::ArrowRight | egui::Key::ArrowDown => {
-            if crossing {
-                next
-            } else {
-                Some((caret + 1).min(text.chars().count()))
-            }
-        }
-        _ => None,
-    };
-    let Some(target) = target else {
+    let Some(target) = navigation_target(text, key, crossing, caret, prev, next) else {
         return false;
     };
     if !ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, key)) {
@@ -2918,20 +2974,7 @@ pub fn handle_block_navigation(ctx: &egui::Context, text: &str, id: egui::Id) ->
     } else {
         anchor
     };
-    let focus_range = if crossing {
-        let focus_index = match key {
-            egui::Key::ArrowLeft | egui::Key::ArrowUp => index.checked_sub(1),
-            egui::Key::ArrowRight | egui::Key::ArrowDown => {
-                Some(index + 1).filter(|index| *index < ranges.len())
-            }
-            _ => None,
-        };
-        focus_index
-            .and_then(|index| ranges.get(index))
-            .map(|range| char_index(text, range.start)..char_index(text, range.end))
-    } else {
-        None
-    };
+    let focus_range = cross_selection_focus_range(text, &ranges, index, key, crossing);
     set_cross_selection(ctx, id, text, fixed, target, focus_range);
     true
 }
