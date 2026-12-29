@@ -134,17 +134,14 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
             if ov_start < ov_end {
                 let g_start = ov_start - cur_start;
                 let g_end = ov_end - cur_start;
-                if let Some((left, right)) = inline_code_x_bounds(row, g_start, g_end) {
-                    if right > left {
-                        let (top, bottom) = inline_code_y_bounds(row, g_start, g_end);
-                        bands.push(Band {
-                            kind: Kind::InlineCode,
-                            rect: Rect::from_min_max(
-                                Pos2::new(left, top),
-                                Pos2::new(right, bottom),
-                            ),
-                        });
-                    }
+                if let Some((left, right)) = inline_code_x_bounds(row, g_start, g_end)
+                    && right > left
+                {
+                    let (top, bottom) = inline_code_y_bounds(row, g_start, g_end);
+                    bands.push(Band {
+                        kind: Kind::InlineCode,
+                        rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)),
+                    });
                 }
             }
             cur_start = row_glyph_end + usize::from(row.ends_with_newline);
