@@ -764,29 +764,23 @@ struct FindBarActions {
     every: bool,
 }
 
-/// Draws the floating find/replace bar and reports the controls the user
-/// activated while it is open.
-fn draw_find_bar(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    s: &crate::i18n::Strings,
-    view: FindBarView,
-    query: &mut String,
-    replacement: &mut String,
-) -> FindBarActions {
-    let mut actions = FindBarActions::default();
-    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-    let muted = style::color(colors.text_tertiary);
-    let shown = if view.count == 0 {
-        0
-    } else {
-        view.current.min(view.count - 1) + 1
-    };
-    let counter = format!("{shown}/{}", view.count);
+/// Geometry of the find bar for one frame: width, field width and the
+/// right/top anchor offsets.
+struct FindBarLayout {
+    bar_width: f32,
+    field_width: f32,
+    top: f32,
+    right: f32,
+}
+
+fn find_bar_layout(ui: &Ui, tokens: &Tokens, counter: &str) -> FindBarLayout {
+    let control = &tokens.control;
+    let typography = &tokens.typography;
+    let muted = style::color(tokens.colors.text_tertiary);
     let counter_width = ui
         .painter()
         .layout_no_wrap(
-            counter.clone(),
+            counter.to_owned(),
             FontId::new(typography.caption, FontFamily::Monospace),
             muted,
         )
@@ -802,14 +796,95 @@ fn draw_find_bar(
         - control.border_width)
         .max(control.hit_min * 4.0);
     // Fixed to the editor's top-right corner, above the scrolled sheet.
-    let top = page.top() - ui.ctx().screen_rect().top() + control.space_sm;
-    let right = ui.ctx().screen_rect().right() - page.right() + control.space_md;
+    FindBarLayout {
+        bar_width,
+        field_width,
+        top: page.top() - ui.ctx().screen_rect().top() + control.space_sm,
+        right: ui.ctx().screen_rect().right() - page.right() + control.space_md,
+    }
+}
+
+fn find_bar_replace_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    replacement: &mut String,
+    field_width: f32,
+    has: bool,
+    actions: &mut FindBarActions,
+) {
+    let control = &tokens.control;
+    ui.add_space(control.space_sm);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = control.space_sm;
+        text_input(
+            ui,
+            tokens,
+            replacement,
+            TextInputOptions {
+                id: "replace text",
+                hint: s.replace_hint,
+                width: field_width,
+                font_size: tokens.typography.ui,
+                leading: None,
+            },
+        );
+        if ui
+            .add_enabled(
+                has,
+                egui::Button::new(s.replace)
+                    .frame(false)
+                    .min_size(egui::vec2(0.0, control.button_height)),
+            )
+            .clicked()
+        {
+            actions.once = true;
+        }
+        if has {
+            if style::primary_button(
+                ui,
+                tokens,
+                s.replace_all,
+                egui::vec2(0.0, control.button_height),
+            )
+            .clicked()
+            {
+                actions.every = true;
+            }
+        } else {
+            ui.add_enabled(
+                false,
+                egui::Button::new(s.replace_all).min_size(egui::vec2(0.0, control.button_height)),
+            );
+        }
+    });
+}
+
+/// Draws the floating find/replace bar and reports the controls the user
+/// activated while it is open.
+fn draw_find_bar(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    view: FindBarView,
+    query: &mut String,
+    replacement: &mut String,
+) -> FindBarActions {
+    let mut actions = FindBarActions::default();
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let shown = if view.count == 0 {
+        0
+    } else {
+        view.current.min(view.count - 1) + 1
+    };
+    let counter = format!("{shown}/{}", view.count);
+    let layout = find_bar_layout(ui, tokens, &counter);
     egui::Area::new(egui::Id::new("find bar"))
         .order(egui::Order::Foreground)
-        .anchor(Align2::RIGHT_TOP, egui::vec2(-right, top))
+        .anchor(Align2::RIGHT_TOP, egui::vec2(-layout.right, layout.top))
         .show(ui.ctx(), |ui| {
             style::overlay_frame(tokens, control.space_md).show(ui, |ui| {
-                ui.set_width(bar_width);
+                ui.set_width(layout.bar_width);
                 ui.vertical(|ui| {
                     actions.close = overlay_header(
                         ui,
@@ -831,7 +906,7 @@ fn draw_find_bar(
                             TextInputOptions {
                                 id: "find query",
                                 hint: s.find_hint,
-                                width: field_width,
+                                width: layout.field_width,
                                 font_size: typography.ui,
                                 leading: Some(icons::search),
                             },
@@ -855,7 +930,7 @@ fn draw_find_bar(
                         };
                         ui.add_space(control.space_xs);
                         ui.label(
-                            RichText::new(counter)
+                            RichText::new(&counter)
                                 .font(FontId::new(typography.caption, FontFamily::Monospace))
                                 .color(style::color(counter_color)),
                         );
@@ -868,52 +943,15 @@ fn draw_find_bar(
                         }
                     });
                     if view.replacing {
-                        ui.add_space(control.space_sm);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = control.space_sm;
-                            text_input(
-                                ui,
-                                tokens,
-                                replacement,
-                                TextInputOptions {
-                                    id: "replace text",
-                                    hint: s.replace_hint,
-                                    width: field_width,
-                                    font_size: typography.ui,
-                                    leading: None,
-                                },
-                            );
-                            let has = view.count > 0;
-                            if ui
-                                .add_enabled(
-                                    has,
-                                    egui::Button::new(s.replace)
-                                        .frame(false)
-                                        .min_size(egui::vec2(0.0, control.button_height)),
-                                )
-                                .clicked()
-                            {
-                                actions.once = true;
-                            }
-                            if has {
-                                if style::primary_button(
-                                    ui,
-                                    tokens,
-                                    s.replace_all,
-                                    egui::vec2(0.0, control.button_height),
-                                )
-                                .clicked()
-                                {
-                                    actions.every = true;
-                                }
-                            } else {
-                                ui.add_enabled(
-                                    false,
-                                    egui::Button::new(s.replace_all)
-                                        .min_size(egui::vec2(0.0, control.button_height)),
-                                );
-                            }
-                        });
+                        find_bar_replace_row(
+                            ui,
+                            tokens,
+                            s,
+                            replacement,
+                            layout.field_width,
+                            view.count > 0,
+                            &mut actions,
+                        );
                     }
                 });
             });
