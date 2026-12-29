@@ -421,6 +421,84 @@ fn cell_char_range(text: &str, location: CellLocation) -> Option<Range<usize>> {
 // Every argument is part of one row's drawing context; bundling them into a
 // struct would only rename the same fields at both call sites.
 #[allow(clippy::too_many_arguments)]
+/// Draws the toolbar above the active table cell and returns its action.
+fn table_toolbar(ui: &mut Ui, tokens: &Tokens, lang: crate::Lang) -> Option<TableToolbarAction> {
+    let s = crate::strings(lang);
+    let muted = style::color(tokens.colors.text_muted);
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens.control.space_xs;
+        let btn = |ui: &mut Ui, label: &str| {
+            ui.add(
+                eframe::egui::Button::new(eframe::egui::RichText::new(label).small().color(muted))
+                    .frame(false),
+            )
+            .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+            .clicked()
+        };
+        if btn(ui, s.item_table_row) {
+            action = Some(TableToolbarAction::AddRow);
+        }
+        if btn(ui, s.item_table_row_delete) {
+            action = Some(TableToolbarAction::DeleteRow);
+        }
+        if btn(ui, s.item_table_column) {
+            action = Some(TableToolbarAction::AddColumn);
+        }
+        if btn(ui, s.item_table_column_delete) {
+            action = Some(TableToolbarAction::DeleteColumn);
+        }
+        ui.label(
+            eframe::egui::RichText::new("|")
+                .small()
+                .color(style::color(tokens.colors.divider)),
+        );
+        if btn(ui, s.item_align_left) {
+            action = Some(TableToolbarAction::Align(
+                crate::commands::ColumnAlign::Left,
+            ));
+        }
+        if btn(ui, s.item_align_center) {
+            action = Some(TableToolbarAction::Align(
+                crate::commands::ColumnAlign::Center,
+            ));
+        }
+        if btn(ui, s.item_align_right) {
+            action = Some(TableToolbarAction::Align(
+                crate::commands::ColumnAlign::Right,
+            ));
+        }
+    });
+    action
+}
+
+/// Paints one row's horizontal separators under its laid-out cell rects.
+fn paint_table_row_rule(ui: &Ui, rects: &[Rect], width: f32, header: bool, tokens: &Tokens) {
+    let top = rects
+        .iter()
+        .map(|rect| rect.top())
+        .fold(f32::INFINITY, f32::min);
+    let bottom = rects.iter().map(|rect| rect.bottom()).fold(0.0, f32::max);
+    let left = rects.first().map_or(0.0, |rect| rect.left());
+    let right = rects.last().map_or(width, |rect| rect.right());
+    let divider = Stroke::new(
+        tokens.control.border_width,
+        style::color(tokens.colors.divider),
+    );
+    let header_rule = Stroke::new(
+        tokens.control.border_width,
+        style::color(tokens.colors.border),
+    );
+    let painter = ui.painter();
+    if header {
+        painter.hline(left..=right, top, divider);
+        painter.hline(left..=right, bottom, header_rule);
+    } else {
+        painter.hline(left..=right, bottom, divider);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn show_table(
     ui: &mut Ui,
     id: Id,
@@ -449,55 +527,7 @@ pub fn show_table(
             .active_cell
             .is_some_and(|cell| cell.table == table_index)
     {
-        let s = crate::strings(lang);
-        let muted = style::color(tokens.colors.text_muted);
-        let mut action = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = tokens.control.space_xs;
-            let btn = |ui: &mut Ui, label: &str| {
-                ui.add(
-                    eframe::egui::Button::new(
-                        eframe::egui::RichText::new(label).small().color(muted),
-                    )
-                    .frame(false),
-                )
-                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
-                .clicked()
-            };
-            if btn(ui, s.item_table_row) {
-                action = Some(TableToolbarAction::AddRow);
-            }
-            if btn(ui, s.item_table_row_delete) {
-                action = Some(TableToolbarAction::DeleteRow);
-            }
-            if btn(ui, s.item_table_column) {
-                action = Some(TableToolbarAction::AddColumn);
-            }
-            if btn(ui, s.item_table_column_delete) {
-                action = Some(TableToolbarAction::DeleteColumn);
-            }
-            ui.label(
-                eframe::egui::RichText::new("|")
-                    .small()
-                    .color(style::color(tokens.colors.divider)),
-            );
-            if btn(ui, s.item_align_left) {
-                action = Some(TableToolbarAction::Align(
-                    crate::commands::ColumnAlign::Left,
-                ));
-            }
-            if btn(ui, s.item_align_center) {
-                action = Some(TableToolbarAction::Align(
-                    crate::commands::ColumnAlign::Center,
-                ));
-            }
-            if btn(ui, s.item_align_right) {
-                action = Some(TableToolbarAction::Align(
-                    crate::commands::ColumnAlign::Right,
-                ));
-            }
-        });
-        output.action = action;
+        output.action = table_toolbar(ui, tokens, lang);
     }
 
     let mut cursor_byte = 0usize;
@@ -559,29 +589,7 @@ pub fn show_table(
                 rects.push(rect);
             }
         });
-
-        let top = rects
-            .iter()
-            .map(|rect| rect.top())
-            .fold(f32::INFINITY, f32::min);
-        let bottom = rects.iter().map(|rect| rect.bottom()).fold(0.0, f32::max);
-        let left = rects.first().map_or(0.0, |rect| rect.left());
-        let right = rects.last().map_or(width, |rect| rect.right());
-        let divider = Stroke::new(
-            tokens.control.border_width,
-            style::color(tokens.colors.divider),
-        );
-        let header_rule = Stroke::new(
-            tokens.control.border_width,
-            style::color(tokens.colors.border),
-        );
-        let painter = ui.painter();
-        if header {
-            painter.hline(left..=right, top, divider);
-            painter.hline(left..=right, bottom, header_rule);
-        } else {
-            painter.hline(left..=right, bottom, divider);
-        }
+        paint_table_row_rule(ui, &rects, width, header, tokens);
     }
     ui.add_space(tokens.control.space_sm);
     output
