@@ -1009,6 +1009,192 @@ pub(crate) fn rewrite_fence_language(
     })
 }
 
+/// The copy button and its flash state for one code block; returns the
+/// cursor x position the language chip should sit left of, if any.
+#[allow(clippy::too_many_arguments)]
+fn code_copy_chip(
+    ui: &mut Ui,
+    scope: eframe::egui::Id,
+    block: &FencedCodeBlock,
+    font: &FontId,
+    top: f32,
+    cursor_right: f32,
+    block_hovered: bool,
+    now: f64,
+    tokens: &Tokens,
+    copy_label: &str,
+    copied_label: &str,
+) -> f32 {
+    let copied_id = scope.with(("code-copied", block.range.start));
+    let just_copied = ui
+        .ctx()
+        .data(|data| data.get_temp::<f64>(copied_id))
+        .is_some_and(|at| now - at < 1.5);
+    if just_copied {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let copied_t = ui.ctx().animate_bool_with_time_and_easing(
+        scope.with(("code-copied-motion", block.range.start)),
+        just_copied,
+        tokens.motion.normal,
+        eframe::egui::emath::easing::cubic_out,
+    );
+    if !(block_hovered || copied_t > 0.0) {
+        return cursor_right;
+    }
+    let showing_copied = just_copied || (!block_hovered && copied_t > 0.0);
+    let label = if showing_copied {
+        copied_label
+    } else {
+        copy_label
+    };
+    let padding = tokens.control.space_xs;
+    let text_size = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+            .size()
+    });
+    let chip_size = vec2(text_size.x + padding * 2.0, text_size.y + padding * 2.0);
+    let copy_rect = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
+    let copy_id = scope.with(("code-copy", block.range.start));
+    let response = ui
+        .interact(copy_rect, copy_id, eframe::egui::Sense::click())
+        .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+    let alpha = if block_hovered { 1.0 } else { copied_t };
+    let bg = if response.hovered() {
+        style::color(tokens.colors.surface_alt)
+    } else {
+        style::color(tokens.colors.inline_code_bg)
+    };
+    let fg = if showing_copied {
+        style::color(tokens.colors.accent_text)
+    } else if response.hovered() {
+        style::color(tokens.colors.text)
+    } else {
+        style::color(tokens.colors.text_muted)
+    };
+    ui.painter()
+        .rect_filled(copy_rect, Rounding::same(4.0), style::fade_color(bg, alpha));
+    ui.painter().text(
+        copy_rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font.clone(),
+        style::fade_color(fg, alpha),
+    );
+    if response.clicked() {
+        ui.ctx().copy_text(block.code.clone());
+        ui.ctx().data_mut(|data| data.insert_temp(copied_id, now));
+    }
+    copy_rect.left() - tokens.control.space_xs
+}
+
+/// The language chip for one code block; returns the picked language and its
+/// block start offset when the popup closes on a selection.
+#[allow(clippy::too_many_arguments)]
+fn code_language_chip(
+    ui: &mut Ui,
+    scope: eframe::egui::Id,
+    block: &FencedCodeBlock,
+    font: &FontId,
+    top: f32,
+    cursor_right: f32,
+    block_hovered: bool,
+    tokens: &Tokens,
+    plain_label: &str,
+    lang_hint: &str,
+    readonly: bool,
+) -> Option<(usize, String)> {
+    if block.language.is_none() && (readonly || !block_hovered) {
+        return None;
+    }
+    let current_lang = block.language.as_deref().unwrap_or("");
+    let display = if current_lang.is_empty() {
+        plain_label
+    } else {
+        current_lang
+    };
+    let color = style::color(tokens.colors.text_muted);
+    let padding = tokens.control.space_xs;
+    let size = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(display.to_owned(), font.clone(), color)
+            .size()
+    });
+    let chip_size = vec2(size.x + padding * 2.0, size.y + padding * 2.0);
+    let chip = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
+    if readonly {
+        ui.painter().rect_filled(
+            chip,
+            Rounding::same(4.0),
+            style::color(tokens.colors.inline_code_bg),
+        );
+        ui.painter().text(
+            chip.center(),
+            Align2::CENTER_CENTER,
+            display,
+            font.clone(),
+            color,
+        );
+        return None;
+    }
+    let lang_id = scope.with(("code-lang", block.range.start));
+    let popup_id = scope.with(("code-lang-popup", block.range.start));
+    let lang_resp = ui
+        .interact(chip, lang_id, eframe::egui::Sense::click())
+        .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+        .on_hover_text(lang_hint);
+    let bg = if lang_resp.hovered() {
+        style::color(tokens.colors.surface_alt)
+    } else {
+        style::color(tokens.colors.inline_code_bg)
+    };
+    let fg = if lang_resp.hovered() {
+        style::color(tokens.colors.text)
+    } else {
+        color
+    };
+    ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
+    ui.painter().text(
+        chip.center(),
+        Align2::CENTER_CENTER,
+        display,
+        font.clone(),
+        fg,
+    );
+    if lang_resp.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(popup_id));
+    }
+    let mut chosen = None;
+    eframe::egui::popup_below_widget(
+        ui,
+        popup_id,
+        &lang_resp,
+        eframe::egui::PopupCloseBehavior::CloseOnClick,
+        |ui| {
+            ui.set_min_width(132.0);
+            eframe::egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for &candidate in CODE_LANGUAGES {
+                        let label = if candidate.is_empty() {
+                            plain_label
+                        } else {
+                            candidate
+                        };
+                        let selected = current_lang.eq_ignore_ascii_case(candidate);
+                        if ui.selectable_label(selected, label).clicked() {
+                            chosen = Some((block.range.start, candidate.to_owned()));
+                        }
+                    }
+                });
+        },
+    );
+    chosen
+}
+
 /// Draws top-right controls on each fenced code block: a clickable language
 /// picker chip and a hover-revealed Copy button that flashes `copied_label`.
 #[allow(clippy::too_many_arguments)]
@@ -1031,7 +1217,6 @@ pub(crate) fn code_block_controls(
     let font = FontId::monospace(tokens.typography.caption);
     let pad = band_padding(tokens);
     let inset = tokens.control.space_sm.min(pad);
-    let padding = tokens.control.space_xs;
     let now = ui.input(|input| input.time);
     let hover_pos = ui.ctx().pointer_hover_pos();
     let mut chosen = None;
@@ -1041,155 +1226,36 @@ pub(crate) fn code_block_controls(
             continue;
         };
         let block_screen = row.translate(origin.to_vec2()).expand2(vec2(pad, 0.0));
-        let copied_id = scope.with(("code-copied", block.range.start));
-        let just_copied = ui
-            .ctx()
-            .data(|data| data.get_temp::<f64>(copied_id))
-            .is_some_and(|at| now - at < 1.5);
-        if just_copied {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(250));
-        }
-        let copied_t = ui.ctx().animate_bool_with_time_and_easing(
-            scope.with(("code-copied-motion", block.range.start)),
-            just_copied,
-            tokens.motion.normal,
-            eframe::egui::emath::easing::cubic_out,
-        );
         let block_hovered = hover_pos.is_some_and(|pos| block_screen.contains(pos));
         let top = origin.y + row.top() + tokens.control.space_xs;
         let mut cursor_right = origin.x + width + pad - inset;
-
-        if block_hovered || copied_t > 0.0 {
-            let showing_copied = just_copied || (!block_hovered && copied_t > 0.0);
-            let label = if showing_copied {
-                copied_label
-            } else {
-                copy_label
-            };
-            let text_size = ui.fonts(|fonts| {
-                fonts
-                    .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
-                    .size()
-            });
-            let chip_size = vec2(text_size.x + padding * 2.0, text_size.y + padding * 2.0);
-            let copy_rect =
-                Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
-            let copy_id = scope.with(("code-copy", block.range.start));
-            let response = ui
-                .interact(copy_rect, copy_id, eframe::egui::Sense::click())
-                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
-            let alpha = if block_hovered { 1.0 } else { copied_t };
-            let bg = if response.hovered() {
-                style::color(tokens.colors.surface_alt)
-            } else {
-                style::color(tokens.colors.inline_code_bg)
-            };
-            let fg = if showing_copied {
-                style::color(tokens.colors.accent_text)
-            } else if response.hovered() {
-                style::color(tokens.colors.text)
-            } else {
-                style::color(tokens.colors.text_muted)
-            };
-            ui.painter()
-                .rect_filled(copy_rect, Rounding::same(4.0), style::fade_color(bg, alpha));
-            ui.painter().text(
-                copy_rect.center(),
-                Align2::CENTER_CENTER,
-                label,
-                font.clone(),
-                style::fade_color(fg, alpha),
-            );
-            if response.clicked() {
-                ui.ctx().copy_text(block.code.clone());
-                ui.ctx().data_mut(|data| data.insert_temp(copied_id, now));
-            }
-            cursor_right = copy_rect.left() - tokens.control.space_xs;
-        }
-
-        let current_lang = block.language.as_deref().unwrap_or("");
-        if block.language.is_some() || (!readonly && block_hovered) {
-            let display = if current_lang.is_empty() {
-                plain_label
-            } else {
-                current_lang
-            };
-            let color = style::color(tokens.colors.text_muted);
-            let size = ui.fonts(|fonts| {
-                fonts
-                    .layout_no_wrap(display.to_owned(), font.clone(), color)
-                    .size()
-            });
-            let chip_size = vec2(size.x + padding * 2.0, size.y + padding * 2.0);
-            let chip = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
-            if readonly {
-                ui.painter().rect_filled(
-                    chip,
-                    Rounding::same(4.0),
-                    style::color(tokens.colors.inline_code_bg),
-                );
-                ui.painter().text(
-                    chip.center(),
-                    Align2::CENTER_CENTER,
-                    display,
-                    font.clone(),
-                    color,
-                );
-            } else {
-                let lang_id = scope.with(("code-lang", block.range.start));
-                let popup_id = scope.with(("code-lang-popup", block.range.start));
-                let lang_resp = ui
-                    .interact(chip, lang_id, eframe::egui::Sense::click())
-                    .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
-                    .on_hover_text(lang_hint);
-                let bg = if lang_resp.hovered() {
-                    style::color(tokens.colors.surface_alt)
-                } else {
-                    style::color(tokens.colors.inline_code_bg)
-                };
-                let fg = if lang_resp.hovered() {
-                    style::color(tokens.colors.text)
-                } else {
-                    color
-                };
-                ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
-                ui.painter().text(
-                    chip.center(),
-                    Align2::CENTER_CENTER,
-                    display,
-                    font.clone(),
-                    fg,
-                );
-                if lang_resp.clicked() {
-                    ui.memory_mut(|memory| memory.toggle_popup(popup_id));
-                }
-                eframe::egui::popup_below_widget(
-                    ui,
-                    popup_id,
-                    &lang_resp,
-                    eframe::egui::PopupCloseBehavior::CloseOnClick,
-                    |ui| {
-                        ui.set_min_width(132.0);
-                        eframe::egui::ScrollArea::vertical()
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                for &candidate in CODE_LANGUAGES {
-                                    let label = if candidate.is_empty() {
-                                        plain_label
-                                    } else {
-                                        candidate
-                                    };
-                                    let selected = current_lang.eq_ignore_ascii_case(candidate);
-                                    if ui.selectable_label(selected, label).clicked() {
-                                        chosen = Some((block.range.start, candidate.to_owned()));
-                                    }
-                                }
-                            });
-                    },
-                );
-            }
+        cursor_right = code_copy_chip(
+            ui,
+            scope,
+            &block,
+            &font,
+            top,
+            cursor_right,
+            block_hovered,
+            now,
+            tokens,
+            copy_label,
+            copied_label,
+        );
+        if let Some(picked) = code_language_chip(
+            ui,
+            scope,
+            &block,
+            &font,
+            top,
+            cursor_right,
+            block_hovered,
+            tokens,
+            plain_label,
+            lang_hint,
+            readonly,
+        ) {
+            chosen = Some(picked);
         }
     }
     chosen
