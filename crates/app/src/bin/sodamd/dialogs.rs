@@ -373,20 +373,215 @@ fn shortcuts(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
     }
 }
 
+/// Editable values of the settings dialog, collected while it draws so the
+/// Shell can be updated once the dialog closes.
+#[derive(Clone)]
+struct SettingsDraft {
+    lang: Lang,
+    dark: bool,
+    sidebar: bool,
+    font_size: f32,
+    line_height: f32,
+    content_width: f32,
+    autosave: bool,
+    latex_enabled: bool,
+    texlive_bin_dir: String,
+    latex_preamble: String,
+    latex_engine: String,
+}
+
+impl SettingsDraft {
+    fn from_shell(shell: &Shell) -> Self {
+        Self {
+            lang: shell.lang,
+            dark: shell.is_dark(),
+            sidebar: shell.sidebar_visible,
+            font_size: shell.font_size,
+            line_height: shell.line_height,
+            content_width: shell.content_width,
+            autosave: shell.prefs.autosave,
+            latex_enabled: shell.prefs.latex_enabled,
+            texlive_bin_dir: shell.prefs.texlive_bin_dir.clone(),
+            latex_preamble: shell.prefs.latex_preamble.clone(),
+            latex_engine: shell.prefs.latex_document_engine.clone(),
+        }
+    }
+
+    fn apply(self, shell: &mut Shell) {
+        if self.lang != shell.lang {
+            shell.set_lang(self.lang);
+        }
+        if self.dark != shell.is_dark() {
+            shell.set_dark(self.dark);
+        }
+        if self.sidebar != shell.sidebar_visible {
+            shell.set_sidebar(self.sidebar);
+        }
+        if self.font_size != shell.font_size {
+            shell.set_font_size(self.font_size);
+        }
+        if self.line_height != shell.line_height {
+            shell.set_line_height(self.line_height);
+        }
+        if self.content_width != shell.content_width {
+            shell.set_content_width(self.content_width);
+        }
+        if self.autosave != shell.prefs.autosave {
+            shell.set_autosave(self.autosave);
+        }
+        if self.latex_enabled != shell.prefs.latex_enabled {
+            shell.set_latex_enabled(self.latex_enabled);
+        }
+        if self.texlive_bin_dir != shell.prefs.texlive_bin_dir {
+            shell.set_texlive_bin_dir(self.texlive_bin_dir);
+        }
+        if self.latex_preamble != shell.prefs.latex_preamble {
+            shell.set_latex_preamble(self.latex_preamble);
+        }
+        if self.latex_engine != shell.prefs.latex_document_engine {
+            shell.set_latex_document_engine(self.latex_engine);
+        }
+    }
+}
+
+/// The scrollable settings body; edits `draft` in place.
+fn settings_body(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    tex_status: &str,
+    draft: &mut SettingsDraft,
+) {
+    settings_label(ui, tokens, s.language);
+    if let Some(index) = segmented(
+        ui,
+        tokens,
+        &[Lang::Zh.native_name(), Lang::En.native_name()],
+        usize::from(draft.lang != Lang::Zh),
+    ) {
+        draft.lang = if index == 0 { Lang::Zh } else { Lang::En };
+    }
+    ui.add_space(tokens.control.space_lg);
+    settings_label(ui, tokens, s.theme);
+    if let Some(index) = segmented(ui, tokens, &[s.light, s.dark], usize::from(draft.dark)) {
+        draft.dark = index == 1;
+    }
+    ui.add_space(tokens.control.space_lg);
+    stepper_row(
+        ui,
+        tokens,
+        s.font_size,
+        &mut draft.font_size,
+        FONT_SIZE_RANGE,
+        1.0,
+        0,
+    );
+    ui.add_space(tokens.control.space_lg);
+    stepper_row(
+        ui,
+        tokens,
+        s.line_height,
+        &mut draft.line_height,
+        1.2..=2.4,
+        0.05,
+        2,
+    );
+    ui.add_space(tokens.control.space_lg);
+    stepper_row(
+        ui,
+        tokens,
+        s.page_width,
+        &mut draft.content_width,
+        480.0..=1280.0,
+        40.0,
+        0,
+    );
+    ui.add_space(tokens.control.space_lg);
+    switch_row(ui, tokens, s.show_sidebar, &mut draft.sidebar);
+    ui.add_space(tokens.control.space_lg);
+    switch_row(ui, tokens, s.autosave, &mut draft.autosave);
+    ui.add_space(tokens.control.space_lg);
+    settings_label(ui, tokens, s.latex_section);
+    ui.add_space(tokens.control.space_sm);
+    switch_row(ui, tokens, s.latex_enable, &mut draft.latex_enabled);
+    ui.add_space(tokens.control.space_sm);
+    ui.add(
+        egui::Label::new(
+            RichText::new(format!("{}: {}", s.latex_status, tex_status))
+                .font(FontId::proportional(tokens.typography.caption))
+                .color(style::color(tokens.colors.text_secondary)),
+        )
+        .wrap(),
+    );
+    ui.add_space(tokens.control.space_sm);
+    settings_label(ui, tokens, s.latex_bin_dir);
+    ui.horizontal(|ui| {
+        let button_width = tokens.control.space_xl * 3.4;
+        let field_width = (ui.available_width() - button_width - tokens.control.space_sm).max(80.0);
+        text_input(
+            ui,
+            tokens,
+            &mut draft.texlive_bin_dir,
+            TextInputOptions {
+                id: "settings texlive bin",
+                hint: s.latex_bin_hint,
+                width: field_width,
+                font_size: tokens.typography.ui,
+                leading: None,
+            },
+        );
+        if style::secondary_button(ui, tokens, s.latex_browse, egui::Vec2::ZERO).clicked()
+            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+        {
+            draft.texlive_bin_dir = folder.to_string_lossy().into_owned();
+        }
+    });
+    ui.add_space(tokens.control.space_sm);
+    settings_label(ui, tokens, s.latex_preamble);
+    ui.add(
+        egui::TextEdit::multiline(&mut draft.latex_preamble)
+            .id_salt("settings latex preamble")
+            .desired_width(f32::INFINITY)
+            .desired_rows(4)
+            .hint_text(s.latex_preamble_hint)
+            .font(FontId::monospace(tokens.typography.caption))
+            .text_color(style::color(tokens.colors.text)),
+    );
+    ui.add_space(tokens.control.space_sm);
+    settings_label(ui, tokens, s.latex_document_engine);
+    let engine_index = match draft.latex_engine.as_str() {
+        "pdflatex" => 1,
+        "xelatex" => 2,
+        "lualatex" => 3,
+        _ => 0,
+    };
+    if let Some(index) = segmented(
+        ui,
+        tokens,
+        &[
+            s.latex_engine_auto,
+            s.latex_engine_pdflatex,
+            s.latex_engine_xelatex,
+            s.latex_engine_lualatex,
+        ],
+        engine_index,
+    ) {
+        draft.latex_engine = match index {
+            1 => "pdflatex".to_owned(),
+            2 => "xelatex".to_owned(),
+            3 => "lualatex".to_owned(),
+            _ => "auto".to_owned(),
+        };
+    }
+}
+
 /// The preferences: language, theme, editor metrics and autosave.
 fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) {
     let s = strings(shell.lang);
     if !shell.settings {
         return;
     }
-    let (mut lang, mut dark, mut sidebar) = (shell.lang, shell.is_dark(), shell.sidebar_visible);
-    let (mut font_size, mut line_height, mut content_width) =
-        (shell.font_size, shell.line_height, shell.content_width);
-    let mut autosave = shell.prefs.autosave;
-    let mut latex_enabled = shell.prefs.latex_enabled;
-    let mut texlive_bin_dir = shell.prefs.texlive_bin_dir.clone();
-    let mut latex_preamble = shell.prefs.latex_preamble.clone();
-    let mut latex_engine = shell.prefs.latex_document_engine.clone();
+    let mut draft = SettingsDraft::from_shell(shell);
     let tex_tools = shell.tex.tools().clone();
     let tex_status = s.latex_status_line(
         tex_tools.formula_ready(),
@@ -411,132 +606,7 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
                 .id_salt("settings scroll")
                 .max_height(body_max_height)
                 .show(ui, |ui| {
-                    settings_label(ui, tokens, s.language);
-                    if let Some(index) = segmented(
-                        ui,
-                        tokens,
-                        &[Lang::Zh.native_name(), Lang::En.native_name()],
-                        usize::from(lang != Lang::Zh),
-                    ) {
-                        lang = if index == 0 { Lang::Zh } else { Lang::En };
-                    }
-                    ui.add_space(tokens.control.space_lg);
-                    settings_label(ui, tokens, s.theme);
-                    if let Some(index) =
-                        segmented(ui, tokens, &[s.light, s.dark], usize::from(dark))
-                    {
-                        dark = index == 1;
-                    }
-                    ui.add_space(tokens.control.space_lg);
-                    stepper_row(
-                        ui,
-                        tokens,
-                        s.font_size,
-                        &mut font_size,
-                        FONT_SIZE_RANGE,
-                        1.0,
-                        0,
-                    );
-                    ui.add_space(tokens.control.space_lg);
-                    stepper_row(
-                        ui,
-                        tokens,
-                        s.line_height,
-                        &mut line_height,
-                        1.2..=2.4,
-                        0.05,
-                        2,
-                    );
-                    ui.add_space(tokens.control.space_lg);
-                    stepper_row(
-                        ui,
-                        tokens,
-                        s.page_width,
-                        &mut content_width,
-                        480.0..=1280.0,
-                        40.0,
-                        0,
-                    );
-                    ui.add_space(tokens.control.space_lg);
-                    switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
-                    ui.add_space(tokens.control.space_lg);
-                    switch_row(ui, tokens, s.autosave, &mut autosave);
-                    ui.add_space(tokens.control.space_lg);
-                    settings_label(ui, tokens, s.latex_section);
-                    ui.add_space(tokens.control.space_sm);
-                    switch_row(ui, tokens, s.latex_enable, &mut latex_enabled);
-                    ui.add_space(tokens.control.space_sm);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("{}: {}", s.latex_status, tex_status))
-                                .font(FontId::proportional(tokens.typography.caption))
-                                .color(style::color(tokens.colors.text_secondary)),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(tokens.control.space_sm);
-                    settings_label(ui, tokens, s.latex_bin_dir);
-                    ui.horizontal(|ui| {
-                        let button_width = tokens.control.space_xl * 3.4;
-                        let field_width =
-                            (ui.available_width() - button_width - tokens.control.space_sm)
-                                .max(80.0);
-                        text_input(
-                            ui,
-                            tokens,
-                            &mut texlive_bin_dir,
-                            TextInputOptions {
-                                id: "settings texlive bin",
-                                hint: s.latex_bin_hint,
-                                width: field_width,
-                                font_size: tokens.typography.ui,
-                                leading: None,
-                            },
-                        );
-                        if style::secondary_button(ui, tokens, s.latex_browse, egui::Vec2::ZERO)
-                            .clicked()
-                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                        {
-                            texlive_bin_dir = folder.to_string_lossy().into_owned();
-                        }
-                    });
-                    ui.add_space(tokens.control.space_sm);
-                    settings_label(ui, tokens, s.latex_preamble);
-                    ui.add(
-                        egui::TextEdit::multiline(&mut latex_preamble)
-                            .id_salt("settings latex preamble")
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(4)
-                            .hint_text(s.latex_preamble_hint)
-                            .font(FontId::monospace(tokens.typography.caption))
-                            .text_color(style::color(tokens.colors.text)),
-                    );
-                    ui.add_space(tokens.control.space_sm);
-                    settings_label(ui, tokens, s.latex_document_engine);
-                    let engine_index = match latex_engine.as_str() {
-                        "pdflatex" => 1,
-                        "xelatex" => 2,
-                        "lualatex" => 3,
-                        _ => 0,
-                    };
-                    if let Some(index) = segmented(
-                        ui,
-                        tokens,
-                        &[
-                            s.latex_engine_auto,
-                            s.latex_engine_pdflatex,
-                            s.latex_engine_xelatex,
-                            s.latex_engine_lualatex,
-                        ],
-                        engine_index,
-                    ) {
-                        latex_engine = match index {
-                            1 => "pdflatex".to_owned(),
-                            2 => "xelatex".to_owned(),
-                            3 => "lualatex".to_owned(),
-                            _ => "auto".to_owned(),
-                        };
-                    }
+                    settings_body(ui, tokens, s, &tex_status, &mut draft);
                 });
             dialog_footer(ui, tokens, |ui| {
                 if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
@@ -548,39 +618,7 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
     if shown.is_some_and(|(_, closed)| closed) {
         close = true;
     }
-    if lang != shell.lang {
-        shell.set_lang(lang);
-    }
-    if dark != shell.is_dark() {
-        shell.set_dark(dark);
-    }
-    if sidebar != shell.sidebar_visible {
-        shell.set_sidebar(sidebar);
-    }
-    if font_size != shell.font_size {
-        shell.set_font_size(font_size);
-    }
-    if line_height != shell.line_height {
-        shell.set_line_height(line_height);
-    }
-    if content_width != shell.content_width {
-        shell.set_content_width(content_width);
-    }
-    if autosave != shell.prefs.autosave {
-        shell.set_autosave(autosave);
-    }
-    if latex_enabled != shell.prefs.latex_enabled {
-        shell.set_latex_enabled(latex_enabled);
-    }
-    if texlive_bin_dir != shell.prefs.texlive_bin_dir {
-        shell.set_texlive_bin_dir(texlive_bin_dir);
-    }
-    if latex_preamble != shell.prefs.latex_preamble {
-        shell.set_latex_preamble(latex_preamble);
-    }
-    if latex_engine != shell.prefs.latex_document_engine {
-        shell.set_latex_document_engine(latex_engine);
-    }
+    draft.apply(shell);
     if close {
         shell.settings = false;
     }

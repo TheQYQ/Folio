@@ -398,161 +398,145 @@ impl Parser {
             return self.expand_macro(&def);
         }
         Some(match name {
-            "frac" | "dfrac" => {
-                let numerator = self.group()?;
-                let denominator = self.group()?;
-                MathNode::Fraction(Box::new(numerator), Box::new(denominator))
-            }
-            "overset" | "underset" | "stackrel" => {
-                let annotation = self.group()?;
-                let base = self.group()?;
-                MathNode::Stack {
-                    base: Box::new(base),
-                    annotation: Box::new(annotation),
-                    above: name != "underset",
-                }
-            }
-            "phantom" | "hphantom" | "vphantom" => {
-                let body = self.group()?;
-                MathNode::Phantom {
-                    body: Box::new(body),
-                    keep_width: name != "vphantom",
-                    keep_height: name != "hphantom",
-                }
-            }
-            "smash" => {
-                let save = self.at;
-                self.skip_spaces();
-                let (keep_ascent, keep_descent) = if self.peek() == Some('[') {
-                    let raw = self.take_raw_delimited('[', ']')?;
-                    match raw.trim() {
-                        "t" => (true, false),
-                        "b" => (false, true),
-                        _ => return None,
-                    }
-                } else {
-                    self.at = save;
-                    (false, false)
-                };
-                MathNode::Smash {
-                    body: Box::new(self.group()?),
-                    keep_ascent,
-                    keep_descent,
-                }
-            }
-            "substack" => {
-                let raw = self.read_raw_group()?;
-                let rows = split_rows(&raw)?
-                    .into_iter()
-                    .map(|row| {
-                        parse_fragment(&row, Rc::clone(&self.env), self.depth)
-                            .map(|node| vec![node])
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                MathNode::Environment {
-                    kind: EnvKind::Gathered,
-                    rows,
-                    row_gaps: Vec::new(),
-                }
-            }
-            "binom" | "dbinom" | "tbinom" => {
-                let top = self.group()?;
-                let bottom = self.group()?;
-                MathNode::Binom {
-                    top: Box::new(top),
-                    bottom: Box::new(bottom),
-                }
-            }
-            "sqrt" => {
-                let save = self.at;
-                self.skip_spaces();
-                if self.peek() == Some('[') {
-                    let raw = self.take_raw_delimited('[', ']')?;
-                    let index = parse_fragment(&raw, Rc::clone(&self.env), self.depth)?;
-                    let arg = self.group()?;
-                    MathNode::SqrtIndex {
-                        arg: Box::new(arg),
-                        index: Box::new(index),
-                    }
-                } else {
-                    self.at = save;
-                    MathNode::Sqrt(Box::new(self.group()?))
-                }
-            }
-            "overline" | "underline" => {
-                let body = self.group()?;
-                MathNode::Overline {
-                    body: Box::new(body),
-                    under: name == "underline",
-                }
-            }
-            "hat" | "widehat" => self.accent("ˆ")?,
-            "bar" => self.accent("¯")?,
-            "vec" => self.accent("→")?,
-            "tilde" | "widetilde" => self.accent("˜")?,
-            "dot" => self.accent("˙")?,
-            "ddot" => self.accent("¨")?,
-            "check" => self.accent("ˇ")?,
-            "breve" => self.accent("˘")?,
-            "acute" => self.accent("´")?,
-            "grave" => self.accent("`")?,
-            "text" | "mathrm" | "operatorname" | "mathsf" | "textrm" | "textnormal" => {
-                restyle(self.group()?, upright_style)
-            }
-            "mathbf" | "textbf" => restyle(self.group()?, bold_upright_style),
-            "mathbb" => restyle(self.group()?, blackboard_style),
-            "mathcal" => restyle(self.group()?, script_style),
-            "mathit" | "textit" => restyle(self.group()?, italic_style),
-            "boldsymbol" => restyle(self.group()?, bold_style),
-            "mathtt" | "texttt" => restyle(self.group()?, mono_style),
-            "begin" => {
-                let raw = self.read_raw_group()?;
-                let env_name = raw.trim();
-                let kind = environment_kind(env_name)?;
-                if matches!(env_name, "alignedat" | "alignat" | "alignat*") {
-                    let columns: usize = self.read_raw_group()?.trim().parse().ok()?;
-                    if !(1..=9).contains(&columns) {
-                        return None;
-                    }
-                }
-                self.parse_environment(env_name, kind)?
-            }
+            "frac" | "dfrac" => self.command_fraction()?,
+            "overset" | "underset" | "stackrel" => self.command_stack(name)?,
+            "phantom" | "hphantom" | "vphantom" => self.command_phantom(name)?,
+            "smash" => self.command_smash()?,
+            "substack" => self.command_substack()?,
+            "binom" | "dbinom" | "tbinom" => self.command_binom()?,
+            "sqrt" => self.command_sqrt()?,
+            "overline" | "underline" => self.command_overline(name)?,
+            "begin" => self.command_begin()?,
             "end" => return None,
-            "left" | "right" => {
-                let save = self.at;
-                self.skip_spaces();
-                if self.peek() == Some('.') {
-                    self.at += 1;
-                } else {
-                    self.at = save;
-                }
-                MathNode::Space(0.0)
-            }
-            "," | ";" | ":" | " " => MathNode::Space(0.2),
-            "quad" => MathNode::Space(1.0),
-            "qquad" => MathNode::Space(2.0),
-            "!" => MathNode::Space(-0.1),
-            "\\" => MathNode::Space(0.5),
+            "left" | "right" => self.command_left_right(),
+            _ if let Some(glyph) = accent_glyph(name) => self.accent(glyph)?,
+            _ if let Some(transform) = font_transform(name) => restyle(self.group()?, transform),
+            _ if let Some(space) = spacing_command(name) => MathNode::Space(space),
             _ if is_operator(name) => MathNode::Operator(name.to_owned()),
-            _ => match symbol(name) {
-                Some((text, italic)) => MathNode::Symbol {
-                    text: text.to_owned(),
-                    style: if italic {
-                        GlyphStyle::ITALIC
-                    } else {
-                        GlyphStyle::UPRIGHT
-                    },
-                    spaced: false,
-                },
-                // An unknown command keeps its name: the formula stays
-                // readable instead of falling back to raw TeX.
-                None => MathNode::Symbol {
-                    text: name.to_owned(),
-                    style: GlyphStyle::UPRIGHT,
-                    spaced: false,
-                },
-            },
+            _ => command_symbol(name),
         })
+    }
+
+    fn command_fraction(&mut self) -> Option<MathNode> {
+        let numerator = self.group()?;
+        let denominator = self.group()?;
+        Some(MathNode::Fraction(
+            Box::new(numerator),
+            Box::new(denominator),
+        ))
+    }
+
+    fn command_stack(&mut self, name: &str) -> Option<MathNode> {
+        let annotation = self.group()?;
+        let base = self.group()?;
+        Some(MathNode::Stack {
+            base: Box::new(base),
+            annotation: Box::new(annotation),
+            above: name != "underset",
+        })
+    }
+
+    fn command_phantom(&mut self, name: &str) -> Option<MathNode> {
+        let body = self.group()?;
+        Some(MathNode::Phantom {
+            body: Box::new(body),
+            keep_width: name != "vphantom",
+            keep_height: name != "hphantom",
+        })
+    }
+
+    fn command_smash(&mut self) -> Option<MathNode> {
+        let save = self.at;
+        self.skip_spaces();
+        let (keep_ascent, keep_descent) = if self.peek() == Some('[') {
+            let raw = self.take_raw_delimited('[', ']')?;
+            match raw.trim() {
+                "t" => (true, false),
+                "b" => (false, true),
+                _ => return None,
+            }
+        } else {
+            self.at = save;
+            (false, false)
+        };
+        Some(MathNode::Smash {
+            body: Box::new(self.group()?),
+            keep_ascent,
+            keep_descent,
+        })
+    }
+
+    fn command_substack(&mut self) -> Option<MathNode> {
+        let raw = self.read_raw_group()?;
+        let rows = split_rows(&raw)?
+            .into_iter()
+            .map(|row| {
+                parse_fragment(&row, Rc::clone(&self.env), self.depth).map(|node| vec![node])
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(MathNode::Environment {
+            kind: EnvKind::Gathered,
+            rows,
+            row_gaps: Vec::new(),
+        })
+    }
+
+    fn command_binom(&mut self) -> Option<MathNode> {
+        let top = self.group()?;
+        let bottom = self.group()?;
+        Some(MathNode::Binom {
+            top: Box::new(top),
+            bottom: Box::new(bottom),
+        })
+    }
+
+    fn command_sqrt(&mut self) -> Option<MathNode> {
+        let save = self.at;
+        self.skip_spaces();
+        if self.peek() == Some('[') {
+            let raw = self.take_raw_delimited('[', ']')?;
+            let index = parse_fragment(&raw, Rc::clone(&self.env), self.depth)?;
+            let arg = self.group()?;
+            Some(MathNode::SqrtIndex {
+                arg: Box::new(arg),
+                index: Box::new(index),
+            })
+        } else {
+            self.at = save;
+            Some(MathNode::Sqrt(Box::new(self.group()?)))
+        }
+    }
+
+    fn command_overline(&mut self, name: &str) -> Option<MathNode> {
+        let body = self.group()?;
+        Some(MathNode::Overline {
+            body: Box::new(body),
+            under: name == "underline",
+        })
+    }
+
+    fn command_begin(&mut self) -> Option<MathNode> {
+        let raw = self.read_raw_group()?;
+        let env_name = raw.trim();
+        let kind = environment_kind(env_name)?;
+        if matches!(env_name, "alignedat" | "alignat" | "alignat*") {
+            let columns: usize = self.read_raw_group()?.trim().parse().ok()?;
+            if !(1..=9).contains(&columns) {
+                return None;
+            }
+        }
+        self.parse_environment(env_name, kind)
+    }
+
+    fn command_left_right(&mut self) -> MathNode {
+        let save = self.at;
+        self.skip_spaces();
+        if self.peek() == Some('.') {
+            self.at += 1;
+        } else {
+            self.at = save;
+        }
+        MathNode::Space(0.0)
     }
 
     fn accent(&mut self, glyph: &'static str) -> Option<MathNode> {
@@ -912,6 +896,70 @@ impl Parser {
                 spaced: false,
             },
         }
+    }
+}
+
+/// The accent glyph for a TeX accent command.
+fn accent_glyph(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "hat" | "widehat" => "ˆ",
+        "bar" => "¯",
+        "vec" => "→",
+        "tilde" | "widetilde" => "˜",
+        "dot" => "˙",
+        "ddot" => "¨",
+        "check" => "ˇ",
+        "breve" => "˘",
+        "acute" => "´",
+        "grave" => "`",
+        _ => return None,
+    })
+}
+
+/// The glyph-style transform for a TeX font command.
+fn font_transform(name: &str) -> Option<fn(GlyphStyle) -> GlyphStyle> {
+    Some(match name {
+        "text" | "mathrm" | "operatorname" | "mathsf" | "textrm" | "textnormal" => upright_style,
+        "mathbf" | "textbf" => bold_upright_style,
+        "mathbb" => blackboard_style,
+        "mathcal" => script_style,
+        "mathit" | "textit" => italic_style,
+        "boldsymbol" => bold_style,
+        "mathtt" | "texttt" => mono_style,
+        _ => return None,
+    })
+}
+
+/// The fixed width in em of a TeX spacing command.
+fn spacing_command(name: &str) -> Option<f32> {
+    Some(match name {
+        "," | ";" | ":" | " " => 0.2,
+        "quad" => 1.0,
+        "qquad" => 2.0,
+        "!" => -0.1,
+        "\\" => 0.5,
+        _ => return None,
+    })
+}
+
+/// A symbol node for a TeX symbol command; an unknown command keeps its name
+/// so the formula stays readable instead of falling back to raw TeX.
+fn command_symbol(name: &str) -> MathNode {
+    match symbol(name) {
+        Some((text, italic)) => MathNode::Symbol {
+            text: text.to_owned(),
+            style: if italic {
+                GlyphStyle::ITALIC
+            } else {
+                GlyphStyle::UPRIGHT
+            },
+            spaced: false,
+        },
+        None => MathNode::Symbol {
+            text: name.to_owned(),
+            style: GlyphStyle::UPRIGHT,
+            spaced: false,
+        },
     }
 }
 
@@ -1321,126 +1369,147 @@ fn is_operator(name: &str) -> bool {
 }
 
 /// The glyphs and whether they are italic for a TeX command name.
+///
+/// Lowercase Greek is italic in TeX math; uppercase is upright. The table is
+/// sorted by command name so [`symbol`] can binary-search it.
 fn symbol(name: &str) -> Option<(&'static str, bool)> {
-    Some(match name {
-        // Lowercase Greek is italic in TeX math; uppercase is upright.
-        "alpha" => ("α", true),
-        "beta" => ("β", true),
-        "gamma" => ("γ", true),
-        "delta" => ("δ", true),
-        "epsilon" | "varepsilon" => ("ε", true),
-        "zeta" => ("ζ", true),
-        "eta" => ("η", true),
-        "theta" => ("θ", true),
-        "vartheta" => ("ϑ", true),
-        "iota" => ("ι", true),
-        "kappa" => ("κ", true),
-        "lambda" => ("λ", true),
-        "mu" => ("μ", true),
-        "nu" => ("ν", true),
-        "xi" => ("ξ", true),
-        "pi" => ("π", true),
-        "rho" => ("ρ", true),
-        "sigma" => ("σ", true),
-        "tau" => ("τ", true),
-        "upsilon" => ("υ", true),
-        "phi" | "varphi" => ("φ", true),
-        "chi" => ("χ", true),
-        "psi" => ("ψ", true),
-        "omega" => ("ω", true),
-        "Gamma" => ("Γ", false),
-        "Delta" => ("Δ", false),
-        "Theta" => ("Θ", false),
-        "Lambda" => ("Λ", false),
-        "Xi" => ("Ξ", false),
-        "Pi" => ("Π", false),
-        "Sigma" => ("Σ", false),
-        "Upsilon" => ("Υ", false),
-        "Phi" => ("Φ", false),
-        "Psi" => ("Ψ", false),
-        "Omega" => ("Ω", false),
-        "pm" => ("±", false),
-        "mp" => ("∓", false),
-        "times" => ("×", false),
-        "div" => ("÷", false),
-        "cdot" => ("·", false),
-        "ast" => ("∗", false),
-        "star" => ("⋆", false),
-        "le" | "leq" => ("≤", false),
-        "ge" | "geq" => ("≥", false),
-        "ne" | "neq" => ("≠", false),
-        "approx" => ("≈", false),
-        "sim" => ("∼", false),
-        "equiv" => ("≡", false),
-        "propto" => ("∝", false),
-        "infty" => ("∞", false),
-        "partial" => ("∂", false),
-        "nabla" => ("∇", false),
-        "sum" => ("∑", false),
-        "prod" => ("∏", false),
-        "int" => ("∫", false),
-        "oint" => ("∮", false),
-        "to" | "rightarrow" => ("→", false),
-        "leftarrow" | "gets" => ("←", false),
-        "Rightarrow" => ("⇒", false),
-        "Leftarrow" => ("⇐", false),
-        "leftrightarrow" => ("↔", false),
-        "mapsto" => ("↦", false),
-        "in" => ("∈", false),
-        "notin" => ("∉", false),
-        "ni" => ("∋", false),
-        "subset" => ("⊂", false),
-        "subseteq" => ("⊆", false),
-        "supset" => ("⊃", false),
-        "supseteq" => ("⊇", false),
-        "cup" => ("∪", false),
-        "cap" => ("∩", false),
-        "emptyset" => ("∅", false),
-        "forall" => ("∀", false),
-        "exists" => ("∃", false),
-        "neg" => ("¬", false),
-        "lnot" => ("¬", false),
-        "land" => ("∧", false),
-        "lor" => ("∨", false),
-        "setminus" => ("∖", false),
-        "ldots" | "dots" => ("…", false),
-        "cdots" => ("⋯", false),
-        "prime" => ("′", false),
-        "degree" => ("°", false),
-        "angle" => ("∠", false),
-        "perp" => ("⊥", false),
-        "parallel" => ("∥", false),
-        "oplus" => ("⊕", false),
-        "otimes" => ("⊗", false),
-        "hbar" => ("ℏ", false),
-        "ell" => ("ℓ", false),
-        "Re" => ("ℜ", false),
-        "Im" => ("ℑ", false),
-        "aleph" => ("ℵ", false),
-        "circ" => ("∘", false),
-        "bullet" => ("•", false),
-        "lbrace" | "{" => ("{", false),
-        "rbrace" | "}" => ("}", false),
-        "langle" => ("⟨", false),
-        "rangle" => ("⟩", false),
-        "vert" | "mid" | "|" => ("|", false),
-        "lvert" => ("|", false),
-        "rvert" => ("|", false),
-        "lVert" => ("‖", false),
-        "rVert" => ("‖", false),
-        "lfloor" => ("⌊", false),
-        "rfloor" => ("⌋", false),
-        "lceil" => ("⌈", false),
-        "rceil" => ("⌉", false),
-        "colon" => (":", false),
-        "$" => ("$", false),
-        "%" => ("%", false),
-        "&" => ("&", false),
-        "#" => ("#", false),
-        "_" => ("_", false),
-        _ => return None,
-    })
+    SYMBOLS
+        .binary_search_by_key(&name, |&(command, _, _)| command)
+        .ok()
+        .map(|index| {
+            let (_, glyph, italic) = SYMBOLS[index];
+            (glyph, italic)
+        })
 }
+
+const SYMBOLS: &[(&str, &str, bool)] = &[
+    ("#", "#", false),
+    ("$", "$", false),
+    ("%", "%", false),
+    ("&", "&", false),
+    ("Delta", "Δ", false),
+    ("Gamma", "Γ", false),
+    ("Im", "ℑ", false),
+    ("Lambda", "Λ", false),
+    ("Leftarrow", "⇐", false),
+    ("Omega", "Ω", false),
+    ("Phi", "Φ", false),
+    ("Pi", "Π", false),
+    ("Psi", "Ψ", false),
+    ("Re", "ℜ", false),
+    ("Rightarrow", "⇒", false),
+    ("Sigma", "Σ", false),
+    ("Theta", "Θ", false),
+    ("Upsilon", "Υ", false),
+    ("Xi", "Ξ", false),
+    ("_", "_", false),
+    ("aleph", "ℵ", false),
+    ("alpha", "α", true),
+    ("angle", "∠", false),
+    ("approx", "≈", false),
+    ("ast", "∗", false),
+    ("beta", "β", true),
+    ("bullet", "•", false),
+    ("cap", "∩", false),
+    ("cdot", "·", false),
+    ("cdots", "⋯", false),
+    ("chi", "χ", true),
+    ("circ", "∘", false),
+    ("colon", ":", false),
+    ("cup", "∪", false),
+    ("degree", "°", false),
+    ("delta", "δ", true),
+    ("div", "÷", false),
+    ("dots", "…", false),
+    ("ell", "ℓ", false),
+    ("emptyset", "∅", false),
+    ("epsilon", "ε", true),
+    ("equiv", "≡", false),
+    ("eta", "η", true),
+    ("exists", "∃", false),
+    ("forall", "∀", false),
+    ("gamma", "γ", true),
+    ("ge", "≥", false),
+    ("geq", "≥", false),
+    ("gets", "←", false),
+    ("hbar", "ℏ", false),
+    ("in", "∈", false),
+    ("infty", "∞", false),
+    ("int", "∫", false),
+    ("iota", "ι", true),
+    ("kappa", "κ", true),
+    ("lVert", "‖", false),
+    ("lambda", "λ", true),
+    ("land", "∧", false),
+    ("langle", "⟨", false),
+    ("lbrace", "{", false),
+    ("lceil", "⌈", false),
+    ("ldots", "…", false),
+    ("le", "≤", false),
+    ("leftarrow", "←", false),
+    ("leftrightarrow", "↔", false),
+    ("leq", "≤", false),
+    ("lfloor", "⌊", false),
+    ("lnot", "¬", false),
+    ("lor", "∨", false),
+    ("lvert", "|", false),
+    ("mapsto", "↦", false),
+    ("mid", "|", false),
+    ("mp", "∓", false),
+    ("mu", "μ", true),
+    ("nabla", "∇", false),
+    ("ne", "≠", false),
+    ("neg", "¬", false),
+    ("neq", "≠", false),
+    ("ni", "∋", false),
+    ("notin", "∉", false),
+    ("nu", "ν", true),
+    ("oint", "∮", false),
+    ("omega", "ω", true),
+    ("oplus", "⊕", false),
+    ("otimes", "⊗", false),
+    ("parallel", "∥", false),
+    ("partial", "∂", false),
+    ("perp", "⊥", false),
+    ("phi", "φ", true),
+    ("pi", "π", true),
+    ("pm", "±", false),
+    ("prime", "′", false),
+    ("prod", "∏", false),
+    ("propto", "∝", false),
+    ("psi", "ψ", true),
+    ("rVert", "‖", false),
+    ("rangle", "⟩", false),
+    ("rbrace", "}", false),
+    ("rceil", "⌉", false),
+    ("rfloor", "⌋", false),
+    ("rho", "ρ", true),
+    ("rightarrow", "→", false),
+    ("rvert", "|", false),
+    ("setminus", "∖", false),
+    ("sigma", "σ", true),
+    ("sim", "∼", false),
+    ("star", "⋆", false),
+    ("subset", "⊂", false),
+    ("subseteq", "⊆", false),
+    ("sum", "∑", false),
+    ("supset", "⊃", false),
+    ("supseteq", "⊇", false),
+    ("tau", "τ", true),
+    ("theta", "θ", true),
+    ("times", "×", false),
+    ("to", "→", false),
+    ("upsilon", "υ", true),
+    ("varepsilon", "ε", true),
+    ("varphi", "φ", true),
+    ("vartheta", "ϑ", true),
+    ("vert", "|", false),
+    ("xi", "ξ", true),
+    ("zeta", "ζ", true),
+    ("{", "{", false),
+    ("|", "|", false),
+    ("}", "}", false),
+];
 
 /// A measured piece of a formula, in local coordinates around its baseline.
 #[derive(Clone)]
@@ -1468,302 +1537,343 @@ impl Measured {
     }
 }
 
+fn measure_row(ui: &Ui, children: &[MathNode], size: f32, color: Color32) -> Measured {
+    let mut width = 0.0f32;
+    let mut ascent = 0.0f32;
+    let mut descent = 0.0f32;
+    let mut items = Vec::new();
+    for (index, child) in children.iter().enumerate() {
+        if let MathNode::Space(em) = child {
+            width = (width + em * size).max(0.0);
+            continue;
+        }
+        let mut part = measure(ui, child, size, color);
+        let (left_pad, right_pad) = match child {
+            MathNode::Symbol { spaced: true, .. } => (0.16, 0.16),
+            MathNode::Operator(_) => (0.1, 0.1),
+            _ => (0.0, 0.0),
+        };
+        let left_pad = if index == 0 || matches!(children[index - 1], MathNode::Space(_)) {
+            0.0
+        } else {
+            left_pad * size
+        };
+        let right_pad =
+            if index + 1 == children.len() || matches!(children[index + 1], MathNode::Space(_)) {
+                0.0
+            } else {
+                right_pad * size
+            };
+        part.translate(width + left_pad, 0.0);
+        width += left_pad + part.width + right_pad;
+        ascent = ascent.max(part.ascent);
+        descent = descent.max(part.descent);
+        items.extend(part.items);
+    }
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_text(ui: &Ui, text: &str, style: GlyphStyle, size: f32, color: Color32) -> Measured {
+    let galley = text_galley(ui, text, size, color, style);
+    let (ascent, descent) = metrics(&galley);
+    Measured {
+        width: galley.size().x,
+        ascent,
+        descent,
+        items: vec![MathItem::Text {
+            pos: pos2(0.0, -ascent),
+            galley,
+        }],
+    }
+}
+
+fn measure_fraction(
+    ui: &Ui,
+    numerator: &MathNode,
+    denominator: &MathNode,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let axis = size * 0.28;
+    let gap = size * 0.1;
+    let rule = (size * 0.05).max(1.0);
+    let mut numerator = measure(ui, numerator, size * 0.92, color);
+    let mut denominator = measure(ui, denominator, size * 0.92, color);
+    let width = numerator.width.max(denominator.width) + size * 0.25;
+    numerator.translate(
+        (width - numerator.width) / 2.0,
+        -(axis + gap + numerator.descent),
+    );
+    denominator.translate(
+        (width - denominator.width) / 2.0,
+        -axis + gap + denominator.ascent,
+    );
+    let ascent = axis + gap + numerator.ascent + numerator.descent;
+    let descent = -axis + gap + denominator.ascent + denominator.descent;
+    let mut items = numerator.items;
+    items.extend(denominator.items);
+    items.push(MathItem::Rule {
+        rect: Rect::from_min_size(
+            pos2(size * 0.05, -axis - rule / 2.0),
+            vec2(width - size * 0.1, rule),
+        ),
+    });
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_radical(ui: &Ui, arg: &MathNode, size: f32, color: Color32) -> Measured {
+    let mut inner = measure(ui, arg, size, color);
+    let pad = size * 0.12;
+    let target = inner.height() + pad;
+    // The radical glyph is scaled so it spans the radicand.
+    let probe = text_galley(ui, "√", size, color, GlyphStyle::UPRIGHT);
+    let (probe_ascent, probe_descent) = metrics(&probe);
+    let ratio = ((probe_ascent + probe_descent) / size).max(0.01);
+    let radical_size = (target / ratio).clamp(size * 0.8, size * 4.0);
+    let radical = text_galley(ui, "√", radical_size, color, GlyphStyle::UPRIGHT);
+    let (_, radical_descent) = metrics(&radical);
+    let glyph_width = radical.size().x * 0.8;
+    inner.translate(glyph_width, 0.0);
+    let width = glyph_width + inner.width;
+    let ascent = inner.ascent + pad;
+    let descent = inner.descent.max(radical_descent);
+    let mut items = vec![MathItem::Text {
+        pos: pos2(0.0, inner.descent - radical_descent),
+        galley: radical,
+    }];
+    items.extend(inner.items);
+    items.push(MathItem::Rule {
+        rect: Rect::from_min_size(
+            pos2(glyph_width * 0.8, -ascent),
+            vec2(width - glyph_width * 0.8, (size * 0.05).max(1.0)),
+        ),
+    });
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_sqrt_index(
+    ui: &Ui,
+    arg: &MathNode,
+    index: &MathNode,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let base = measure_radical(ui, arg, size, color);
+    let mut index = measure(ui, index, size * 0.6, color);
+    let extra = (index.ascent * 0.65).max(size * 0.12);
+    let ascent = base.ascent + extra;
+    let descent = base.descent + extra;
+    let index_x = index.width * 0.65;
+    let index_baseline = -ascent + size * 0.02 + index.ascent;
+    index.translate(0.0, index_baseline);
+    let mut base = base;
+    base.translate(index_x, extra);
+    let mut items = base.items;
+    items.extend(index.items);
+    Measured {
+        width: index_x + base.width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_overline(ui: &Ui, body: &MathNode, under: bool, size: f32, color: Color32) -> Measured {
+    let inner = measure(ui, body, size, color);
+    let gap = size * 0.1;
+    let rule = (size * 0.05).max(1.0);
+    let width = inner.width;
+    let ascent = inner.ascent + if under { 0.0 } else { gap + rule };
+    let descent = inner.descent + if under { gap + rule } else { 0.0 };
+    let mut items = inner.items;
+    if under {
+        items.push(MathItem::Rule {
+            rect: Rect::from_min_size(pos2(0.0, inner.descent + gap), vec2(width, rule)),
+        });
+    } else {
+        items.push(MathItem::Rule {
+            rect: Rect::from_min_size(pos2(0.0, -(inner.ascent + gap + rule)), vec2(width, rule)),
+        });
+    }
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_accent(ui: &Ui, body: &MathNode, glyph: &str, size: f32, color: Color32) -> Measured {
+    let inner = measure(ui, body, size, color);
+    let accent_size = size * 0.8;
+    let accent = text_galley(ui, glyph, accent_size, color, GlyphStyle::UPRIGHT);
+    let (accent_ascent, accent_descent) = metrics(&accent);
+    let accent_width = accent.size().x;
+    let gap = size * 0.05;
+    let x = (inner.width - accent_width) / 2.0;
+    let mut items = inner.items;
+    items.push(MathItem::Text {
+        pos: pos2(x, -(inner.ascent + gap + accent_ascent + accent_descent)),
+        galley: accent,
+    });
+    Measured {
+        width: inner.width.max(accent_width),
+        ascent: inner.ascent + gap + accent_ascent + accent_descent,
+        descent: inner.descent,
+        items,
+    }
+}
+
+fn measure_binom(
+    ui: &Ui,
+    top: &MathNode,
+    bottom: &MathNode,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let inner_size = size * 0.92;
+    let gap = size * 0.08;
+    let mut top = measure(ui, top, inner_size, color);
+    let mut bottom = measure(ui, bottom, inner_size, color);
+    let width = top.width.max(bottom.width) + size * 0.15;
+    let content_height = top.height() + gap + bottom.height();
+    let axis = size * 0.28;
+    let ascent = content_height / 2.0 + axis;
+    let descent = (content_height - ascent).max(0.0);
+    top.translate((width - top.width) / 2.0, -ascent + top.ascent);
+    let bottom_top = -ascent + top.height() + gap;
+    bottom.translate((width - bottom.width) / 2.0, bottom_top + bottom.ascent);
+    let mut items = top.items;
+    items.extend(bottom.items);
+    let content = Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    };
+    wrap_delimiters(ui, content, Some("("), Some(")"), size, color)
+}
+
+fn measure_stack(
+    ui: &Ui,
+    base: &MathNode,
+    annotation: &MathNode,
+    above: bool,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let mut base = measure(ui, base, size, color);
+    let mut annotation = measure(ui, annotation, size * 0.7, color);
+    let gap = size * 0.1;
+    let width = base.width.max(annotation.width);
+    let (base_ascent, base_descent) = (base.ascent, base.descent);
+    let annotation_ascent = annotation.ascent;
+    let annotation_descent = annotation.descent;
+    let (ascent, descent, annotation_y) = if above {
+        (
+            base_ascent + gap + annotation_ascent + annotation_descent,
+            base_descent,
+            -(base_ascent + gap + annotation_descent),
+        )
+    } else {
+        (
+            base_ascent,
+            base_descent + gap + annotation_ascent + annotation_descent,
+            base_descent + gap + annotation_ascent,
+        )
+    };
+    base.translate((width - base.width) / 2.0, 0.0);
+    annotation.translate((width - annotation.width) / 2.0, annotation_y);
+    let mut items = base.items;
+    items.extend(annotation.items);
+    Measured {
+        width,
+        ascent,
+        descent,
+        items,
+    }
+}
+
+fn measure_script(
+    ui: &Ui,
+    base: &MathNode,
+    sup: Option<&MathNode>,
+    sub: Option<&MathNode>,
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let base = measure(ui, base, size, color);
+    let (base_width, base_ascent, base_descent) = (base.width, base.ascent, base.descent);
+    let script_size = size * 0.7;
+    let sup = sup.map(|node| measure(ui, node, script_size, color));
+    let sub = sub.map(|node| measure(ui, node, script_size, color));
+    let script_width = sup
+        .as_ref()
+        .map_or(0.0, |sup| sup.width)
+        .max(sub.as_ref().map_or(0.0, |sub| sub.width));
+    let gap = size * 0.05;
+    let mut ascent = base_ascent;
+    let mut descent = base_descent;
+    let mut items = base.items;
+    if let Some(mut sup) = sup {
+        let dy = -(base_ascent * 0.5).max(size * 0.4) - sup.descent;
+        sup.translate(base_width + gap, dy);
+        ascent = ascent.max(sup.ascent - dy);
+        items.extend(sup.items);
+    }
+    if let Some(mut sub) = sub {
+        let dy = (base_descent * 0.5).max(size * 0.1) + sub.ascent;
+        sub.translate(base_width + gap, dy);
+        descent = descent.max(sub.descent + dy);
+        items.extend(sub.items);
+    }
+    Measured {
+        width: base_width + script_width + gap,
+        ascent,
+        descent,
+        items,
+    }
+}
+
 fn measure(ui: &Ui, node: &MathNode, size: f32, color: Color32) -> Measured {
     match node {
-        MathNode::Row(children) => {
-            let mut width = 0.0f32;
-            let mut ascent = 0.0f32;
-            let mut descent = 0.0f32;
-            let mut items = Vec::new();
-            for (index, child) in children.iter().enumerate() {
-                if let MathNode::Space(em) = child {
-                    width = (width + em * size).max(0.0);
-                    continue;
-                }
-                let mut part = measure(ui, child, size, color);
-                let (left_pad, right_pad) = match child {
-                    MathNode::Symbol { spaced: true, .. } => (0.16, 0.16),
-                    MathNode::Operator(_) => (0.1, 0.1),
-                    _ => (0.0, 0.0),
-                };
-                let left_pad = if index == 0 || matches!(children[index - 1], MathNode::Space(_)) {
-                    0.0
-                } else {
-                    left_pad * size
-                };
-                let right_pad = if index + 1 == children.len()
-                    || matches!(children[index + 1], MathNode::Space(_))
-                {
-                    0.0
-                } else {
-                    right_pad * size
-                };
-                part.translate(width + left_pad, 0.0);
-                width += left_pad + part.width + right_pad;
-                ascent = ascent.max(part.ascent);
-                descent = descent.max(part.descent);
-                items.extend(part.items);
-            }
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
-        }
+        MathNode::Row(children) => measure_row(ui, children, size, color),
         MathNode::Space(em) => Measured {
             width: (em * size).max(0.0),
             ascent: 0.0,
             descent: 0.0,
             items: Vec::new(),
         },
-        MathNode::Operator(name) => {
-            let galley = text_galley(ui, name, size, color, GlyphStyle::UPRIGHT);
-            let (ascent, descent) = metrics(&galley);
-            Measured {
-                width: galley.size().x,
-                ascent,
-                descent,
-                items: vec![MathItem::Text {
-                    pos: pos2(0.0, -ascent),
-                    galley,
-                }],
-            }
-        }
-        MathNode::Symbol { text, style, .. } => {
-            let galley = text_galley(ui, text, size, color, *style);
-            let (ascent, descent) = metrics(&galley);
-            Measured {
-                width: galley.size().x,
-                ascent,
-                descent,
-                items: vec![MathItem::Text {
-                    pos: pos2(0.0, -ascent),
-                    galley,
-                }],
-            }
-        }
+        MathNode::Operator(name) => measure_text(ui, name, GlyphStyle::UPRIGHT, size, color),
+        MathNode::Symbol { text, style, .. } => measure_text(ui, text, *style, size, color),
         MathNode::Fraction(numerator, denominator) => {
-            let axis = size * 0.28;
-            let gap = size * 0.1;
-            let rule = (size * 0.05).max(1.0);
-            let mut numerator = measure(ui, numerator, size * 0.92, color);
-            let mut denominator = measure(ui, denominator, size * 0.92, color);
-            let width = numerator.width.max(denominator.width) + size * 0.25;
-            numerator.translate(
-                (width - numerator.width) / 2.0,
-                -(axis + gap + numerator.descent),
-            );
-            denominator.translate(
-                (width - denominator.width) / 2.0,
-                -axis + gap + denominator.ascent,
-            );
-            let ascent = axis + gap + numerator.ascent + numerator.descent;
-            let descent = -axis + gap + denominator.ascent + denominator.descent;
-            let mut items = numerator.items;
-            items.extend(denominator.items);
-            items.push(MathItem::Rule {
-                rect: Rect::from_min_size(
-                    pos2(size * 0.05, -axis - rule / 2.0),
-                    vec2(width - size * 0.1, rule),
-                ),
-            });
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
+            measure_fraction(ui, numerator, denominator, size, color)
         }
-        MathNode::Sqrt(arg) => {
-            let mut inner = measure(ui, arg, size, color);
-            let pad = size * 0.12;
-            let target = inner.height() + pad;
-            // The radical glyph is scaled so it spans the radicand.
-            let probe = text_galley(ui, "√", size, color, GlyphStyle::UPRIGHT);
-            let (probe_ascent, probe_descent) = metrics(&probe);
-            let ratio = ((probe_ascent + probe_descent) / size).max(0.01);
-            let radical_size = (target / ratio).clamp(size * 0.8, size * 4.0);
-            let radical = text_galley(ui, "√", radical_size, color, GlyphStyle::UPRIGHT);
-            let (_, radical_descent) = metrics(&radical);
-            let glyph_width = radical.size().x * 0.8;
-            inner.translate(glyph_width, 0.0);
-            let width = glyph_width + inner.width;
-            let ascent = inner.ascent + pad;
-            let descent = inner.descent.max(radical_descent);
-            let mut items = vec![MathItem::Text {
-                pos: pos2(0.0, inner.descent - radical_descent),
-                galley: radical,
-            }];
-            items.extend(inner.items);
-            items.push(MathItem::Rule {
-                rect: Rect::from_min_size(
-                    pos2(glyph_width * 0.8, -ascent),
-                    vec2(width - glyph_width * 0.8, (size * 0.05).max(1.0)),
-                ),
-            });
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
-        }
-        MathNode::SqrtIndex { arg, index } => {
-            let mut inner = measure(ui, arg, size, color);
-            let pad = size * 0.12;
-            let target = inner.height() + pad;
-            let probe = text_galley(ui, "√", size, color, GlyphStyle::UPRIGHT);
-            let (probe_ascent, probe_descent) = metrics(&probe);
-            let ratio = ((probe_ascent + probe_descent) / size).max(0.01);
-            let radical_size = (target / ratio).clamp(size * 0.8, size * 4.0);
-            let radical = text_galley(ui, "√", radical_size, color, GlyphStyle::UPRIGHT);
-            let (_, radical_descent) = metrics(&radical);
-            let glyph_width = radical.size().x * 0.8;
-            inner.translate(glyph_width, 0.0);
-            let base_width = glyph_width + inner.width;
-            let base_ascent = inner.ascent + pad;
-            let base_descent = inner.descent.max(radical_descent);
-            let mut base_items = vec![MathItem::Text {
-                pos: pos2(0.0, inner.descent - radical_descent),
-                galley: radical,
-            }];
-            base_items.extend(inner.items);
-            base_items.push(MathItem::Rule {
-                rect: Rect::from_min_size(
-                    pos2(glyph_width * 0.8, -base_ascent),
-                    vec2(base_width - glyph_width * 0.8, (size * 0.05).max(1.0)),
-                ),
-            });
-            let mut index = measure(ui, index, size * 0.6, color);
-            let extra = (index.ascent * 0.65).max(size * 0.12);
-            let ascent = base_ascent + extra;
-            let descent = base_descent + extra;
-            let index_x = index.width * 0.65;
-            let index_baseline = -ascent + size * 0.02 + index.ascent;
-            index.translate(0.0, index_baseline);
-            let mut base = Measured {
-                width: base_width,
-                ascent: base_ascent,
-                descent: base_descent,
-                items: base_items,
-            };
-            base.translate(index_x, extra);
-            let mut items = base.items;
-            items.extend(index.items);
-            Measured {
-                width: index_x + base_width,
-                ascent,
-                descent,
-                items,
-            }
-        }
-        MathNode::Overline { body, under } => {
-            let inner = measure(ui, body, size, color);
-            let gap = size * 0.1;
-            let rule = (size * 0.05).max(1.0);
-            let width = inner.width;
-            let ascent = inner.ascent + if *under { 0.0 } else { gap + rule };
-            let descent = inner.descent + if *under { gap + rule } else { 0.0 };
-            let mut items = inner.items;
-            if *under {
-                items.push(MathItem::Rule {
-                    rect: Rect::from_min_size(pos2(0.0, inner.descent + gap), vec2(width, rule)),
-                });
-            } else {
-                items.push(MathItem::Rule {
-                    rect: Rect::from_min_size(
-                        pos2(0.0, -(inner.ascent + gap + rule)),
-                        vec2(width, rule),
-                    ),
-                });
-            }
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
-        }
-        MathNode::Accent { body, glyph } => {
-            let inner = measure(ui, body, size, color);
-            let accent_size = size * 0.8;
-            let accent = text_galley(ui, glyph, accent_size, color, GlyphStyle::UPRIGHT);
-            let (accent_ascent, accent_descent) = metrics(&accent);
-            let accent_width = accent.size().x;
-            let gap = size * 0.05;
-            let x = (inner.width - accent_width) / 2.0;
-            let mut items = inner.items;
-            items.push(MathItem::Text {
-                pos: pos2(x, -(inner.ascent + gap + accent_ascent + accent_descent)),
-                galley: accent,
-            });
-            Measured {
-                width: inner.width.max(accent_width),
-                ascent: inner.ascent + gap + accent_ascent + accent_descent,
-                descent: inner.descent,
-                items,
-            }
-        }
-        MathNode::Binom { top, bottom } => {
-            let inner_size = size * 0.92;
-            let gap = size * 0.08;
-            let mut top = measure(ui, top, inner_size, color);
-            let mut bottom = measure(ui, bottom, inner_size, color);
-            let width = top.width.max(bottom.width) + size * 0.15;
-            let content_height = top.height() + gap + bottom.height();
-            let axis = size * 0.28;
-            let ascent = content_height / 2.0 + axis;
-            let descent = (content_height - ascent).max(0.0);
-            top.translate((width - top.width) / 2.0, -ascent + top.ascent);
-            let bottom_top = -ascent + top.height() + gap;
-            bottom.translate((width - bottom.width) / 2.0, bottom_top + bottom.ascent);
-            let mut items = top.items;
-            items.extend(bottom.items);
-            let content = Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            };
-            wrap_delimiters(ui, content, Some("("), Some(")"), size, color)
-        }
+        MathNode::Sqrt(arg) => measure_radical(ui, arg, size, color),
+        MathNode::SqrtIndex { arg, index } => measure_sqrt_index(ui, arg, index, size, color),
+        MathNode::Overline { body, under } => measure_overline(ui, body, *under, size, color),
+        MathNode::Accent { body, glyph } => measure_accent(ui, body, glyph, size, color),
+        MathNode::Binom { top, bottom } => measure_binom(ui, top, bottom, size, color),
         MathNode::Stack {
             base,
             annotation,
             above,
-        } => {
-            let mut base = measure(ui, base, size, color);
-            let mut annotation = measure(ui, annotation, size * 0.7, color);
-            let gap = size * 0.1;
-            let width = base.width.max(annotation.width);
-            let (base_ascent, base_descent) = (base.ascent, base.descent);
-            let annotation_ascent = annotation.ascent;
-            let annotation_descent = annotation.descent;
-            let (ascent, descent, annotation_y) = if *above {
-                (
-                    base_ascent + gap + annotation_ascent + annotation_descent,
-                    base_descent,
-                    -(base_ascent + gap + annotation_descent),
-                )
-            } else {
-                (
-                    base_ascent,
-                    base_descent + gap + annotation_ascent + annotation_descent,
-                    base_descent + gap + annotation_ascent,
-                )
-            };
-            base.translate((width - base.width) / 2.0, 0.0);
-            annotation.translate((width - annotation.width) / 2.0, annotation_y);
-            let mut items = base.items;
-            items.extend(annotation.items);
-            Measured {
-                width,
-                ascent,
-                descent,
-                items,
-            }
-        }
+        } => measure_stack(ui, base, annotation, *above, size, color),
         MathNode::Phantom {
             body,
             keep_width,
@@ -1797,41 +1907,7 @@ fn measure(ui: &Ui, node: &MathNode, size: f32, color: Color32) -> Measured {
             row_gaps,
         } => measure_environment(ui, *kind, rows, row_gaps, size, color),
         MathNode::Script { base, sup, sub } => {
-            let base = measure(ui, base, size, color);
-            let (base_width, base_ascent, base_descent) = (base.width, base.ascent, base.descent);
-            let script_size = size * 0.7;
-            let sup = sup
-                .as_ref()
-                .map(|node| measure(ui, node, script_size, color));
-            let sub = sub
-                .as_ref()
-                .map(|node| measure(ui, node, script_size, color));
-            let script_width = sup
-                .as_ref()
-                .map_or(0.0, |sup| sup.width)
-                .max(sub.as_ref().map_or(0.0, |sub| sub.width));
-            let gap = size * 0.05;
-            let mut ascent = base_ascent;
-            let mut descent = base_descent;
-            let mut items = base.items;
-            if let Some(mut sup) = sup {
-                let dy = -(base_ascent * 0.5).max(size * 0.4) - sup.descent;
-                sup.translate(base_width + gap, dy);
-                ascent = ascent.max(sup.ascent - dy);
-                items.extend(sup.items);
-            }
-            if let Some(mut sub) = sub {
-                let dy = (base_descent * 0.5).max(size * 0.1) + sub.ascent;
-                sub.translate(base_width + gap, dy);
-                descent = descent.max(sub.descent + dy);
-                items.extend(sub.items);
-            }
-            Measured {
-                width: base_width + script_width + gap,
-                ascent,
-                descent,
-                items,
-            }
+            measure_script(ui, base, sup.as_deref(), sub.as_deref(), size, color)
         }
     }
 }

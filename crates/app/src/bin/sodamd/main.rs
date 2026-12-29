@@ -5064,6 +5064,235 @@ impl Shell {
             }
         }
     }
+
+    /// Runs the per-frame bookkeeping that must happen before any panel draws:
+    /// background polling, window bookkeeping, recovery backup, autosave and
+    /// keyboard hooks.
+    fn pre_frame_housekeeping(&mut self, ctx: &egui::Context) {
+        self.flush_evicted_tabs(ctx);
+        self.images.poll(ctx);
+        self.tex.poll(ctx);
+        self.poll_background();
+        if !self.chrome_applied {
+            // The window is only shown after the first frame, so this retries.
+            self.chrome_applied = chrome::apply();
+        }
+        // Remembered for the next run; a maximized window's size is not one
+        // to restore.
+        if let Some(rect) = ctx.input(|input| input.viewport().inner_rect) {
+            let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+            if !maximized {
+                self.window_size = rect.size();
+            }
+        }
+        self.wheel_zoom(ctx);
+        // Unsaved buffers are written to this window's recovery snapshot so a
+        // crash does not lose them without interfering with other windows.
+        if self.backup_at.elapsed() > std::time::Duration::from_secs(5) {
+            self.backup_at = std::time::Instant::now();
+            let dir = recovery_root();
+            if self.recovered.is_empty()
+                && !self.recovery_unreadable
+                && (self.tabs.iter().any(Tab::is_dirty) || dir.join(&self.recovery_name).exists())
+            {
+                let result = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
+                self.record_backup_result(result);
+            }
+        }
+        self.sync_theme(ctx);
+        self.close_request(ctx);
+        if self.prompt.is_some() && self.prompted().is_none() {
+            self.resolve_prompt(ctx);
+        }
+        self.check_external_change(ctx);
+        self.autosave();
+        self.schedule_dirty_repaints(ctx);
+        self.handle_slash_keys(ctx);
+        self.shortcuts(ctx);
+        self.editor_text_hooks(ctx);
+        self.paste_image(ctx);
+        if self.focus && ctx.input(|input| input.focused) {
+            if let Some(tab) = self.active_tab() {
+                editor::focus(ctx, tab);
+            }
+            self.focus = false;
+        }
+    }
+
+    fn draw_menubar_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        egui::TopBottomPanel::top("menubar")
+            .exact_height(layout.menubar_height)
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() - 0.5,
+                    Stroke::new(control.border_width, style::color(colors.border)),
+                );
+                let controls = layout.window_button_width * 3.0;
+                let mut menus = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("menu items")
+                        .max_rect(Rect::from_min_max(
+                            egui::pos2(rect.left() + control.space_md, rect.top()),
+                            egui::pos2(rect.right() - controls, rect.bottom()),
+                        ))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                // The bar's own buttons are quiet at rest, rounded on hover.
+                let style = menus.style_mut();
+                let item_rounding = Rounding::same(control.radius_small);
+                style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+                style.visuals.widgets.hovered.weak_bg_fill = style::color(colors.surface_alt);
+                style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                style.visuals.widgets.hovered.rounding = item_rounding;
+                style.visuals.widgets.active.weak_bg_fill = style::color(colors.surface_alt);
+                style.visuals.widgets.active.bg_stroke = Stroke::NONE;
+                style.visuals.widgets.active.rounding = item_rounding;
+                style.visuals.widgets.open = style.visuals.widgets.hovered;
+                menus.spacing_mut().item_spacing.x = 2.0;
+                menus.spacing_mut().button_padding = egui::vec2(10.0, control.space_xs);
+                self.menu_bar(&mut menus);
+
+                let mut chrome = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("window controls")
+                        .max_rect(Rect::from_min_max(
+                            egui::pos2(rect.right() - controls, rect.top()),
+                            rect.max,
+                        ))
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                // The controls sit shoulder to shoulder, the way the system
+                // title bar had them.
+                chrome.spacing_mut().item_spacing.x = 0.0;
+                let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+                window_buttons(&mut chrome, tokens, maximized);
+
+                let ppp = ctx.pixels_per_point();
+                let caption_left = menus.min_rect().right().min(rect.right() - controls);
+                let caption_right = rect.right() - controls;
+                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                chrome::update_metrics(chrome::TitleBarMetrics {
+                    menubar_height: (layout.menubar_height * ppp).round() as i32,
+                    caption_left: (caption_left * ppp).round() as i32,
+                    caption_right: (caption_right * ppp).round() as i32,
+                    resize_border: (layout.resize_edge * ppp).round().max(6.0) as i32,
+                    disable_caption: self.modal_open()
+                        || self.palette.open
+                        || self.editor_menu.is_some()
+                        || ctx.memory(|m| m.any_popup_open()),
+                    fullscreen,
+                });
+
+                // What the menus left free drags the window when native
+                // `WM_NCHITTEST` caption handling is not active.
+                if !cfg!(windows) || !self.chrome_applied {
+                    let handle = Rect::from_min_max(
+                        egui::pos2(caption_left, rect.top()),
+                        egui::pos2(caption_right, rect.bottom()),
+                    );
+                    let drag =
+                        ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
+                    // A double click fills the window, the way the system title
+                    // bar used to. egui counts clicks by time alone, so the
+                    // pointer has to be over the handle to mean it.
+                    if ctx.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                    }) && handle
+                        .contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                }
+            });
+    }
+
+    fn draw_footer_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        if self.statusbar {
+            egui::TopBottomPanel::bottom("footer")
+                .exact_height(layout.statusbar_height)
+                .frame(egui::Frame::none().fill(style::color(colors.canvas)))
+                .show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.top() + 0.5,
+                        Stroke::new(control.border_width, style::color(colors.divider)),
+                    );
+                    self.footer(ui, tokens);
+                });
+        }
+    }
+
+    fn draw_sidebar_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        if self.sidebar_visible {
+            let panel = egui::SidePanel::left("sidebar")
+                .default_width(layout.sidebar_width)
+                .width_range(layout.sidebar_min_width..=layout.sidebar_max_width)
+                .frame(egui::Frame::none().fill(style::color(colors.surface)))
+                .show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    self.sidebar(ui, tokens);
+                    ui.painter().vline(
+                        rect.right() - 0.5,
+                        rect.y_range(),
+                        Stroke::new(control.border_width, style::color(colors.border)),
+                    );
+                });
+            self.sidebar_width = panel.response.rect.width();
+        }
+    }
+
+    fn draw_tab_row_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        egui::TopBottomPanel::top("tab row")
+            .exact_height(layout.tab_height)
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() - 0.5,
+                    Stroke::new(control.border_width, style::color(colors.border)),
+                );
+                self.tab_row(ui, tokens);
+            });
+    }
+
+    fn draw_central_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let (colors, control) = (&tokens.colors, &tokens.control);
+        // egui draws the seam between the chrome and the canvas itself; its
+        // colour comes from `widgets.noninteractive.bg_stroke`.
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(style::color(colors.canvas)))
+            .show(ctx, |ui| {
+                self.content(ui, tokens);
+                // Without a system frame the window has no edge of its own.
+                ui.painter().rect_stroke(
+                    ctx.screen_rect().shrink(0.5),
+                    Rounding::ZERO,
+                    Stroke::new(control.border_width, style::color(colors.border)),
+                );
+            });
+    }
+
+    fn draw_overlays(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        self.selection_toolbar(ctx, tokens);
+        self.slash_menu(ctx, tokens);
+        self.editor_context_menu(ctx, tokens);
+        self.dialogs(ctx, tokens);
+        self.palette(ctx, tokens);
+    }
 }
 
 // ── Small parts ────────────────────────────────────────────────────────
@@ -5402,219 +5631,18 @@ impl eframe::App for Shell {
         ) {
             return;
         }
-        self.flush_evicted_tabs(ctx);
-        self.images.poll(ctx);
-        self.tex.poll(ctx);
-        self.poll_background();
-        if !self.chrome_applied {
-            // The window is only shown after the first frame, so this retries.
-            self.chrome_applied = chrome::apply();
-        }
-        // Remembered for the next run; a maximized window's size is not one
-        // to restore.
-        if let Some(rect) = ctx.input(|input| input.viewport().inner_rect) {
-            let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-            if !maximized {
-                self.window_size = rect.size();
-            }
-        }
-        self.wheel_zoom(ctx);
-        // Unsaved buffers are written to this window's recovery snapshot so a
-        // crash does not lose them without interfering with other windows.
-        if self.backup_at.elapsed() > std::time::Duration::from_secs(5) {
-            self.backup_at = std::time::Instant::now();
-            let dir = recovery_root();
-            if self.recovered.is_empty()
-                && !self.recovery_unreadable
-                && (self.tabs.iter().any(Tab::is_dirty) || dir.join(&self.recovery_name).exists())
-            {
-                let result = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
-                self.record_backup_result(result);
-            }
-        }
-        self.sync_theme(ctx);
-        self.close_request(ctx);
-        if self.prompt.is_some() && self.prompted().is_none() {
-            self.resolve_prompt(ctx);
-        }
-        self.check_external_change(ctx);
-        self.autosave();
-        self.schedule_dirty_repaints(ctx);
-        self.handle_slash_keys(ctx);
-        self.shortcuts(ctx);
-        self.editor_text_hooks(ctx);
-        self.paste_image(ctx);
-        if self.focus && ctx.input(|input| input.focused) {
-            if let Some(tab) = self.active_tab() {
-                editor::focus(ctx, tab);
-            }
-            self.focus = false;
-        }
-
+        self.pre_frame_housekeeping(ctx);
         let tokens = self.tokens();
         if !cfg!(windows) || !self.chrome_applied {
             self.window_resize(ctx, &tokens);
         }
         self.dropped_files(ctx, &tokens);
-        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
-
-        egui::TopBottomPanel::top("menubar")
-            .exact_height(layout.menubar_height)
-            .frame(egui::Frame::none().fill(style::color(colors.surface)))
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                ui.painter().hline(
-                    rect.x_range(),
-                    rect.bottom() - 0.5,
-                    Stroke::new(control.border_width, style::color(colors.border)),
-                );
-                let controls = layout.window_button_width * 3.0;
-                let mut menus = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt("menu items")
-                        .max_rect(Rect::from_min_max(
-                            egui::pos2(rect.left() + control.space_md, rect.top()),
-                            egui::pos2(rect.right() - controls, rect.bottom()),
-                        ))
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                // The bar's own buttons are quiet at rest, rounded on hover.
-                let style = menus.style_mut();
-                let item_rounding = Rounding::same(control.radius_small);
-                style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-                style.visuals.widgets.hovered.weak_bg_fill = style::color(colors.surface_alt);
-                style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-                style.visuals.widgets.hovered.rounding = item_rounding;
-                style.visuals.widgets.active.weak_bg_fill = style::color(colors.surface_alt);
-                style.visuals.widgets.active.bg_stroke = Stroke::NONE;
-                style.visuals.widgets.active.rounding = item_rounding;
-                style.visuals.widgets.open = style.visuals.widgets.hovered;
-                menus.spacing_mut().item_spacing.x = 2.0;
-                menus.spacing_mut().button_padding = egui::vec2(10.0, control.space_xs);
-                self.menu_bar(&mut menus);
-
-                let mut chrome = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt("window controls")
-                        .max_rect(Rect::from_min_max(
-                            egui::pos2(rect.right() - controls, rect.top()),
-                            rect.max,
-                        ))
-                        .layout(Layout::right_to_left(Align::Center)),
-                );
-                // The controls sit shoulder to shoulder, the way the system
-                // title bar had them.
-                chrome.spacing_mut().item_spacing.x = 0.0;
-                let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
-                window_buttons(&mut chrome, &tokens, maximized);
-
-                let ppp = ctx.pixels_per_point();
-                let caption_left = menus.min_rect().right().min(rect.right() - controls);
-                let caption_right = rect.right() - controls;
-                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                chrome::update_metrics(chrome::TitleBarMetrics {
-                    menubar_height: (layout.menubar_height * ppp).round() as i32,
-                    caption_left: (caption_left * ppp).round() as i32,
-                    caption_right: (caption_right * ppp).round() as i32,
-                    resize_border: (layout.resize_edge * ppp).round().max(6.0) as i32,
-                    disable_caption: self.modal_open()
-                        || self.palette.open
-                        || self.editor_menu.is_some()
-                        || ctx.memory(|m| m.any_popup_open()),
-                    fullscreen,
-                });
-
-                // What the menus left free drags the window when native
-                // `WM_NCHITTEST` caption handling is not active.
-                if !cfg!(windows) || !self.chrome_applied {
-                    let handle = Rect::from_min_max(
-                        egui::pos2(caption_left, rect.top()),
-                        egui::pos2(caption_right, rect.bottom()),
-                    );
-                    let drag =
-                        ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
-                    // A double click fills the window, the way the system title
-                    // bar used to. egui counts clicks by time alone, so the
-                    // pointer has to be over the handle to mean it.
-                    if ctx.input(|i| {
-                        i.pointer
-                            .button_double_clicked(egui::PointerButton::Primary)
-                    }) && handle
-                        .contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
-                    {
-                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                    }
-                    if drag.drag_started() {
-                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    }
-                }
-            });
-
-        if self.statusbar {
-            egui::TopBottomPanel::bottom("footer")
-                .exact_height(layout.statusbar_height)
-                .frame(egui::Frame::none().fill(style::color(colors.canvas)))
-                .show(ctx, |ui| {
-                    let rect = ui.max_rect();
-                    ui.painter().hline(
-                        rect.x_range(),
-                        rect.top() + 0.5,
-                        Stroke::new(control.border_width, style::color(colors.divider)),
-                    );
-                    self.footer(ui, &tokens);
-                });
-        }
-
-        if self.sidebar_visible {
-            let panel = egui::SidePanel::left("sidebar")
-                .default_width(layout.sidebar_width)
-                .width_range(layout.sidebar_min_width..=layout.sidebar_max_width)
-                .frame(egui::Frame::none().fill(style::color(colors.surface)))
-                .show(ctx, |ui| {
-                    let rect = ui.max_rect();
-                    self.sidebar(ui, &tokens);
-                    ui.painter().vline(
-                        rect.right() - 0.5,
-                        rect.y_range(),
-                        Stroke::new(control.border_width, style::color(colors.border)),
-                    );
-                });
-            self.sidebar_width = panel.response.rect.width();
-        }
-
-        egui::TopBottomPanel::top("tab row")
-            .exact_height(layout.tab_height)
-            .frame(egui::Frame::none().fill(style::color(colors.surface)))
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                ui.painter().hline(
-                    rect.x_range(),
-                    rect.bottom() - 0.5,
-                    Stroke::new(control.border_width, style::color(colors.border)),
-                );
-                self.tab_row(ui, &tokens);
-            });
-
-        // egui draws the seam between the chrome and the canvas itself; its
-        // colour comes from `widgets.noninteractive.bg_stroke`.
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(style::color(colors.canvas)))
-            .show(ctx, |ui| {
-                self.content(ui, &tokens);
-                // Without a system frame the window has no edge of its own.
-                ui.painter().rect_stroke(
-                    ctx.screen_rect().shrink(0.5),
-                    Rounding::ZERO,
-                    Stroke::new(control.border_width, style::color(colors.border)),
-                );
-            });
-
-        self.selection_toolbar(ctx, &tokens);
-        self.slash_menu(ctx, &tokens);
-        self.editor_context_menu(ctx, &tokens);
-        self.dialogs(ctx, &tokens);
-        self.palette(ctx, &tokens);
+        self.draw_menubar_panel(ctx, &tokens);
+        self.draw_footer_panel(ctx, &tokens);
+        self.draw_sidebar_panel(ctx, &tokens);
+        self.draw_tab_row_panel(ctx, &tokens);
+        self.draw_central_panel(ctx, &tokens);
+        self.draw_overlays(ctx, &tokens);
         self.sync_title(ctx);
     }
 
