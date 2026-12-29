@@ -1386,6 +1386,30 @@ fn handle_pointer_drag(
     }
 }
 
+/// The layout state one segmented-view frame fills while walking the virtual
+/// items: target scroll rect, table toolbar action, visible byte range, and
+/// the per-frame selection/caret/drag outputs.
+struct SegmentFrame {
+    target_rect: Option<Rect>,
+    table_action: Option<(usize, table_grid::TableToolbarAction)>,
+    visible_range: Option<(usize, usize)>,
+    selection_rect: Option<Rect>,
+    caret_rect: Option<Rect>,
+    caret_char: Option<usize>,
+    drag_geoms: Vec<DragGeom>,
+}
+
+impl SegmentFrame {
+    fn note_visible(&mut self, clip: Rect, top: f32, height: f32, range: &Range<usize>) {
+        if top + height >= clip.top() && top <= clip.bottom() {
+            self.visible_range = Some(match self.visible_range {
+                None => (range.start, range.end),
+                Some((start, _)) => (start, range.end),
+            });
+        }
+    }
+}
+
 // The editor passes its current view context straight through; grouping these
 // values into another struct would only duplicate the state owned by the page.
 #[allow(clippy::too_many_arguments)]
@@ -1416,13 +1440,15 @@ fn segmented_view(
     apply_segmented_jump(ui, tab, page, tables, &mut cache, &mut grid, revision, pass);
     let clip = ui.clip_rect();
     let margin = (clip.height() * 0.5).max(120.0);
-    let mut target_rect = None;
-    let mut table_action: Option<(usize, table_grid::TableToolbarAction)> = None;
-    let mut visible_range: Option<(usize, usize)> = None;
-    let mut selection_rect: Option<Rect> = None;
-    let mut caret_rect: Option<Rect> = None;
-    let mut caret_char: Option<usize> = None;
-    let mut drag_geoms = Vec::new();
+    let mut frame = SegmentFrame {
+        target_rect: None,
+        table_action: None,
+        visible_range: None,
+        selection_rect: None,
+        caret_rect: None,
+        caret_char: None,
+        drag_geoms: Vec::new(),
+    };
     let selection_before = grid.selection.clone().unwrap_or(0..0);
     let render_key = id.with("segment-render-caches");
     let mut render_caches = ui
@@ -1477,13 +1503,13 @@ fn segmented_view(
                     page,
                     &mut grid,
                     &mut replacements,
-                    &mut selection_rect,
-                    &mut caret_rect,
-                    &mut caret_char,
+                    &mut frame.selection_rect,
+                    &mut frame.caret_rect,
+                    &mut frame.caret_char,
                     &mut render_caches,
-                    &mut drag_geoms,
+                    &mut frame.drag_geoms,
                 ) {
-                    target_rect = Some(rect);
+                    frame.target_rect = Some(rect);
                 }
             }
             VirtualKind::Table(table_index) => {
@@ -1502,49 +1528,44 @@ fn segmented_view(
                     &document_spans.links,
                     tex,
                     &mut replacements,
-                    &mut selection_rect,
-                    &mut caret_rect,
-                    &mut caret_char,
+                    &mut frame.selection_rect,
+                    &mut frame.caret_rect,
+                    &mut frame.caret_char,
                 );
                 if let Some(action) = output.action {
-                    table_action = Some((table.range.start, action));
+                    frame.table_action = Some((table.range.start, action));
                 }
                 if output.handled {
                     grid.pending = None;
                     if let Some(rect) = output.scroll {
                         ui.scroll_to_rect(rect, Some(Align::Center));
-                        target_rect = Some(rect);
+                        frame.target_rect = Some(rect);
                     }
                 }
             }
         }
         let measured = (ui.cursor().top() - top).max(1.0);
         cache.entries[index].height = Some(measured);
-        if top + measured >= clip.top() && top <= clip.bottom() {
-            visible_range = Some(match visible_range {
-                None => (item.range.start, item.range.end),
-                Some((start, _)) => (start, item.range.end),
-            });
-        }
+        frame.note_visible(clip, top, measured, &item.range);
     }
 
     if !page.readonly && !page.source {
-        handle_pointer_drag(ui, &mut grid, &drag_geoms, &mut selection_rect);
+        handle_pointer_drag(ui, &mut grid, &frame.drag_geoms, &mut frame.selection_rect);
     }
     apply_segment_replacements(tab, &mut grid, replacements, &selection_before, revision);
     // A pending selection belongs to this frame's widgets; clear it before a
     // toolbar action may request a fresh one through `invalidate`.
     grid.pending = None;
-    run_table_toolbar_action(ui, tab, id, table_action, &mut grid);
-    tab.visible_lines = visible_range.map(|(start, end)| {
+    run_table_toolbar_action(ui, tab, id, frame.table_action, &mut grid);
+    tab.visible_lines = frame.visible_range.map(|(start, end)| {
         let top_line = line_number_at_byte(&tab.text, start);
         let bot_line = line_number_at_byte(&tab.text, end);
         top_line..bot_line + 1
     });
-    tab.selection_rect = selection_rect;
-    tab.caret_rect = caret_rect;
-    follow_typewriter(ui, id, page.typewriter, caret_rect, caret_char);
-    step_virtual_scroll(ui, target_rect, &mut cache.scroll);
+    tab.selection_rect = frame.selection_rect;
+    tab.caret_rect = frame.caret_rect;
+    follow_typewriter(ui, id, page.typewriter, frame.caret_rect, frame.caret_char);
+    step_virtual_scroll(ui, frame.target_rect, &mut cache.scroll);
     ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
     ui.data_mut(|data| data.insert_temp(render_key, render_caches));
     table_grid::store_state(ui.ctx(), id, grid);
