@@ -3939,6 +3939,143 @@ fn render_token_hash(tokens: &Tokens) -> u64 {
     hash
 }
 
+/// Where a math span sits in the text and how the page lays it out.
+struct FormulaGeometry {
+    /// The line holding the first TeX byte.
+    first: Range<usize>,
+    /// The line holding the closing delimiter.
+    last: Range<usize>,
+    multiline: bool,
+    centered: bool,
+    /// The source range a centered formula hides; single-line math uses its
+    /// whole first line for reveal checks.
+    source: Range<usize>,
+}
+
+/// Computes the line range, centering and reveal range of a math span.
+/// Returns `None` for multi-line math that is not a centered display block.
+fn formula_geometry(
+    text: &str,
+    span: &markdown::Span,
+    tex_source: &str,
+) -> Option<FormulaGeometry> {
+    let first = line_at(text, char_index(text, span.range.start));
+    // The end is the first byte of the closing `$$`, which may be on a
+    // later line than the last TeX byte.
+    let multiline = tex_source.contains('\n');
+    // Multi-line math ends before the line break ahead of its closing `$$`.
+    let closing = if text[span.range.end..].starts_with("\r\n") {
+        span.range.end + 2
+    } else if text[span.range.end..].starts_with('\n') {
+        span.range.end + 1
+    } else {
+        span.range.end
+    };
+    let last = line_at(text, char_index(text, closing));
+    // Display math alone on its line is centered like an image; otherwise
+    // it sits where its source is. Multi-line display math is only
+    // rendered when its delimiters own the first and last line.
+    let centered = span.style.math_display
+        && if multiline {
+            text[first.clone()].trim() == "$$" && text[last.clone()].trim() == "$$"
+        } else {
+            let trimmed = text[first.clone()].trim();
+            trimmed.starts_with("$$") && trimmed.ends_with("$$")
+        };
+    if multiline && !centered {
+        return None;
+    }
+    // A centered display formula owns its whole block, so the caret on any
+    // line of it reveals all of its source; single-line math only reveals
+    // the line holding the TeX start.
+    let source = if multiline {
+        first.start..last.end
+    } else {
+        first.clone()
+    };
+    Some(FormulaGeometry {
+        first,
+        last,
+        multiline,
+        centered,
+        source,
+    })
+}
+
+/// Whether `range` overlaps raw code or front matter text.
+fn overlaps_code_or_front_matter(spans: &[markdown::Span], range: &Range<usize>) -> bool {
+    spans.iter().any(|other| {
+        (other.style.code_block || other.style.front_matter)
+            && other.range.start < range.end
+            && range.start < other.range.end
+    })
+}
+
+/// The font size a formula is drawn at; formulas in a heading grow with it.
+fn formula_font_size(span: &markdown::Span, tokens: &Tokens, font_size: f32) -> f32 {
+    match span.style.heading {
+        Some(level) => layout::heading_size(tokens, font_size, level),
+        None => font_size,
+    }
+}
+
+/// The reserve rows of a centered formula: the first line takes the formula's
+/// height, and a multi-line block collapses its other lines to zero height so
+/// the formula takes only one line's space.
+fn centered_formula_rows(
+    text: &str,
+    geometry: &FormulaGeometry,
+    height: f32,
+    margin: f32,
+) -> Vec<layout::Reserve> {
+    let mut rows = Vec::new();
+    rows.push(layout::Reserve {
+        source: geometry.first.clone(),
+        size: Vec2::new(0.0, height + 2.0 * margin),
+    });
+    if geometry.multiline {
+        let mut at = geometry.first.end + 1;
+        while at <= geometry.last.end {
+            let line = line_at(text, char_index(text, at));
+            rows.push(layout::Reserve {
+                source: line.clone(),
+                size: Vec2::ZERO,
+            });
+            at = line.end + 1;
+        }
+    }
+    rows
+}
+
+/// The reserve row of an inline formula.
+///
+/// image_rows spreads `target - chars` over the gaps of the hidden source,
+/// whose glyphs keep their natural advance at 1pt. Asking for
+/// `formula + chars - natural` makes the source end up exactly one formula
+/// wide.
+fn inline_formula_row(
+    ui: &Ui,
+    tex_source: &str,
+    span: &markdown::Span,
+    size: Vec2,
+) -> layout::Reserve {
+    let natural = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(
+                tex_source.to_owned(),
+                FontId::new(1.0, FontFamily::Proportional),
+                Color32::WHITE,
+            )
+            .size()
+            .x
+    });
+    let chars = tex_source.chars().count() as f32;
+    layout::Reserve {
+        source: span.range.clone(),
+        size: Vec2::new(size.x + chars - natural, size.y),
+    }
+}
+
 /// Measures every math span of `text` (without applying the caret reveal).
 /// Parsing TeX and laying formulas out is expensive, so the result is cached
 /// per revision, font size and text color.
@@ -3960,114 +4097,37 @@ fn build_formula_cache(
         let Some(tex_source) = text.get(span.range.clone()) else {
             continue;
         };
-        let first = line_at(text, char_index(text, span.range.start));
-        // The end is the first byte of the closing `$$`, which may be on a
-        // later line than the last TeX byte.
-        let multiline = tex_source.contains('\n');
-        // Multi-line math ends before the line break ahead of its closing `$$`.
-        let closing = if text[span.range.end..].starts_with("\r\n") {
-            span.range.end + 2
-        } else if text[span.range.end..].starts_with('\n') {
-            span.range.end + 1
-        } else {
-            span.range.end
-        };
-        let last = line_at(text, char_index(text, closing));
-        // Display math alone on its line is centered like an image; otherwise
-        // it sits where its source is. Multi-line display math is only
-        // rendered when its delimiters own the first and last line.
-        let centered = span.style.math_display
-            && if multiline {
-                text[first.clone()].trim() == "$$" && text[last.clone()].trim() == "$$"
-            } else {
-                let trimmed = text[first.clone()].trim();
-                trimmed.starts_with("$$") && trimmed.ends_with("$$")
-            };
-        if multiline && !centered {
+        let Some(geometry) = formula_geometry(text, span, tex_source) else {
             continue;
-        }
-        // A centered display formula owns its whole block, so the caret on any
-        // line of it reveals all of its source; single-line math only reveals
-        // the line holding the TeX start.
-        let source = if multiline {
-            first.start..last.end
-        } else {
-            first.clone()
         };
         // A line of a code block or front matter is raw text, even when it looks like math.
-        if spans.iter().any(|other| {
-            (other.style.code_block || other.style.front_matter)
-                && other.range.start < source.end
-                && source.start < other.range.end
-        }) {
+        if overlaps_code_or_front_matter(spans, &geometry.source) {
             continue;
         }
-        // A formula in a heading grows with it, like the text around it.
-        let size = match span.style.heading {
-            Some(level) => layout::heading_size(tokens, font_size, level),
-            None => font_size,
-        };
+        let size = formula_font_size(span, tokens, font_size);
         let Some(layout) =
             math::layout_preferring_tex(ui, tex, tex_source, span.style.math_display, size, color)
         else {
             continue;
         };
-        let mut rows = Vec::new();
-        let drawn = if centered {
-            let height = layout.size.y + 2.0 * margin;
-            rows.push(layout::Reserve {
-                source: first.clone(),
-                size: Vec2::new(0.0, height),
-            });
-            if multiline {
-                // The first line reserves the whole formula; the other lines
-                // of the block collapse to zero height so the formula takes
-                // only one line's space.
-                let mut at = first.end + 1;
-                while at <= last.end {
-                    let line = line_at(text, char_index(text, at));
-                    rows.push(layout::Reserve {
-                        source: line.clone(),
-                        size: Vec2::ZERO,
-                    });
-                    at = line.end + 1;
-                }
-            }
-            Formula {
-                source: source.clone(),
-                layout,
-                centered,
-            }
+        let rows = if geometry.centered {
+            centered_formula_rows(text, &geometry, layout.size.y, margin)
         } else {
-            // image_rows spreads `target - chars` over the gaps of the hidden
-            // source, whose glyphs keep their natural advance at 1pt. Asking
-            // for `formula + chars - natural` makes the source end up exactly
-            // one formula wide.
-            let natural = ui.fonts(|fonts| {
-                fonts
-                    .layout_no_wrap(
-                        tex_source.to_owned(),
-                        FontId::new(1.0, FontFamily::Proportional),
-                        Color32::WHITE,
-                    )
-                    .size()
-                    .x
-            });
-            let chars = tex_source.chars().count() as f32;
-            rows.push(layout::Reserve {
-                source: span.range.clone(),
-                size: Vec2::new(layout.size.x + chars - natural, layout.size.y),
-            });
-            Formula {
-                source: span.range.clone(),
-                layout,
-                centered,
-            }
+            vec![inline_formula_row(ui, tex_source, span, layout.size)]
+        };
+        let drawn_source = if geometry.centered {
+            geometry.source.clone()
+        } else {
+            span.range.clone()
         };
         formulas.push(PreparedFormula {
-            source,
+            source: geometry.source.clone(),
             rows,
-            drawn,
+            drawn: Formula {
+                source: drawn_source,
+                layout,
+                centered: geometry.centered,
+            },
         });
     }
     FormulaCache {
