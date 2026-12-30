@@ -280,25 +280,18 @@ pub(crate) fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuRow<'a> {
     }
 }
 
-/// One dropdown's body: rows sit flush (each keeps its own hit area), the
-/// popup has a stable width, and a menu taller than the window scrolls instead
-/// of running off the screen.
-fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let nav_id = ui.id().with("menu-nav");
-    let holder = ui.interact(
-        egui::Rect::NOTHING,
-        nav_id,
-        Sense::focusable_noninteractive(),
-    );
-    let mut nav = ui
-        .ctx()
-        .data(|data| data.get_temp::<MenuNav>(nav_id))
-        .unwrap_or_default();
-    let mut moved = false;
-    let mut activate = false;
+struct MenuNavStep {
+    moved: bool,
+    activate: bool,
+}
+
+fn handle_menu_nav_keys(nav: &mut MenuNav, ctx: &egui::Context) -> MenuNavStep {
+    let mut step = MenuNavStep {
+        moved: false,
+        activate: false,
+    };
     if !nav.items.is_empty() {
-        let (down, up, enter) = ui.ctx().input_mut(|input| {
+        let (down, up, enter) = ctx.input_mut(|input| {
             (
                 input.consume_key(Modifiers::NONE, Key::ArrowDown),
                 input.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -307,15 +300,19 @@ fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
         if down {
             nav.selected = Some(nav.selected.map_or(0, |i| (i + 1) % nav.items.len()));
-            moved = true;
+            step.moved = true;
         } else if up {
             nav.selected = Some(nav.selected.map_or(nav.items.len() - 1, |i| {
                 (i + nav.items.len() - 1) % nav.items.len()
             }));
-            moved = true;
+            step.moved = true;
         }
-        activate = enter;
+        step.activate = enter;
     }
+    step
+}
+
+fn focus_menu_nav(ui: &Ui, holder: &Response, nav: &MenuNav, activate: bool) {
     if activate
         && let Some(idx) = nav.selected
         && let Some(&row_id) = nav.items.get(idx)
@@ -336,11 +333,12 @@ fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
             );
         });
     }
+}
+
+fn begin_menu_nav_pass(ctx: &egui::Context, nav: &MenuNav, moved: bool) -> Option<ActiveMenuNav> {
     let active_id = egui::Id::new(ACTIVE_MENU_NAV);
-    let saved = ui
-        .ctx()
-        .data_mut(|data| data.get_temp::<ActiveMenuNav>(active_id));
-    ui.ctx().data_mut(|data| {
+    let saved = ctx.data_mut(|data| data.get_temp::<ActiveMenuNav>(active_id));
+    ctx.data_mut(|data| {
         data.insert_temp(
             active_id,
             ActiveMenuNav {
@@ -351,7 +349,10 @@ fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
             },
         );
     });
+    saved
+}
 
+fn show_menu_body(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let screen = ui.ctx().screen_rect();
     let width = (screen.width() / 4.0).clamp(220.0, 320.0);
     ui.set_min_width(width);
@@ -364,9 +365,17 @@ fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::ScrollArea::vertical()
         .max_height(height)
         .show(ui, add);
+}
 
-    let active = ui
-        .ctx()
+fn finish_menu_nav_pass(
+    ctx: &egui::Context,
+    nav_id: egui::Id,
+    mut nav: MenuNav,
+    moved: bool,
+    saved: Option<ActiveMenuNav>,
+) {
+    let active_id = egui::Id::new(ACTIVE_MENU_NAV);
+    let active = ctx
         .data_mut(|data| data.get_temp::<ActiveMenuNav>(active_id))
         .unwrap_or_default();
     if let Some(hovered) = active.hovered
@@ -380,11 +389,33 @@ fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     } else if let Some(sel) = nav.selected {
         nav.selected = Some(sel.min(nav.items.len() - 1));
     }
-    ui.ctx().data_mut(|data| data.insert_temp(nav_id, nav));
-    ui.ctx().data_mut(|data| match saved {
+    ctx.data_mut(|data| data.insert_temp(nav_id, nav));
+    ctx.data_mut(|data| match saved {
         Some(prev) => data.insert_temp(active_id, prev),
         None => data.remove::<ActiveMenuNav>(active_id),
     });
+}
+
+/// One dropdown's body: rows sit flush (each keeps its own hit area), the
+/// popup has a stable width, and a menu taller than the window scrolls instead
+/// of running off the screen.
+fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let nav_id = ui.id().with("menu-nav");
+    let holder = ui.interact(
+        egui::Rect::NOTHING,
+        nav_id,
+        Sense::focusable_noninteractive(),
+    );
+    let mut nav = ui
+        .ctx()
+        .data(|data| data.get_temp::<MenuNav>(nav_id))
+        .unwrap_or_default();
+    let step = handle_menu_nav_keys(&mut nav, ui.ctx());
+    focus_menu_nav(ui, &holder, &nav, step.activate);
+    let saved = begin_menu_nav_pass(ui.ctx(), &nav, step.moved);
+    show_menu_body(ui, add);
+    finish_menu_nav_pass(ui.ctx(), nav_id, nav, step.moved, saved);
 }
 
 #[cfg(test)]
