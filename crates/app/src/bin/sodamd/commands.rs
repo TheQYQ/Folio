@@ -752,107 +752,156 @@ pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Optio
         .iter()
         .position(|range| range.start <= in_line && in_line <= range.end)
         .unwrap_or(0);
-    let placed = |out: String, caret: usize| {
-        let at = char_of(&out, caret);
-        Outcome {
-            text: out,
-            selection: at..at,
-        }
+    let context = TableEditContext {
+        text,
+        lines: &lines,
+        first,
+        last,
+        current,
+        caret,
+        row,
+        column,
     };
+    let (out, caret) = match edit {
+        TableEdit::RowBelow => table_row_below(&context),
+        TableEdit::DeleteRow => table_delete_row(&context)?,
+        TableEdit::ColumnAfter => table_column_after(&context),
+        TableEdit::DeleteColumn => table_delete_column(&context)?,
+    };
+    let at = char_of(&out, caret);
+    Some(Outcome {
+        text: out,
+        selection: at..at,
+    })
+}
 
-    match edit {
-        TableEdit::RowBelow => {
-            let columns = cells(line).len().max(1);
-            let new_row = format!("|{}", "  |".repeat(columns));
-            // The row below the header is its delimiter; a body row goes
-            // under the delimiter, never between the two.
-            let below = if row == 0 { current + 1 } else { current };
-            let (_, end) = lines[below];
-            let mut out = String::with_capacity(text.len() + new_row.len() + 1);
-            out.push_str(&text[..end]);
-            out.push('\n');
-            out.push_str(&new_row);
-            out.push_str(&text[end..]);
-            Some(placed(out, end + 2))
-        }
-        TableEdit::DeleteRow => {
-            // The header and its delimiter are the table's shape.
-            if row < 2 {
-                return None;
-            }
-            let (start, end) = lines[current];
-            let remove = start..if end < text.len() { end + 1 } else { end };
-            let mut out = String::with_capacity(text.len() - remove.len());
-            out.push_str(&text[..remove.start]);
-            out.push_str(&text[remove.end..]);
-            Some(placed(out, start))
-        }
-        TableEdit::ColumnAfter => {
-            let mut out = text.to_owned();
-            let mut shift = 0;
-            // Bottom up: an edit never moves the lines above it.
-            for index in (first..=last).rev() {
-                let (start, end) = lines[index];
-                let line = &text[start..end];
-                let Some(range) = cells(line).get(column).cloned() else {
-                    continue;
-                };
-                let at = if line.as_bytes().get(range.end) == Some(&b'|') {
-                    range.end + 1
-                } else {
-                    line.len()
-                };
-                // The delimiter row needs a cell that is still a delimiter.
-                let fill = if index == first + 1 { "---|" } else { "  |" };
-                out.replace_range(start + at..start + at, fill);
-                if index < current {
-                    shift += fill.len();
-                }
-            }
-            Some(placed(out, caret + shift))
-        }
-        TableEdit::DeleteColumn => {
-            if cells(&text[lines[first].0..lines[first].1]).len() < 2 {
-                return None;
-            }
-            let mut out = text.to_owned();
-            let mut caret_after = caret;
-            for index in (first..=last).rev() {
-                let (start, end) = lines[index];
-                let line = &text[start..end];
-                let Some(range) = cells(line).get(column).cloned() else {
-                    continue;
-                };
-                let (prefix, _) = table_model::row_content_start(line);
-                let leading_pipe = line[prefix..].trim_start().starts_with('|');
-                // The pipe before the cell goes with it, or the one after.
-                // A row without a leading pipe keeps the pipe that follows
-                // when its first column is deleted, so a one-column table
-                // still starts with a pipe instead of losing its only cell
-                // separator (and a list marker stays outside the cells).
-                let remove = if column == 0 && !leading_pipe {
-                    range.clone()
-                } else if range.start > 0 && line.as_bytes()[range.start - 1] == b'|' {
-                    range.start - 1..range.end
-                } else if line.as_bytes().get(range.end) == Some(&b'|') {
-                    range.start..range.end + 1
-                } else {
-                    range.clone()
-                };
-                out.replace_range(start + remove.start..start + remove.end, "");
-                if index == current {
-                    caret_after = if caret >= start + remove.end {
-                        caret - remove.len()
-                    } else {
-                        (start + remove.start).min(caret)
-                    };
-                } else if index < current {
-                    caret_after -= remove.len();
-                }
-            }
-            Some(placed(out, caret_after))
+/// Where the caret sits in the table an edit applies to.
+struct TableEditContext<'a> {
+    text: &'a str,
+    lines: &'a [(usize, usize)],
+    first: usize,
+    last: usize,
+    current: usize,
+    caret: usize,
+    row: usize,
+    column: usize,
+}
+
+/// Inserts an empty row under the caret's row, or under the delimiter row
+/// when the caret is on the header. Returns the new text and caret byte.
+fn table_row_below(context: &TableEditContext<'_>) -> (String, usize) {
+    let (start, end) = context.lines[context.current];
+    let columns = cells(&context.text[start..end]).len().max(1);
+    let new_row = format!("|{}", "  |".repeat(columns));
+    // The row below the header is its delimiter; a body row goes
+    // under the delimiter, never between the two.
+    let below = if context.row == 0 {
+        context.current + 1
+    } else {
+        context.current
+    };
+    let (_, end) = context.lines[below];
+    let mut out = String::with_capacity(context.text.len() + new_row.len() + 1);
+    out.push_str(&context.text[..end]);
+    out.push('\n');
+    out.push_str(&new_row);
+    out.push_str(&context.text[end..]);
+    (out, end + 2)
+}
+
+/// Removes the caret's row unless it is the header or its delimiter. Returns
+/// the new text and caret byte.
+fn table_delete_row(context: &TableEditContext<'_>) -> Option<(String, usize)> {
+    // The header and its delimiter are the table's shape.
+    if context.row < 2 {
+        return None;
+    }
+    let (start, end) = context.lines[context.current];
+    let remove = start..if end < context.text.len() {
+        end + 1
+    } else {
+        end
+    };
+    let mut out = String::with_capacity(context.text.len() - remove.len());
+    out.push_str(&context.text[..remove.start]);
+    out.push_str(&context.text[remove.end..]);
+    Some((out, start))
+}
+
+/// Inserts an empty cell after the caret's cell in every row. Returns the new
+/// text and caret byte.
+fn table_column_after(context: &TableEditContext<'_>) -> (String, usize) {
+    let mut out = context.text.to_owned();
+    let mut shift = 0;
+    // Bottom up: an edit never moves the lines above it.
+    for index in (context.first..=context.last).rev() {
+        let (start, end) = context.lines[index];
+        let line = &context.text[start..end];
+        let Some(range) = cells(line).get(context.column).cloned() else {
+            continue;
+        };
+        let at = if line.as_bytes().get(range.end) == Some(&b'|') {
+            range.end + 1
+        } else {
+            line.len()
+        };
+        // The delimiter row needs a cell that is still a delimiter.
+        let fill = if index == context.first + 1 {
+            "---|"
+        } else {
+            "  |"
+        };
+        out.replace_range(start + at..start + at, fill);
+        if index < context.current {
+            shift += fill.len();
         }
     }
+    (out, context.caret + shift)
+}
+
+/// Removes the caret's column unless it is the last one. Returns the new text
+/// and caret byte.
+fn table_delete_column(context: &TableEditContext<'_>) -> Option<(String, usize)> {
+    let first = context.lines[context.first];
+    if cells(&context.text[first.0..first.1]).len() < 2 {
+        return None;
+    }
+    let mut out = context.text.to_owned();
+    let mut caret_after = context.caret;
+    for index in (context.first..=context.last).rev() {
+        let (start, end) = context.lines[index];
+        let line = &context.text[start..end];
+        let Some(range) = cells(line).get(context.column).cloned() else {
+            continue;
+        };
+        let (prefix, _) = table_model::row_content_start(line);
+        let leading_pipe = line[prefix..].trim_start().starts_with('|');
+        // The pipe before the cell goes with it, or the one after.
+        // A row without a leading pipe keeps the pipe that follows
+        // when its first column is deleted, so a one-column table
+        // still starts with a pipe instead of losing its only cell
+        // separator (and a list marker stays outside the cells).
+        let remove = if context.column == 0 && !leading_pipe {
+            range.clone()
+        } else if range.start > 0 && line.as_bytes()[range.start - 1] == b'|' {
+            range.start - 1..range.end
+        } else if line.as_bytes().get(range.end) == Some(&b'|') {
+            range.start..range.end + 1
+        } else {
+            range.clone()
+        };
+        out.replace_range(start + remove.start..start + remove.end, "");
+        if index == context.current {
+            caret_after = if context.caret >= start + remove.end {
+                context.caret - remove.len()
+            } else {
+                (start + remove.start).min(context.caret)
+            };
+        } else if index < context.current {
+            caret_after -= remove.len();
+        }
+    }
+    Some((out, caret_after))
 }
 
 /// The rows of the table around `caret`: the first and last line indexes and
