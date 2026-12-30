@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Observed at | 2026-12-30T17:22:56+08:00 |
-| Commit | `45829c16969d61e7bd76d370b95b781bc5b7eb5d` |
+| Observed at | 2026-12-30T17:30:33+08:00 |
+| Commit | `6e92ce1783034d6b53c0785c1a888649aa60062c` |
 | Tool | `custom Python stdlib Rust token analyzer (.maintainability/collect_mi.py)` |
 | Language / stack | Rust 2024 workspace (6 crates, egui/eframe) |
 | Project MI (LOC-weighted) | **46.08** |
@@ -80,15 +80,15 @@ Lowest-MI functions (top 10):
 
 ## 4. Trend
 
-- Observation history: 79 record(s) in `.maintainability/observations.jsonl` (this record included).
-- Recent project MI series (window 3): `[45.97, 46.02, 46.08]`
+- Observation history: 80 record(s) in `.maintainability/observations.jsonl` (this record included).
+- Recent project MI series (window 3): `[46.02, 46.08, 46.08]`
 - Trend: not a 3-point consecutive decline.
 
 ## 5. Decision basis and auxiliary evidence
 
-- Reason: project_mi=46.08 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.36%
-- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.36%; git churn (last 30 days, commits touching Rust) = 270; open defect rate unavailable offline (no issue tracker access, not fabricated).
-- 30-day commit frequency by module (commits touching the module): `app::editor`=115, `app::shell`=112, `app::ui`=77, `app::commands`=28, `markdown`=23, `theme`=17, `document`=16, `fs`=16, `app::export`=12, `app::platform`=11, `config`=9, `app::tex`=4, `other`=2.
+- Reason: project_mi=46.08 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=83.04%
+- Auxiliary evidence: crate dependency cycles = 0; line coverage = 83.04%; git churn (last 30 days, commits touching Rust) = 271; open defect rate unavailable offline (no issue tracker access, not fabricated).
+- 30-day commit frequency by module (commits touching the module): `app::editor`=115, `app::shell`=113, `app::ui`=78, `app::commands`=28, `markdown`=23, `theme`=17, `document`=16, `fs`=16, `app::export`=12, `app::platform`=11, `config`=9, `app::tex`=4, `other`=2.
 - Test-only code excluded from MI weights: yes; tests remain in the normal test/gate runs.
 
 ## 6. This round's execution
