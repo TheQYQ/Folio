@@ -3314,6 +3314,25 @@ impl Shell {
             editor::select_all(ctx, tab);
             return;
         }
+        if focused && self.navigate_blocks_on_arrow(ctx, id) {
+            return;
+        }
+        let Some(selected) = editor::cross_selection(ctx, id) else {
+            return;
+        };
+        if take_input_event(ctx, |event| matches!(event, Event::Copy)).is_some() {
+            self.copy_selection(ctx, false);
+            return;
+        }
+        if self.readonly {
+            return;
+        }
+        self.handle_cross_selection_edit(ctx, selected);
+    }
+
+    /// Advances the cross-block selection on an arrow key press, returning
+    /// true when the key moved it.
+    fn navigate_blocks_on_arrow(&self, ctx: &egui::Context, id: egui::Id) -> bool {
         let arrow = ctx.input(|input| {
             input.events.iter().any(|event| {
                 matches!(
@@ -3326,56 +3345,25 @@ impl Shell {
                 )
             })
         });
-        if arrow && focused {
-            let text = self
-                .active_tab()
-                .map(|tab| tab.text.clone())
-                .unwrap_or_default();
-            if editor::handle_block_navigation(ctx, &text, id) {
-                return;
-            }
+        if !arrow {
+            return false;
         }
-        let Some(selected) = editor::cross_selection(ctx, id) else {
-            return;
-        };
-        let copy = ctx.input_mut(|input| {
-            let pos = input
-                .events
-                .iter()
-                .position(|event| matches!(event, Event::Copy))?;
-            input.events.remove(pos);
-            Some(())
-        });
-        if copy.is_some() {
-            self.copy_selection(ctx, false);
-            return;
-        }
-        if self.readonly {
-            return;
-        }
-        let cut = ctx.input_mut(|input| {
-            let pos = input
-                .events
-                .iter()
-                .position(|event| matches!(event, Event::Cut))?;
-            input.events.remove(pos);
-            Some(())
-        });
-        if cut.is_some() {
+        let text = self
+            .active_tab()
+            .map(|tab| tab.text.clone())
+            .unwrap_or_default();
+        editor::handle_block_navigation(ctx, &text, id)
+    }
+
+    /// Applies a cut, paste, delete or typed event to the cross-block selection.
+    fn handle_cross_selection_edit(&mut self, ctx: &egui::Context, selected: Range<usize>) {
+        if take_input_event(ctx, |event| matches!(event, Event::Cut)).is_some() {
             self.copy_selection(ctx, true);
             return;
         }
-        let pasted = ctx.input_mut(|input| {
-            let pos = input
-                .events
-                .iter()
-                .position(|event| matches!(event, Event::Paste(_)))?;
-            match input.events.remove(pos) {
-                Event::Paste(text) => Some(text),
-                _ => None,
-            }
-        });
-        if let Some(pasted) = pasted {
+        if let Some(Event::Paste(pasted)) =
+            take_input_event(ctx, |event| matches!(event, Event::Paste(_)))
+        {
             self.paste_text_at(ctx, selected, &pasted.replace("\r\n", "\n"));
             return;
         }
@@ -3384,31 +3372,24 @@ impl Shell {
                 || input.consume_key(Modifiers::NONE, Key::Delete)
         });
         if delete {
-            if let Some(tab) = self.active_tab_mut() {
-                let outcome = insert_at(&tab.text, selected, "");
-                editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
-            }
+            self.replace_cross_selection(ctx, selected, "");
             return;
         }
-        let typed: String = ctx.input_mut(|input| {
-            let mut text = String::new();
-            input.events.retain(|event| match event {
-                Event::Text(text_part) => {
-                    text.push_str(text_part);
-                    false
-                }
-                Event::Ime(egui::ImeEvent::Commit(text_part)) => {
-                    text.push_str(text_part);
-                    false
-                }
-                _ => true,
-            });
-            text
-        });
-        if !typed.is_empty()
-            && let Some(tab) = self.active_tab_mut()
-        {
-            let outcome = insert_at(&tab.text, selected, &typed);
+        let typed = take_typed_text(ctx);
+        if !typed.is_empty() {
+            self.replace_cross_selection(ctx, selected, &typed);
+        }
+    }
+
+    /// Replaces the cross-block selection with `insert`, leaving the caret after it.
+    fn replace_cross_selection(
+        &mut self,
+        ctx: &egui::Context,
+        selected: Range<usize>,
+        insert: &str,
+    ) {
+        if let Some(tab) = self.active_tab_mut() {
+            let outcome = insert_at(&tab.text, selected, insert);
             editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
         }
     }
@@ -5672,6 +5653,33 @@ fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Out
         text,
         selection: caret..caret,
     }
+}
+
+/// Removes and returns the first input event matching `predicate`.
+fn take_input_event(ctx: &egui::Context, predicate: impl Fn(&Event) -> bool) -> Option<Event> {
+    ctx.input_mut(|input| {
+        let pos = input.events.iter().position(predicate)?;
+        Some(input.events.remove(pos))
+    })
+}
+
+/// Drains typed text and committed IME input from this frame, in order.
+fn take_typed_text(ctx: &egui::Context) -> String {
+    ctx.input_mut(|input| {
+        let mut text = String::new();
+        input.events.retain(|event| match event {
+            Event::Text(text_part) => {
+                text.push_str(text_part);
+                false
+            }
+            Event::Ime(egui::ImeEvent::Commit(text_part)) => {
+                text.push_str(text_part);
+                false
+            }
+            _ => true,
+        });
+        text
+    })
 }
 
 /// Closing a clean window needs no prompt or save work, so the UI pass that
