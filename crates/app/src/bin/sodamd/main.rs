@@ -900,7 +900,7 @@ fn draw_find_bar(
     replacement: &mut String,
 ) -> FindBarActions {
     let mut actions = FindBarActions::default();
-    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let control = &tokens.control;
     let shown = if view.count == 0 {
         0
     } else {
@@ -915,61 +915,20 @@ fn draw_find_bar(
             style::overlay_frame(tokens, control.space_md).show(ui, |ui| {
                 ui.set_width(layout.bar_width);
                 ui.vertical(|ui| {
-                    actions.close = overlay_header(
-                        ui,
-                        tokens,
-                        if view.replacing {
-                            s.item_replace
-                        } else {
-                            s.item_find
-                        },
-                        s.close,
-                    );
+                    actions.close = find_bar_header(ui, tokens, view, s);
                     ui.add_space(control.space_xs);
                     ui.spacing_mut().item_spacing.x = control.space_xs;
                     ui.horizontal(|ui| {
-                        let field = text_input(
+                        find_bar_input(
                             ui,
                             tokens,
+                            s,
+                            view,
                             query,
-                            TextInputOptions {
-                                id: "find query",
-                                hint: s.find_hint,
-                                width: layout.field_width,
-                                font_size: typography.ui,
-                                leading: Some(icons::search),
-                            },
+                            layout.field_width,
+                            &mut actions,
                         );
-                        if view.focus {
-                            field.request_focus();
-                        }
-                        actions.changed = field.changed();
-                        if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                            if ui.input(|input| input.modifiers.shift) {
-                                actions.prev = true;
-                            } else {
-                                actions.next = true;
-                            }
-                            field.request_focus();
-                        }
-                        let counter_color = if view.count == 0 && !query.is_empty() {
-                            colors.error_text
-                        } else {
-                            colors.text_tertiary
-                        };
-                        ui.add_space(control.space_xs);
-                        ui.label(
-                            RichText::new(&counter)
-                                .font(FontId::new(typography.caption, FontFamily::Monospace))
-                                .color(style::color(counter_color)),
-                        );
-                        vertical_rule(ui, tokens);
-                        if icon_button(ui, tokens, icons::chevron_up).clicked() {
-                            actions.prev = true;
-                        }
-                        if icon_button(ui, tokens, icons::chevron_down).clicked() {
-                            actions.next = true;
-                        }
+                        find_bar_nav(ui, tokens, view, query, &counter, &mut actions);
                     });
                     if view.replacing {
                         find_bar_replace_row(
@@ -986,6 +945,88 @@ fn draw_find_bar(
             });
         });
     actions
+}
+
+fn find_bar_header(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    view: FindBarView,
+    s: &crate::i18n::Strings,
+) -> bool {
+    overlay_header(
+        ui,
+        tokens,
+        if view.replacing {
+            s.item_replace
+        } else {
+            s.item_find
+        },
+        s.close,
+    )
+}
+
+fn find_bar_input(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    view: FindBarView,
+    query: &mut String,
+    field_width: f32,
+    actions: &mut FindBarActions,
+) {
+    let field = text_input(
+        ui,
+        tokens,
+        query,
+        TextInputOptions {
+            id: "find query",
+            hint: s.find_hint,
+            width: field_width,
+            font_size: tokens.typography.ui,
+            leading: Some(icons::search),
+        },
+    );
+    if view.focus {
+        field.request_focus();
+    }
+    actions.changed = field.changed();
+    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+        if ui.input(|input| input.modifiers.shift) {
+            actions.prev = true;
+        } else {
+            actions.next = true;
+        }
+        field.request_focus();
+    }
+}
+
+fn find_bar_nav(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    view: FindBarView,
+    query: &str,
+    counter: &str,
+    actions: &mut FindBarActions,
+) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let counter_color = if view.count == 0 && !query.is_empty() {
+        colors.error_text
+    } else {
+        colors.text_tertiary
+    };
+    ui.add_space(control.space_xs);
+    ui.label(
+        RichText::new(counter)
+            .font(FontId::new(typography.caption, FontFamily::Monospace))
+            .color(style::color(counter_color)),
+    );
+    vertical_rule(ui, tokens);
+    if icon_button(ui, tokens, icons::chevron_up).clicked() {
+        actions.prev = true;
+    }
+    if icon_button(ui, tokens, icons::chevron_down).clicked() {
+        actions.next = true;
+    }
 }
 
 /// The command palette: every command, filtered by what was typed.
