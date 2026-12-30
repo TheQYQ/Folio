@@ -6,9 +6,9 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -78,28 +78,68 @@ fn temp_stream_path(tag: &str) -> PathBuf {
     ))
 }
 
+struct CaptureFiles {
+    stdout: PathBuf,
+    stderr: PathBuf,
+}
+
+impl Drop for CaptureFiles {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.stdout);
+        let _ = fs::remove_file(&self.stderr);
+    }
+}
+
+fn io_failure(message: String) -> ProcessOutput {
+    ProcessOutput {
+        io_error: Some(message),
+        ..Default::default()
+    }
+}
+
 fn run_system(spec: &CommandSpec<'_>) -> ProcessOutput {
-    let stdout_path = temp_stream_path("stdout");
-    let stderr_path = temp_stream_path("stderr");
-    let stdout = match File::create(&stdout_path) {
+    let captures = CaptureFiles {
+        stdout: temp_stream_path("stdout"),
+        stderr: temp_stream_path("stderr"),
+    };
+    let stdout = match File::create(&captures.stdout) {
         Ok(file) => file,
+        Err(error) => return io_failure(format!("cannot create stdout capture: {error}")),
+    };
+    let stderr = match File::create(&captures.stderr) {
+        Ok(file) => file,
+        Err(error) => return io_failure(format!("cannot create stderr capture: {error}")),
+    };
+    let mut command = build_command(spec, stdout, stderr);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
         Err(error) => {
-            return ProcessOutput {
-                io_error: Some(format!("cannot create stdout capture: {error}")),
-                ..Default::default()
-            };
+            return io_failure(format!("cannot start {}: {error}", spec.program.display()));
         }
     };
-    let stderr = match File::create(&stderr_path) {
-        Ok(file) => file,
+    let (code, timed_out) = match wait_for_command(&mut child, spec.timeout) {
+        Ok(outcome) => outcome,
         Err(error) => {
-            let _ = fs::remove_file(&stdout_path);
-            return ProcessOutput {
-                io_error: Some(format!("cannot create stderr capture: {error}")),
-                ..Default::default()
-            };
+            let _ = child.kill();
+            let _ = child.wait();
+            return io_failure(format!(
+                "cannot wait for {}: {error}",
+                spec.program.display()
+            ));
         }
     };
+    let stdout = read_tail(&captures.stdout, MAX_OUTPUT_BYTES);
+    let stderr = read_tail(&captures.stderr, MAX_OUTPUT_BYTES);
+    ProcessOutput {
+        code,
+        timed_out,
+        stdout,
+        stderr,
+        io_error: None,
+    }
+}
+
+fn build_command(spec: &CommandSpec<'_>, stdout: File, stderr: File) -> Command {
     let mut command = Command::new(spec.program);
     command
         .args(spec.args)
@@ -116,62 +156,23 @@ fn run_system(spec: &CommandSpec<'_>) -> ProcessOutput {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = fs::remove_file(&stdout_path);
-            let _ = fs::remove_file(&stderr_path);
-            return ProcessOutput {
-                io_error: Some(format!("cannot start {}: {error}", spec.program.display())),
-                ..Default::default()
-            };
-        }
-    };
+    command
+}
+
+fn wait_for_command(child: &mut Child, timeout: Duration) -> io::Result<(Option<i32>, bool)> {
     let started = Instant::now();
-    let mut timed_out = false;
-    let mut code = None;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                code = status.code();
-                break;
-            }
-            Ok(None) => {
-                if started.elapsed() >= spec.timeout {
-                    timed_out = true;
-                    kill_tree(&mut child);
-                    if let Ok(status) = child.wait() {
-                        code = status.code();
-                    }
-                    break;
+        match child.try_wait()? {
+            Some(status) => return Ok((status.code(), false)),
+            None => {
+                if started.elapsed() >= timeout {
+                    kill_tree(child);
+                    let code = child.wait().ok().and_then(|status| status.code());
+                    return Ok((code, true));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = fs::remove_file(&stdout_path);
-                let _ = fs::remove_file(&stderr_path);
-                return ProcessOutput {
-                    io_error: Some(format!(
-                        "cannot wait for {}: {error}",
-                        spec.program.display()
-                    )),
-                    ..Default::default()
-                };
-            }
         }
-    }
-    let stdout = read_tail(&stdout_path, MAX_OUTPUT_BYTES);
-    let stderr = read_tail(&stderr_path, MAX_OUTPUT_BYTES);
-    let _ = fs::remove_file(&stdout_path);
-    let _ = fs::remove_file(&stderr_path);
-    ProcessOutput {
-        code,
-        timed_out,
-        stdout,
-        stderr,
-        io_error: None,
     }
 }
 

@@ -8,7 +8,7 @@ use eframe::egui::{
     RichText, Rounding, Sense, Stroke, TextFormat, Ui, UiBuilder, ViewportCommand,
 };
 use sodamd_document::outline::Heading;
-use sodamd_theme::Tokens;
+use sodamd_theme::{Rgba8, Tokens};
 
 use super::{fonts, icons, style, tabs::TreeEntry};
 
@@ -1062,40 +1062,19 @@ pub(crate) fn tree_row(
     let painter = ui.painter();
     row_surface(painter, rect, active_t, hover_t, tokens);
     let base_x = rect.left() + control.space_lg + entry.depth as f32 * control.space_md;
-    let cy = rect.center().y;
     let ink = colors
         .text_secondary
         .mix(colors.text, hover_t)
         .mix(colors.accent_text, active_t);
-    let icon_color = style::color(ink);
-    let text_left = if entry.dir {
-        let chevron_color = style::color(colors.text_muted.mix(colors.text_secondary, hover_t));
-        icons::chevron_disclosure(
-            painter,
-            egui::pos2(base_x, cy),
-            entry.expanded,
-            chevron_color,
-        );
-        let folder_pos = egui::pos2(base_x + control.space_md, cy);
-        icons::folder(painter, folder_pos, entry.expanded, icon_color);
-        folder_pos.x + control.space_md
-    } else {
-        let markdown = entry
-            .path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
-            });
-        let accent = style::color(if selected {
-            colors.accent_text
-        } else {
-            colors.accent
-        });
-        let file_pos = egui::pos2(base_x + control.space_md, cy);
-        icons::file(painter, file_pos, icon_color, markdown.then_some(accent));
-        file_pos.x + control.space_md
-    };
+    let text_left = tree_row_leading(
+        painter,
+        entry,
+        egui::pos2(base_x, rect.center().y),
+        selected,
+        hover_t,
+        ink,
+        tokens,
+    );
     let name = entry
         .path
         .file_name()
@@ -1134,6 +1113,42 @@ pub(crate) fn tree_row(
         response.on_hover_text(name.into_owned())
     } else {
         response
+    }
+}
+
+fn tree_row_leading(
+    painter: &Painter,
+    entry: &TreeEntry,
+    anchor: Pos2,
+    selected: bool,
+    hover_t: f32,
+    ink: Rgba8,
+    tokens: &Tokens,
+) -> f32 {
+    let (control, colors) = (&tokens.control, &tokens.colors);
+    let icon_color = style::color(ink);
+    if entry.dir {
+        let chevron_color = style::color(colors.text_muted.mix(colors.text_secondary, hover_t));
+        icons::chevron_disclosure(painter, anchor, entry.expanded, chevron_color);
+        let folder_pos = egui::pos2(anchor.x + control.space_md, anchor.y);
+        icons::folder(painter, folder_pos, entry.expanded, icon_color);
+        folder_pos.x + control.space_md
+    } else {
+        let markdown = entry
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
+            });
+        let accent = style::color(if selected {
+            colors.accent_text
+        } else {
+            colors.accent
+        });
+        let file_pos = egui::pos2(anchor.x + control.space_md, anchor.y);
+        icons::file(painter, file_pos, icon_color, markdown.then_some(accent));
+        file_pos.x + control.space_md
     }
 }
 

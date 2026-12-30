@@ -9,7 +9,7 @@ use std::ops::Range;
 use eframe::egui::epaint::text::{Glyph, Row};
 use eframe::egui::text::CCursor;
 use eframe::egui::{
-    Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Rounding, Stroke, Ui, vec2,
+    Align2, Color32, FontId, Galley, Id, Painter, Pos2, Rect, Response, Rounding, Stroke, Ui, vec2,
 };
 use sodamd_theme::Tokens;
 
@@ -1203,19 +1203,47 @@ fn code_language_chip(
     }
     let lang_id = scope.with(("code-lang", block.range.start));
     let popup_id = scope.with(("code-lang-popup", block.range.start));
-    let lang_resp = ui
-        .interact(chip, lang_id, eframe::egui::Sense::click())
+    let lang_resp = code_language_button(
+        ui,
+        chip,
+        font,
+        tokens,
+        display,
+        lang_hint,
+        (lang_id, popup_id),
+    );
+    code_language_popup(
+        ui,
+        &lang_resp,
+        popup_id,
+        block.range.start,
+        current_lang,
+        plain_label,
+    )
+}
+
+fn code_language_button(
+    ui: &mut Ui,
+    chip: Rect,
+    font: &FontId,
+    tokens: &Tokens,
+    display: &str,
+    hover_text: &str,
+    ids: (Id, Id),
+) -> Response {
+    let response = ui
+        .interact(chip, ids.0, eframe::egui::Sense::click())
         .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
-        .on_hover_text(lang_hint);
-    let bg = if lang_resp.hovered() {
+        .on_hover_text(hover_text);
+    let bg = if response.hovered() {
         style::color(tokens.colors.surface_alt)
     } else {
         style::color(tokens.colors.inline_code_bg)
     };
-    let fg = if lang_resp.hovered() {
+    let fg = if response.hovered() {
         style::color(tokens.colors.text)
     } else {
-        color
+        style::color(tokens.colors.text_muted)
     };
     ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
     ui.painter().text(
@@ -1225,14 +1253,25 @@ fn code_language_chip(
         font.clone(),
         fg,
     );
-    if lang_resp.clicked() {
-        ui.memory_mut(|memory| memory.toggle_popup(popup_id));
+    if response.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(ids.1));
     }
+    response
+}
+
+fn code_language_popup(
+    ui: &mut Ui,
+    lang_resp: &Response,
+    popup_id: Id,
+    block_start: usize,
+    current_lang: &str,
+    plain_label: &str,
+) -> Option<(usize, String)> {
     let mut chosen = None;
     eframe::egui::popup_below_widget(
         ui,
         popup_id,
-        &lang_resp,
+        lang_resp,
         eframe::egui::PopupCloseBehavior::CloseOnClick,
         |ui| {
             ui.set_min_width(132.0);
@@ -1248,7 +1287,7 @@ fn code_language_chip(
                         };
                         let selected = current_lang.eq_ignore_ascii_case(candidate);
                         if ui.selectable_label(selected, label).clicked() {
-                            chosen = Some((block.range.start, candidate.to_owned()));
+                            chosen = Some((block_start, candidate.to_owned()));
                         }
                     }
                 });

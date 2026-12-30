@@ -1140,51 +1140,70 @@ fn cell_text(
             if source.start < cell.reveal.end && cell.reveal.start < source.end {
                 continue;
             }
-            // Only rendered math keeps its spans here: markers must stay
-            // visible when parsing failed or when the formula is left as
-            // source.
-            for keep in spans {
-                if source.start <= keep.range.start && keep.range.end <= source.end {
-                    cell.spans.push(cell_span(keep));
-                }
-            }
-            if multiline {
-                let mut offset = source.start;
-                let mut first = true;
-                while offset <= source.end {
-                    let newline = text[offset..source.end].find('\n');
-                    let raw_end = newline.map_or(source.end, |at| offset + at);
-                    let line_end = if raw_end > offset && text.as_bytes()[raw_end - 1] == b'\r' {
-                        raw_end - 1
-                    } else {
-                        raw_end
-                    };
-                    cell.rows.push(layout::Reserve {
-                        source: offset..line_end,
-                        size: if first {
-                            Vec2::new(0.0, layout.size.y)
-                        } else {
-                            Vec2::ZERO
-                        },
-                    });
-                    first = false;
-                    let Some(_) = newline else {
-                        break;
-                    };
-                    offset = raw_end + 1;
-                }
-            } else {
-                cell.rows.push(layout::Reserve {
-                    source: source.clone(),
-                    size: Vec2::new(layout.size.x, layout.size.y),
-                });
-            }
-            cell.formulas.push(CellFormula { source, layout });
+            add_cell_formula(&mut cell, text, spans, source, multiline, layout);
         } else if renders_in_cell(&span.style) {
             cell.spans.push(cell_span(span));
         }
     }
     cell
+}
+
+fn add_cell_formula(
+    cell: &mut CellText,
+    text: &str,
+    spans: &[markdown::Span],
+    source: Range<usize>,
+    multiline: bool,
+    layout: math::MathLayout,
+) {
+    // Only rendered math keeps its spans here: markers must stay visible when
+    // parsing failed or when the formula is left as source.
+    for keep in spans {
+        if source.start <= keep.range.start && keep.range.end <= source.end {
+            cell.spans.push(cell_span(keep));
+        }
+    }
+    if multiline {
+        reserve_formula_lines(text, &source, &layout, &mut cell.rows);
+    } else {
+        cell.rows.push(layout::Reserve {
+            source: source.clone(),
+            size: Vec2::new(layout.size.x, layout.size.y),
+        });
+    }
+    cell.formulas.push(CellFormula { source, layout });
+}
+
+fn reserve_formula_lines(
+    text: &str,
+    source: &Range<usize>,
+    layout: &math::MathLayout,
+    rows: &mut Vec<layout::Reserve>,
+) {
+    let mut offset = source.start;
+    let mut first = true;
+    while offset <= source.end {
+        let newline = text[offset..source.end].find('\n');
+        let raw_end = newline.map_or(source.end, |at| offset + at);
+        let line_end = if raw_end > offset && text.as_bytes()[raw_end - 1] == b'\r' {
+            raw_end - 1
+        } else {
+            raw_end
+        };
+        rows.push(layout::Reserve {
+            source: offset..line_end,
+            size: if first {
+                Vec2::new(0.0, layout.size.y)
+            } else {
+                Vec2::ZERO
+            },
+        });
+        first = false;
+        let Some(_) = newline else {
+            break;
+        };
+        offset = raw_end + 1;
+    }
 }
 
 /// Whether a multi-line source is a fenced display formula: its first and last
