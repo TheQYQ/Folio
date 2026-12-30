@@ -1325,6 +1325,34 @@ impl SheetLayout {
     }
 }
 
+fn prepare_blank(
+    mut prefs: sodamd_config::Preferences,
+) -> (sodamd_config::Preferences, Tokens, tex::service::TexConfig) {
+    prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
+    prefs.font_size = clamp_font_size(prefs.font_size);
+    prefs.line_height = clamp_pref_line_height(prefs.line_height);
+    prefs.content_width = clamp_pref_content_width(prefs.content_width);
+    let theme_name = sodamd_theme::canonical_theme_name(&prefs.theme);
+    prefs.theme = theme_name.to_owned();
+    let tokens = Tokens::preset(theme_name).unwrap_or_else(Tokens::light);
+    let tex_config = tex::service::TexConfig {
+        enabled: prefs.latex_enabled,
+        bin_dir: prefs.texlive_bin_dir.clone(),
+        preamble: prefs.latex_preamble.clone(),
+        document_engine: prefs.latex_document_engine.clone(),
+    };
+    (prefs, tokens, tex_config)
+}
+
+fn new_recovery_name() -> String {
+    tabs::instance_snapshot_name(
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    )
+}
+
 impl Shell {
     fn new(prefs: sodamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
@@ -1355,24 +1383,12 @@ impl Shell {
     }
 
     /// A fresh shell with no documents; [`Shell::new`] restores the session.
-    fn blank(mut prefs: sodamd_config::Preferences) -> Self {
-        prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
-        prefs.font_size = clamp_font_size(prefs.font_size);
-        prefs.line_height = clamp_pref_line_height(prefs.line_height);
-        prefs.content_width = clamp_pref_content_width(prefs.content_width);
-        let theme_name = sodamd_theme::canonical_theme_name(&prefs.theme);
-        prefs.theme = theme_name.to_owned();
-        let tokens = Tokens::preset(theme_name).unwrap_or_else(Tokens::light);
+    fn blank(prefs: sodamd_config::Preferences) -> Self {
+        let (prefs, tokens, tex_config) = prepare_blank(prefs);
         let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
         let (bg_tx, bg_rx) = mpsc::channel();
-        let tex_config = tex::service::TexConfig {
-            enabled: prefs.latex_enabled,
-            bin_dir: prefs.texlive_bin_dir.clone(),
-            preamble: prefs.latex_preamble.clone(),
-            document_engine: prefs.latex_document_engine.clone(),
-        };
         Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
@@ -1434,12 +1450,7 @@ impl Shell {
             recovered: Vec::new(),
             recovered_files: Vec::new(),
             recovered_legacy: false,
-            recovery_name: tabs::instance_snapshot_name(
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos() as u64),
-            ),
+            recovery_name: new_recovery_name(),
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
             backup_state: BackupState::default(),
@@ -5301,87 +5312,125 @@ impl Shell {
                     Stroke::new(control.border_width, style::color(colors.border)),
                 );
                 let controls = layout.window_button_width * 3.0;
-                let mut menus = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt("menu items")
-                        .max_rect(Rect::from_min_max(
-                            egui::pos2(rect.left() + control.space_md, rect.top()),
-                            egui::pos2(rect.right() - controls, rect.bottom()),
-                        ))
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                // The bar's own buttons are quiet at rest, rounded on hover.
-                let style = menus.style_mut();
-                let item_rounding = Rounding::same(control.radius_small);
-                style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-                style.visuals.widgets.hovered.weak_bg_fill = style::color(colors.surface_alt);
-                style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-                style.visuals.widgets.hovered.rounding = item_rounding;
-                style.visuals.widgets.active.weak_bg_fill = style::color(colors.surface_alt);
-                style.visuals.widgets.active.bg_stroke = Stroke::NONE;
-                style.visuals.widgets.active.rounding = item_rounding;
-                style.visuals.widgets.open = style.visuals.widgets.hovered;
-                menus.spacing_mut().item_spacing.x = 2.0;
-                menus.spacing_mut().button_padding = egui::vec2(10.0, control.space_xs);
-                self.menu_bar(&mut menus);
-
-                let mut chrome = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt("window controls")
-                        .max_rect(Rect::from_min_max(
-                            egui::pos2(rect.right() - controls, rect.top()),
-                            rect.max,
-                        ))
-                        .layout(Layout::right_to_left(Align::Center)),
-                );
-                // The controls sit shoulder to shoulder, the way the system
-                // title bar had them.
-                chrome.spacing_mut().item_spacing.x = 0.0;
-                let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
-                window_buttons(&mut chrome, tokens, maximized);
-
-                let ppp = ctx.pixels_per_point();
-                let caption_left = menus.min_rect().right().min(rect.right() - controls);
-                let caption_right = rect.right() - controls;
+                let caption_left = self.menubar_menus(ui, rect, tokens, controls);
+                let maximized = self.menubar_window_controls(ctx, ui, rect, tokens, controls);
                 let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                chrome::update_metrics(chrome::TitleBarMetrics {
-                    menubar_height: (layout.menubar_height * ppp).round() as i32,
-                    caption_left: (caption_left * ppp).round() as i32,
-                    caption_right: (caption_right * ppp).round() as i32,
-                    resize_border: (layout.resize_edge * ppp).round().max(6.0) as i32,
-                    disable_caption: self.modal_open()
-                        || self.palette.open
-                        || self.editor_menu.is_some()
-                        || ctx.memory(|m| m.any_popup_open()),
-                    fullscreen,
-                });
-
-                // What the menus left free drags the window when native
-                // `WM_NCHITTEST` caption handling is not active.
-                if !cfg!(windows) || !self.chrome_applied {
-                    let handle = Rect::from_min_max(
-                        egui::pos2(caption_left, rect.top()),
-                        egui::pos2(caption_right, rect.bottom()),
-                    );
-                    let drag =
-                        ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
-                    // A double click fills the window, the way the system title
-                    // bar used to. egui counts clicks by time alone, so the
-                    // pointer has to be over the handle to mean it.
-                    if ctx.input(|i| {
-                        i.pointer
-                            .button_double_clicked(egui::PointerButton::Primary)
-                    }) && handle
-                        .contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
-                    {
-                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                    }
-                    if drag.drag_started() {
-                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    }
-                }
+                self.menubar_metrics(ctx, rect, tokens, caption_left, controls, fullscreen);
+                self.menubar_drag(ctx, ui, rect, caption_left, controls, maximized);
             });
+    }
+
+    fn menubar_menus(&mut self, ui: &mut Ui, rect: Rect, tokens: &Tokens, controls: f32) -> f32 {
+        let (colors, control) = (&tokens.colors, &tokens.control);
+        let mut menus = ui.new_child(
+            UiBuilder::new()
+                .id_salt("menu items")
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(rect.left() + control.space_md, rect.top()),
+                    egui::pos2(rect.right() - controls, rect.bottom()),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        // The bar's own buttons are quiet at rest, rounded on hover.
+        let style = menus.style_mut();
+        let item_rounding = Rounding::same(control.radius_small);
+        style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.hovered.weak_bg_fill = style::color(colors.surface_alt);
+        style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.hovered.rounding = item_rounding;
+        style.visuals.widgets.active.weak_bg_fill = style::color(colors.surface_alt);
+        style.visuals.widgets.active.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.active.rounding = item_rounding;
+        style.visuals.widgets.open = style.visuals.widgets.hovered;
+        menus.spacing_mut().item_spacing.x = 2.0;
+        menus.spacing_mut().button_padding = egui::vec2(10.0, control.space_xs);
+        self.menu_bar(&mut menus);
+        menus.min_rect().right().min(rect.right() - controls)
+    }
+
+    fn menubar_window_controls(
+        &self,
+        ctx: &egui::Context,
+        ui: &mut Ui,
+        rect: Rect,
+        tokens: &Tokens,
+        controls: f32,
+    ) -> bool {
+        let mut chrome = ui.new_child(
+            UiBuilder::new()
+                .id_salt("window controls")
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(rect.right() - controls, rect.top()),
+                    rect.max,
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        // The controls sit shoulder to shoulder, the way the system
+        // title bar had them.
+        chrome.spacing_mut().item_spacing.x = 0.0;
+        let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+        window_buttons(&mut chrome, tokens, maximized);
+        maximized
+    }
+
+    fn menubar_metrics(
+        &self,
+        ctx: &egui::Context,
+        rect: Rect,
+        tokens: &Tokens,
+        caption_left: f32,
+        controls: f32,
+        fullscreen: bool,
+    ) {
+        let layout = &tokens.layout;
+        let ppp = ctx.pixels_per_point();
+        let caption_right = rect.right() - controls;
+        chrome::update_metrics(chrome::TitleBarMetrics {
+            menubar_height: (layout.menubar_height * ppp).round() as i32,
+            caption_left: (caption_left * ppp).round() as i32,
+            caption_right: (caption_right * ppp).round() as i32,
+            resize_border: (layout.resize_edge * ppp).round().max(6.0) as i32,
+            disable_caption: self.modal_open()
+                || self.palette.open
+                || self.editor_menu.is_some()
+                || ctx.memory(|m| m.any_popup_open()),
+            fullscreen,
+        });
+    }
+
+    fn menubar_drag(
+        &self,
+        ctx: &egui::Context,
+        ui: &mut Ui,
+        rect: Rect,
+        caption_left: f32,
+        controls: f32,
+        maximized: bool,
+    ) {
+        // What the menus left free drags the window when native
+        // `WM_NCHITTEST` caption handling is not active.
+        if cfg!(windows) && self.chrome_applied {
+            return;
+        }
+        let handle = Rect::from_min_max(
+            egui::pos2(caption_left, rect.top()),
+            egui::pos2(rect.right() - controls, rect.bottom()),
+        );
+        let drag = ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
+        // A double click fills the window, the way the system title
+        // bar used to. egui counts clicks by time alone, so the
+        // pointer has to be over the handle to mean it.
+        if ctx.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+        }) && handle.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        }
+        if drag.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
     }
 
     fn draw_footer_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
@@ -9108,6 +9157,42 @@ mod tests {
         ));
         shell.record_backup_result(Ok(()));
         assert!(matches!(shell.backup_state, BackupState::Ok));
+    }
+
+    #[test]
+    fn menu_bar_renders_without_a_window() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let (mut shell, _) = shell_with_tab(91, "hello");
+        let tokens = sodamd_theme::Tokens::light();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            shell.draw_menubar_panel(ctx, &tokens);
+        });
+    }
+
+    #[test]
+    fn edit_menu_renders_every_action_group() {
+        let ctx = egui::Context::default();
+        let (mut shell, _) = shell_with_tab(92, "hello");
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = menus::test_menu_frame(ui, |ui| menus::test_edit_menu(&mut shell, ui));
+            });
+        });
     }
 
     #[test]

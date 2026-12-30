@@ -260,6 +260,49 @@ struct MacroDef {
     body: String,
 }
 
+struct EnvCapture {
+    rows: Vec<Vec<String>>,
+    row: Vec<String>,
+    row_gaps: Vec<f32>,
+    cell_start: usize,
+    brace_depth: usize,
+    nested: Vec<String>,
+}
+
+impl EnvCapture {
+    fn new(cell_start: usize) -> Self {
+        Self {
+            rows: Vec::new(),
+            row: Vec::new(),
+            row_gaps: Vec::new(),
+            cell_start,
+            brace_depth: 0,
+            nested: Vec::new(),
+        }
+    }
+
+    fn push_cell(&mut self, chars: &[char], end: usize) {
+        self.row.push(chars[self.cell_start..end].iter().collect());
+    }
+
+    fn finish_row(&mut self) {
+        self.rows.push(std::mem::take(&mut self.row));
+    }
+
+    fn finish_last_cell(&mut self, chars: &[char], end: usize) {
+        let cell: String = chars[self.cell_start..end].iter().collect();
+        if !(cell.trim().is_empty() && self.row.is_empty() && !self.rows.is_empty()) {
+            self.row.push(cell);
+            self.finish_row();
+        }
+    }
+}
+
+enum EnvironmentStep {
+    Continue,
+    Done(Vec<Vec<String>>, Vec<f32>),
+}
+
 struct Parser {
     chars: Vec<char>,
     at: usize,
@@ -802,81 +845,108 @@ impl Parser {
     /// Splits an environment body at top-level `&` and `\\`, leaving nested
     /// environments and brace groups alone.
     fn collect_environment(&mut self, name: &str) -> Option<(Vec<Vec<String>>, Vec<f32>)> {
-        let mut rows: Vec<Vec<String>> = Vec::new();
-        let mut row: Vec<String> = Vec::new();
-        let mut row_gaps: Vec<f32> = Vec::new();
-        let mut cell_start = self.at;
-        let mut brace_depth = 0usize;
-        let mut nested: Vec<String> = Vec::new();
+        let mut state = EnvCapture::new(self.at);
         loop {
             let pos = self.at;
             let c = *self.chars.get(pos)?;
             match c {
                 '\\' => {
                     let (command, after) = command_at(&self.chars, pos);
-                    if command == "begin" || command == "end" {
-                        self.at = after;
-                        let raw = self.read_raw_group()?;
-                        let nested_name = raw.trim().to_owned();
-                        if command == "begin" {
-                            nested.push(nested_name);
-                            continue;
-                        }
-                        match nested.pop() {
-                            Some(open) if open == nested_name => continue,
-                            Some(_) => return None,
-                            None => {
-                                if nested_name != name || brace_depth != 0 {
-                                    return None;
-                                }
-                                let cell: String = self.chars[cell_start..pos].iter().collect();
-                                if !(cell.trim().is_empty() && row.is_empty() && !rows.is_empty()) {
-                                    row.push(cell);
-                                    rows.push(std::mem::take(&mut row));
-                                }
-                                return Some((rows, row_gaps));
-                            }
-                        }
+                    match self.environment_control(&mut state, &command, pos, after, name)? {
+                        EnvironmentStep::Continue => continue,
+                        EnvironmentStep::Done(rows, row_gaps) => return Some((rows, row_gaps)),
                     }
-                    if command == "\\" && brace_depth == 0 && nested.is_empty() {
-                        let cell: String = self.chars[cell_start..pos].iter().collect();
-                        row.push(cell);
-                        rows.push(std::mem::take(&mut row));
-                        self.at = after;
-                        self.skip_spaces();
-                        if self.peek() == Some('*') {
-                            self.at += 1;
-                            self.skip_spaces();
-                        }
-                        let mut extra = 0.0;
-                        if self.peek() == Some('[') {
-                            let raw = self.take_raw_delimited('[', ']')?;
-                            extra = parse_row_gap(&raw)?;
-                        }
-                        row_gaps.push(extra);
-                        cell_start = self.at;
-                        continue;
-                    }
-                    self.at = after;
-                    continue;
                 }
                 '{' => {
-                    brace_depth += 1;
+                    state.brace_depth += 1;
                     self.at += 1;
                 }
                 '}' => {
-                    brace_depth = brace_depth.checked_sub(1)?;
+                    state.brace_depth = state.brace_depth.checked_sub(1)?;
                     self.at += 1;
                 }
-                '&' if brace_depth == 0 && nested.is_empty() => {
-                    let cell: String = self.chars[cell_start..pos].iter().collect();
-                    row.push(cell);
+                '&' if state.brace_depth == 0 && state.nested.is_empty() => {
+                    state.push_cell(&self.chars, pos);
                     self.at += 1;
-                    cell_start = self.at;
+                    state.cell_start = self.at;
                 }
                 _ => self.at += 1,
             }
         }
+    }
+
+    fn environment_control(
+        &mut self,
+        state: &mut EnvCapture,
+        command: &str,
+        pos: usize,
+        after: usize,
+        name: &str,
+    ) -> Option<EnvironmentStep> {
+        if command == "begin" || command == "end" {
+            return self.environment_boundary(state, command, pos, after, name);
+        }
+        if command == "\\" && state.brace_depth == 0 && state.nested.is_empty() {
+            self.environment_row_break(state, pos, after)?;
+        } else {
+            self.at = after;
+        }
+        Some(EnvironmentStep::Continue)
+    }
+
+    fn environment_boundary(
+        &mut self,
+        state: &mut EnvCapture,
+        command: &str,
+        pos: usize,
+        after: usize,
+        name: &str,
+    ) -> Option<EnvironmentStep> {
+        self.at = after;
+        let raw = self.read_raw_group()?;
+        let nested_name = raw.trim().to_owned();
+        if command == "begin" {
+            state.nested.push(nested_name);
+            return Some(EnvironmentStep::Continue);
+        }
+        match state.nested.pop() {
+            Some(open) if open == nested_name => Some(EnvironmentStep::Continue),
+            Some(_) => None,
+            None => {
+                if nested_name != name || state.brace_depth != 0 {
+                    return None;
+                }
+                state.finish_last_cell(&self.chars, pos);
+                Some(EnvironmentStep::Done(
+                    std::mem::take(&mut state.rows),
+                    std::mem::take(&mut state.row_gaps),
+                ))
+            }
+        }
+    }
+
+    fn environment_row_break(
+        &mut self,
+        state: &mut EnvCapture,
+        pos: usize,
+        after: usize,
+    ) -> Option<()> {
+        state.push_cell(&self.chars, pos);
+        state.finish_row();
+        self.at = after;
+        self.skip_spaces();
+        if self.peek() == Some('*') {
+            self.at += 1;
+            self.skip_spaces();
+        }
+        let mut extra = 0.0;
+        if self.peek() == Some('[') {
+            let raw = self.take_raw_delimited('[', ']')?;
+            extra = parse_row_gap(&raw)?;
+        }
+        state.row_gaps.push(extra);
+        state.cell_start = self.at;
+        Some(())
     }
 
     /// A character outside a command: digits join, letters are identifiers.

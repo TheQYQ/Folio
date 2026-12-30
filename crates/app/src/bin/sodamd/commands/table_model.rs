@@ -372,12 +372,11 @@ fn thematic_break_row(content: &str) -> bool {
     false
 }
 
-fn parse_row_meta(
-    text: &str,
+fn row_content<'a>(
+    text: &'a str,
     line: &SourceLine,
     container_indent: usize,
-    require_pipe: bool,
-) -> Option<(TableRow, bool, bool, usize)> {
+) -> Option<(&'a str, usize, bool)> {
     let source = &text[line.start..line.end];
     if source.starts_with('\t') {
         return None;
@@ -396,43 +395,31 @@ fn parse_row_meta(
     if atx_heading_row(content) {
         return None;
     }
-    let pipes: Vec<usize> = content
+    Some((content, container_indent + prefix, list_marker))
+}
+
+fn unescaped_pipes(content: &str) -> Vec<usize> {
+    content
         .char_indices()
         .filter(|(index, ch)| *ch == '|' && !pipe_is_escaped(content, *index))
         .map(|(index, _)| index)
-        .collect();
-    let base = line.start + container_indent + prefix;
-    if pipes.is_empty() {
-        if require_pipe || content.trim().is_empty() {
-            return None;
-        }
-        return Some((
-            TableRow {
-                range: line.start..line.end,
-                cells: vec![cell_at(text, base, line.end)],
-            },
-            false,
-            list_marker,
-            container_indent + prefix,
-        ));
-    }
-    let heavy = content.trim_start().starts_with('|');
-    let leading_outer = pipes
-        .first()
-        .is_some_and(|pipe| content[..*pipe].trim().is_empty());
-    let trailing_outer = pipes
-        .last()
-        .is_some_and(|pipe| content[*pipe + 1..].trim().is_empty());
-    if pipes.len() == 1 && leading_outer && trailing_outer {
-        return None;
-    }
+        .collect()
+}
+
+fn split_row_cells(
+    text: &str,
+    line: &SourceLine,
+    base: usize,
+    pipes: &[usize],
+    leading_outer: bool,
+    trailing_outer: bool,
+) -> Vec<TableCell> {
     let first_separator = usize::from(leading_outer);
     let last_separator = if trailing_outer {
         pipes.len().saturating_sub(1)
     } else {
         pipes.len()
     };
-
     let mut cells = Vec::new();
     let mut content_start = if leading_outer {
         base + pipes[0] + 1
@@ -450,6 +437,43 @@ fn parse_row_meta(
         line.end
     };
     cells.push(cell_at(text, content_start, final_end));
+    cells
+}
+
+fn parse_row_meta(
+    text: &str,
+    line: &SourceLine,
+    container_indent: usize,
+    require_pipe: bool,
+) -> Option<(TableRow, bool, bool, usize)> {
+    let (content, prefix, list_marker) = row_content(text, line, container_indent)?;
+    let pipes = unescaped_pipes(content);
+    let base = line.start + prefix;
+    if pipes.is_empty() {
+        if require_pipe || content.trim().is_empty() {
+            return None;
+        }
+        return Some((
+            TableRow {
+                range: line.start..line.end,
+                cells: vec![cell_at(text, base, line.end)],
+            },
+            false,
+            list_marker,
+            prefix,
+        ));
+    }
+    let heavy = content.trim_start().starts_with('|');
+    let leading_outer = pipes
+        .first()
+        .is_some_and(|pipe| content[..*pipe].trim().is_empty());
+    let trailing_outer = pipes
+        .last()
+        .is_some_and(|pipe| content[*pipe + 1..].trim().is_empty());
+    if pipes.len() == 1 && leading_outer && trailing_outer {
+        return None;
+    }
+    let cells = split_row_cells(text, line, base, &pipes, leading_outer, trailing_outer);
 
     Some((
         TableRow {
@@ -458,7 +482,7 @@ fn parse_row_meta(
         },
         heavy,
         list_marker,
-        container_indent + prefix,
+        prefix,
     ))
 }
 
