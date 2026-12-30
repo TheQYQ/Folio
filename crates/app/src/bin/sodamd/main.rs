@@ -1325,6 +1325,34 @@ impl SheetLayout {
     }
 }
 
+fn prepare_blank(
+    mut prefs: sodamd_config::Preferences,
+) -> (sodamd_config::Preferences, Tokens, tex::service::TexConfig) {
+    prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
+    prefs.font_size = clamp_font_size(prefs.font_size);
+    prefs.line_height = clamp_pref_line_height(prefs.line_height);
+    prefs.content_width = clamp_pref_content_width(prefs.content_width);
+    let theme_name = sodamd_theme::canonical_theme_name(&prefs.theme);
+    prefs.theme = theme_name.to_owned();
+    let tokens = Tokens::preset(theme_name).unwrap_or_else(Tokens::light);
+    let tex_config = tex::service::TexConfig {
+        enabled: prefs.latex_enabled,
+        bin_dir: prefs.texlive_bin_dir.clone(),
+        preamble: prefs.latex_preamble.clone(),
+        document_engine: prefs.latex_document_engine.clone(),
+    };
+    (prefs, tokens, tex_config)
+}
+
+fn new_recovery_name() -> String {
+    tabs::instance_snapshot_name(
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    )
+}
+
 impl Shell {
     fn new(prefs: sodamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
@@ -1355,24 +1383,12 @@ impl Shell {
     }
 
     /// A fresh shell with no documents; [`Shell::new`] restores the session.
-    fn blank(mut prefs: sodamd_config::Preferences) -> Self {
-        prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
-        prefs.font_size = clamp_font_size(prefs.font_size);
-        prefs.line_height = clamp_pref_line_height(prefs.line_height);
-        prefs.content_width = clamp_pref_content_width(prefs.content_width);
-        let theme_name = sodamd_theme::canonical_theme_name(&prefs.theme);
-        prefs.theme = theme_name.to_owned();
-        let tokens = Tokens::preset(theme_name).unwrap_or_else(Tokens::light);
+    fn blank(prefs: sodamd_config::Preferences) -> Self {
+        let (prefs, tokens, tex_config) = prepare_blank(prefs);
         let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
         let (bg_tx, bg_rx) = mpsc::channel();
-        let tex_config = tex::service::TexConfig {
-            enabled: prefs.latex_enabled,
-            bin_dir: prefs.texlive_bin_dir.clone(),
-            preamble: prefs.latex_preamble.clone(),
-            document_engine: prefs.latex_document_engine.clone(),
-        };
         Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
@@ -1434,12 +1450,7 @@ impl Shell {
             recovered: Vec::new(),
             recovered_files: Vec::new(),
             recovered_legacy: false,
-            recovery_name: tabs::instance_snapshot_name(
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos() as u64),
-            ),
+            recovery_name: new_recovery_name(),
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
             backup_state: BackupState::default(),
