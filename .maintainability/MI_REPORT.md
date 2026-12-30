@@ -2,11 +2,11 @@
 
 | Field | Value |
 |---|---|
-| Observed at | 2026-12-30T12:29:58+08:00 |
-| Commit | `b27e9d129e96407276558959fd664b300346f7e0` |
+| Observed at | 2026-12-30T14:42:15+08:00 |
+| Commit | `ab1cf80b102981206c49318b527ed3c932da1239` |
 | Tool | `custom Python stdlib Rust token analyzer (.maintainability/collect_mi.py)` |
 | Language / stack | Rust 2024 workspace (6 crates, egui/eframe) |
-| Project MI (LOC-weighted) | **45.16** |
+| Project MI (LOC-weighted) | **45.23** |
 | Red modules (MI < 10.0) | 0 |
 | Red module LOC ratio | 0.00% |
 | Decision | **MODULARIZE_AND_DEVELOP** |
@@ -34,7 +34,7 @@ These are the suggested defaults from the task template; MI formulas that penali
 | `app::ui` | 7 | 5994 | 188 | 2.85 | 43.37 | OK |
 | `app::shell` | 3 | 5732 | 262 | 3.64 | 45.33 | OK |
 | `app::commands` | 2 | 2442 | 96 | 5.27 | 44.19 | OK |
-| `app::export` | 1 | 1811 | 81 | 3.44 | 44.23 | OK |
+| `app::export` | 1 | 1826 | 86 | 3.24 | 45.49 | OK |
 | `app::tex` | 7 | 1614 | 82 | 2.74 | 47.87 | OK |
 | `markdown` | 2 | 1570 | 78 | 3.78 | 48.34 | OK |
 | `document` | 3 | 1095 | 56 | 4.00 | 49.66 | OK |
@@ -42,7 +42,7 @@ These are the suggested defaults from the task template; MI formulas that penali
 | `fs` | 6 | 693 | 37 | 3.49 | 48.30 | OK |
 | `app::platform` | 1 | 442 | 19 | 3.63 | 45.89 | OK |
 | `config` | 1 | 147 | 15 | 0.60 | 60.84 | OK |
-| **Total / project** | 48 | 33567 | 1384 | 4.53 | **45.16** | OK |
+| **Total / project** | 48 | 33582 | 1389 | 4.52 | **45.23** | OK |
 
 ## 3. Red modules and red files
 
@@ -67,7 +67,6 @@ Lowest-MI functions (top 10):
 
 | Function | File:line | SLOC | CC | Volume | MI |
 |---|---|---:|---:|---:|---:|
-| `draw_blocks` | `crates/app/src/bin/sodamd/pdf_export.rs:1013` | 98 | 17 | 5196 | 28.26 |
 | `content` | `crates/app/src/bin/sodamd/main.rs:4192` | 99 | 12 | 6276 | 28.26 |
 | `text_view` | `crates/app/src/bin/sodamd/editor/view.rs:543` | 101 | 13 | 5505 | 28.34 |
 | `menu_frame` | `crates/app/src/bin/sodamd/menus.rs:286` | 97 | 15 | 5400 | 28.51 |
@@ -77,18 +76,19 @@ Lowest-MI functions (top 10):
 | `cell_text` | `crates/app/src/bin/sodamd/editor/table_grid.rs:1091` | 93 | 20 | 4178 | 29.02 |
 | `tree_row` | `crates/app/src/bin/sodamd/widgets.rs:1039` | 100 | 8 | 4926 | 29.44 |
 | `run_system` | `crates/app/src/bin/sodamd/tex/process.rs:81` | 96 | 14 | 4016 | 29.64 |
+| `style_with` | `crates/app/src/bin/sodamd/style.rs:209` | 94 | 4 | 6591 | 29.68 |
 
 ## 4. Trend
 
-- Observation history: 61 record(s) in `.maintainability/observations.jsonl` (this record included).
-- Recent project MI series (window 3): `[45.04, 45.1, 45.16]`
+- Observation history: 62 record(s) in `.maintainability/observations.jsonl` (this record included).
+- Recent project MI series (window 3): `[45.1, 45.16, 45.23]`
 - Trend: not a 3-point consecutive decline.
 
 ## 5. Decision basis and auxiliary evidence
 
-- Reason: project_mi=45.16 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.51%
-- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.51%; git churn (last 30 days, commits touching Rust) = 252; open defect rate unavailable offline (no issue tracker access, not fabricated).
-- 30-day commit frequency by module (commits touching the module): `app::editor`=108, `app::shell`=108, `app::ui`=73, `app::commands`=27, `markdown`=23, `theme`=17, `document`=16, `fs`=16, `app::export`=11, `app::platform`=11, `config`=9, `app::tex`=3, `other`=2.
+- Reason: project_mi=45.23 (threshold 35.00); red_loc_ratio=0.00% (threshold 30.00%); red modules: none; trend points=3 (need 3 consecutive declines); crate dependency cycles=0; line coverage=82.51%
+- Auxiliary evidence: crate dependency cycles = 0; line coverage = 82.51%; git churn (last 30 days, commits touching Rust) = 253; open defect rate unavailable offline (no issue tracker access, not fabricated).
+- 30-day commit frequency by module (commits touching the module): `app::editor`=108, `app::shell`=108, `app::ui`=73, `app::commands`=27, `markdown`=23, `theme`=17, `document`=16, `fs`=16, `app::export`=12, `app::platform`=11, `config`=9, `app::tex`=3, `other`=2.
 - Test-only code excluded from MI weights: yes; tests remain in the normal test/gate runs.
 
 ## 6. This round's execution
