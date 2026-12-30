@@ -8,7 +8,7 @@
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 use super::markdown::{CodeToken, Span, Style};
@@ -65,21 +65,7 @@ fn highlight_run(text: &str, run: &[Span], syntaxes: &SyntaxSet) -> Vec<Span> {
     // none, and an indented block is left alone.
     let line_len = source.find('\n').map_or(source.len(), |at| at + 1);
     let line = &source[..line_len];
-    let fence = if line.starts_with("```") {
-        b'`'
-    } else if line.starts_with("~~~") {
-        b'~'
-    } else {
-        return run.to_vec();
-    };
-    // ```rust -> the language is the first word of the info string.
-    let info = line.trim_end_matches(['\r', '\n']);
-    let Some(language) = info
-        .trim_start_matches(fence as char)
-        .split_whitespace()
-        .next()
-        .map(str::to_lowercase)
-    else {
+    let Some((fence, language)) = fence_language(line) else {
         return run.to_vec();
     };
     let Some(syntax) = syntaxes.find_syntax_by_token(&language) else {
@@ -92,23 +78,56 @@ fn highlight_run(text: &str, run: &[Span], syntaxes: &SyntaxSet) -> Vec<Span> {
     if content_start >= content_end {
         return run.to_vec();
     }
-    let content = &text[content_start..content_end];
+    let Some(segments) = syntax_segments(text, content_start, content_end, syntax, syntaxes) else {
+        return run.to_vec();
+    };
+    let fixed = snap_char_boundaries(text, segments, content_start);
+    splice_code_spans(run, content_start, content_end, fixed)
+}
 
+/// The fence byte and lowercased language of a fence line, or `None` when the
+/// line is no fence.
+fn fence_language(line: &str) -> Option<(u8, String)> {
+    let fence = if line.starts_with("```") {
+        b'`'
+    } else if line.starts_with("~~~") {
+        b'~'
+    } else {
+        return None;
+    };
+    // ```rust -> the language is the first word of the info string.
+    let info = line.trim_end_matches(['\r', '\n']);
+    let language = info
+        .trim_start_matches(fence as char)
+        .split_whitespace()
+        .next()
+        .map(str::to_lowercase)?;
+    Some((fence, language))
+}
+
+/// Classifies the content bytes into token segments, or `None` when syntect
+/// rejects a line or scope.
+fn syntax_segments(
+    text: &str,
+    content_start: usize,
+    content_end: usize,
+    syntax: &SyntaxReference,
+    syntaxes: &SyntaxSet,
+) -> Option<Vec<Segment>> {
+    let content = &text[content_start..content_end];
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
     let mut segments: Vec<Segment> = Vec::new();
     let mut base = content_start;
     for line in LinesWithEndings::from(content) {
-        let Ok(ops) = state.parse_line(line, syntaxes) else {
-            return run.to_vec();
-        };
+        let ops = state.parse_line(line, syntaxes).ok()?;
         let mut offset = 0;
         for (at, op) in ops {
             if at > offset {
                 push_segment(&mut segments, base + offset..base + at, token(&stack));
             }
             if stack.apply(&op).is_err() {
-                return run.to_vec();
+                return None;
             }
             offset = at;
         }
@@ -121,7 +140,12 @@ fn highlight_run(text: &str, run: &[Span], syntaxes: &SyntaxSet) -> Vec<Span> {
         }
         base += line.len();
     }
+    Some(segments)
+}
 
+/// Snaps segment ends to char boundaries so every span can be sliced from
+/// `text`.
+fn snap_char_boundaries(text: &str, segments: Vec<Segment>, content_start: usize) -> Vec<Segment> {
     // Syntect's offsets are char boundaries already; snap them if a syntax
     // ever reports one that is not, so every span can be sliced from `text`.
     let mut fixed: Vec<Segment> = Vec::with_capacity(segments.len());
@@ -135,8 +159,16 @@ fn highlight_run(text: &str, run: &[Span], syntaxes: &SyntaxSet) -> Vec<Span> {
             fixed.push((start..end, code_token));
         }
     }
+    fixed
+}
 
-    // Keep everything outside the content, and put the tiling in its place.
+/// Keeps everything outside the content, and puts the tiling in its place.
+fn splice_code_spans(
+    run: &[Span],
+    content_start: usize,
+    content_end: usize,
+    fixed: Vec<Segment>,
+) -> Vec<Span> {
     let mut out = Vec::with_capacity(run.len() + fixed.len());
     let mut content_spans = fixed.into_iter();
     let mut emitted = false;
