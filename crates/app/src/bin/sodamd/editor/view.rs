@@ -540,6 +540,138 @@ fn apply_page_task_box(
     true
 }
 
+/// Shows the source-mode plain text editor and reports whether the edit
+/// changed the text.
+fn show_source_text_edit(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    id: egui::Id,
+    tokens: &Tokens,
+    font_size: f32,
+    page: &Page,
+    reveal: &Range<usize>,
+) -> (eframe::egui::widgets::text_edit::TextEditOutput, bool) {
+    let focus = page.focus;
+    let mut layouter = |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
+        let mut job = layout::job_revealing(text, &[], tokens, font_size, width, reveal);
+        if focus {
+            layout::dim_outside(&mut job, reveal, tokens);
+        }
+        ui.fonts(|fonts| fonts.layout_job(job))
+    };
+    let mut readonly_text = tab.text.as_str();
+    let text: &mut dyn TextBuffer = if page.readonly {
+        &mut readonly_text
+    } else {
+        &mut tab.text
+    };
+    let view = TextEdit::multiline(text)
+        .id(id)
+        .font(FontId::new(font_size, FontFamily::Proportional))
+        .desired_width(f32::INFINITY)
+        .frame(false)
+        .margin(Margin::ZERO)
+        // Tab indents instead of moving the focus to the next widget.
+        .lock_focus(true)
+        .layouter(&mut layouter)
+        .show(ui);
+    let changed = !page.readonly && view.response.changed();
+    (view, changed)
+}
+
+/// Paints the source page's link, typewriter and find overlays after its text
+/// edit has been shown.
+fn paint_source_overlays(
+    ui: &Ui,
+    tab: &Tab,
+    page: &Page,
+    tokens: &Tokens,
+    view: &eframe::egui::widgets::text_edit::TextEditOutput,
+    spans: &CachedSpans,
+    changed: bool,
+) {
+    // Ctrl/Cmd+click opens the link under the pointer, including on read-only
+    // pages. Clicks without the command modifier keep placing the caret.
+    open_clicked_link(ui, &view.response, &view.galley, view.galley_pos, |index| {
+        hovered_link_span(&tab.text, &spans.links, None, index)
+    });
+    follow_page_typewriter(
+        ui,
+        edit_id(tab.id),
+        page.typewriter,
+        &view.galley,
+        view.galley_pos,
+    );
+    if !changed && let Some(found) = &page.found {
+        paint_matches(ui, view.galley_pos, &view.galley, found, tokens);
+    }
+}
+
+/// Records the source page's caret and selection rectangles and visible line
+/// range.
+fn record_page_geometry(
+    ui: &Ui,
+    tab: &mut Tab,
+    view: &eframe::egui::widgets::text_edit::TextEditOutput,
+) {
+    let clip = ui.clip_rect();
+    let (caret, selection, _) = edit_cursor_rects(
+        view.response.has_focus(),
+        view.cursor_range,
+        &view.galley,
+        view.galley_pos,
+        clip,
+    );
+    tab.caret_rect = caret;
+    tab.selection_rect = selection;
+    tab.visible_lines = Some(visible_line_range(
+        &tab.text,
+        &view.galley,
+        view.galley_pos,
+        clip,
+    ));
+}
+
+/// Applies a task-box click on the source page, returning whether the text
+/// changed.
+fn apply_source_task_box(
+    ui: &Ui,
+    tab: &mut Tab,
+    id: egui::Id,
+    page: &Page,
+    view: &eframe::egui::widgets::text_edit::TextEditOutput,
+    spans: &[markdown::Span],
+    changed: bool,
+) -> bool {
+    apply_page_task_box(
+        ui,
+        tab,
+        id,
+        page,
+        view.response.clicked(),
+        changed,
+        spans,
+        &view.galley,
+        view.galley_pos,
+    )
+}
+
+/// Scrolls the source page to the start of a pending jump target.
+fn scroll_page_to_target(
+    ui: &Ui,
+    view: &eframe::egui::widgets::text_edit::TextEditOutput,
+    target: Option<(usize, usize)>,
+) {
+    if let Some((start, _)) = target {
+        // pos_from_ccursor is in galley space; scroll_to_rect wants screen space.
+        let rect = view
+            .galley
+            .pos_from_ccursor(CCursor::new(start))
+            .translate(view.galley_pos.to_vec2());
+        ui.scroll_to_rect(rect, Some(Align::Center));
+    }
+}
+
 fn text_view(
     ui: &mut Ui,
     tab: &mut Tab,
@@ -576,80 +708,16 @@ fn text_view(
     leave_segmented(ui, id, &tab.text, &mut grid);
     // Source mode is a plain text buffer: no spans, media or block chrome;
     // all styled WYSIWYG documents use the block editor above.
-    let focus = page.focus;
     let mut spans = document_spans(ui.ctx(), id, tab, true);
-    let mut layouter = |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let mut job = layout::job_revealing(text, &[], tokens, font_size, width, &reveal);
-        if focus {
-            layout::dim_outside(&mut job, &reveal, tokens);
-        }
-        ui.fonts(|fonts| fonts.layout_job(job))
-    };
-    let mut readonly_text = tab.text.as_str();
-    let text: &mut dyn TextBuffer = if page.readonly {
-        &mut readonly_text
-    } else {
-        &mut tab.text
-    };
-    let view = TextEdit::multiline(text)
-        .id(id)
-        .font(FontId::new(font_size, FontFamily::Proportional))
-        .desired_width(f32::INFINITY)
-        .frame(false)
-        .margin(Margin::ZERO)
-        // Tab indents instead of moving the focus to the next widget.
-        .lock_focus(true)
-        .layouter(&mut layouter)
-        .show(ui);
-    let changed = !page.readonly && view.response.changed();
+    let (view, changed) = show_source_text_edit(ui, tab, id, tokens, font_size, page, &reveal);
     if changed {
         tab.edited();
         spans = document_spans(ui.ctx(), id, tab, true);
     }
-    // Ctrl/Cmd+click opens the link under the pointer, including on read-only
-    // pages. Clicks without the command modifier keep placing the caret.
-    open_clicked_link(ui, &view.response, &view.galley, view.galley_pos, |index| {
-        hovered_link_span(&tab.text, &spans.links, None, index)
-    });
-    follow_page_typewriter(ui, id, page.typewriter, &view.galley, view.galley_pos);
-    if !changed && let Some(found) = &page.found {
-        paint_matches(ui, view.galley_pos, &view.galley, found, tokens);
-    }
-    let clip = ui.clip_rect();
-    let (caret, selection, _) = edit_cursor_rects(
-        view.response.has_focus(),
-        view.cursor_range,
-        &view.galley,
-        view.galley_pos,
-        clip,
-    );
-    tab.caret_rect = caret;
-    tab.selection_rect = selection;
-    tab.visible_lines = Some(visible_line_range(
-        &tab.text,
-        &view.galley,
-        view.galley_pos,
-        clip,
-    ));
-    apply_page_task_box(
-        ui,
-        tab,
-        id,
-        page,
-        view.response.clicked(),
-        changed,
-        &spans.spans,
-        &view.galley,
-        view.galley_pos,
-    );
-    if let Some((start, _)) = target {
-        // pos_from_ccursor is in galley space; scroll_to_rect wants screen space.
-        let rect = view
-            .galley
-            .pos_from_ccursor(CCursor::new(start))
-            .translate(view.galley_pos.to_vec2());
-        ui.scroll_to_rect(rect, Some(Align::Center));
-    }
+    paint_source_overlays(ui, tab, page, tokens, &view, &spans, changed);
+    record_page_geometry(ui, tab, &view);
+    apply_source_task_box(ui, tab, id, page, &view, &spans.spans, changed);
+    scroll_page_to_target(ui, &view, target);
 }
 
 /// Non-table byte ranges in source order, including their original newlines.
