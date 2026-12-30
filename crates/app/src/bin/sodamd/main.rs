@@ -1251,6 +1251,39 @@ enum BackupState {
     Failed(String),
 }
 
+/// Geometry of the centered paper sheet within the content area.
+#[derive(Clone, Copy)]
+struct SheetLayout {
+    area: Rect,
+    margin_y: f32,
+    width: f32,
+    min_height: f32,
+}
+
+impl SheetLayout {
+    fn new(area: Rect, tokens: &Tokens) -> Self {
+        let margin_y = tokens.control.space_md;
+        Self {
+            area,
+            margin_y,
+            width: page_width(area.width(), tokens),
+            min_height: (area.height() - 2.0 * margin_y).max(1.0),
+        }
+    }
+
+    fn frame(tokens: &Tokens) -> egui::Frame {
+        let (colors, control) = (&tokens.colors, &tokens.control);
+        egui::Frame::none()
+            .fill(style::color(colors.bg))
+            .stroke(Stroke::new(
+                control.border_width,
+                style::color(colors.paper_border),
+            ))
+            .rounding(Rounding::same(control.radius_paper))
+            .shadow(style::paper_shadow(tokens))
+    }
+}
+
 impl Shell {
     fn new(prefs: sodamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
@@ -4190,7 +4223,6 @@ impl Shell {
     // ── Page and footer ───────────────────────────────────────────────
 
     fn content(&mut self, ui: &mut Ui, tokens: &Tokens) {
-        let (colors, control) = (&tokens.colors, &tokens.control);
         // Without a document there is no page: an empty sheet the size of the
         // window is a big blank, so the invitation sits on the desk instead.
         if !self.active.is_some_and(|index| index < self.tabs.len()) {
@@ -4199,101 +4231,115 @@ impl Shell {
         }
         // A single sheet of paper floats over the desk with uniform rounding
         // and breathing room on all four sides.
-        let area = ui.max_rect();
-        let margin_y = control.space_md;
-        let sheet_width = page_width(area.width(), tokens);
-        let sheet_min_height = (area.height() - 2.0 * margin_y).max(1.0);
-        let sheet_frame = || {
-            egui::Frame::none()
-                .fill(style::color(colors.bg))
-                .stroke(Stroke::new(
-                    control.border_width,
-                    style::color(colors.paper_border),
-                ))
-                .rounding(Rounding::same(control.radius_paper))
-                .shadow(style::paper_shadow(tokens))
-        };
+        let sheet = SheetLayout::new(ui.max_rect(), tokens);
+        let jump = self.jump.take();
+        let font_size = self.font_size;
+        let found = self.active_found();
+        self.document_sheet(ui, tokens, &sheet, jump, font_size, found);
+    }
 
-        let (jump, font_size) = (self.jump.take(), self.font_size);
-        let found = if self.find.open {
-            self.active
-                .and_then(|index| self.tabs.get(index))
-                .map(|tab| {
-                    let matches = self.find.matches_for(tab).to_vec();
-                    let current =
-                        (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
-                    editor::Found { matches, current }
-                })
-        } else {
-            None
-        };
-        let tab = self.active.and_then(|index| self.tabs.get_mut(index));
-        if let Some(tab) = tab {
-            // Find matches jump while the query field keeps the keyboard.
-            if jump.is_some() && !self.find.open {
-                editor::focus(ui.ctx(), tab);
-            }
-            let page = editor::Page {
-                jump,
-                found,
-                source: tab_source_mode(self.source, tab),
-                focus: self.focus_mode,
-                typewriter: self.typewriter,
-                readonly: self.readonly,
-                virtualize: true,
-                lang: self.lang,
-            };
-            let images = &mut self.images;
-            let tex = &mut self.tex;
-            // The whole sheet, margins and all, moves through one viewport so
-            // its top can leave the window like a document page.
-            egui::ScrollArea::vertical()
-                .id_salt(("editor scroll", tab.id))
-                .auto_shrink([false; 2])
-                .show(ui, |ui| {
-                    let side = ((ui.available_width() - sheet_width) * 0.5).max(0.0);
-                    sheet_frame()
-                        .outer_margin(egui::Margin {
-                            left: side,
-                            right: side,
-                            top: margin_y,
-                            bottom: margin_y,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_width(sheet_width);
-                            editor::show(ui, tab, tokens, font_size, &page, images, tex);
-                            let sheet = ui.min_rect();
-                            let scroll_past_end = (area.height() * 0.45).max(160.0);
-                            let bottom = (sheet.top() + sheet_min_height)
-                                .max(sheet.bottom() + scroll_past_end);
-                            ui.expand_to_include_rect(Rect::from_min_max(
-                                sheet.left_top(),
-                                egui::pos2(sheet.right(), bottom),
-                            ));
-                        });
-                });
-            if !self.modal_open()
-                && ui.ctx().input(|input| input.pointer.secondary_clicked())
-                && let Some(pos) = ui.ctx().input(|input| input.pointer.interact_pos())
-                && area.contains(pos)
-            {
-                self.editor_menu = Some(pos);
-            }
-            self.find_bar(ui, tokens);
-            return;
+    fn active_found(&mut self) -> Option<editor::Found> {
+        if !self.find.open {
+            return None;
         }
-        let sheet = Rect::from_min_size(
-            egui::pos2(area.center().x - sheet_width / 2.0, area.top()),
-            egui::vec2(sheet_width, sheet_min_height),
+        self.active
+            .and_then(|index| self.tabs.get(index))
+            .map(|tab| {
+                let matches = self.find.matches_for(tab).to_vec();
+                let current =
+                    (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
+                editor::Found { matches, current }
+            })
+    }
+
+    fn document_sheet(
+        &mut self,
+        ui: &mut Ui,
+        tokens: &Tokens,
+        sheet_rect: &SheetLayout,
+        jump: Option<editor::Jump>,
+        font_size: f32,
+        found: Option<editor::Found>,
+    ) {
+        let SheetLayout {
+            area,
+            margin_y,
+            width,
+            min_height,
+        } = *sheet_rect;
+        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
+            self.empty_sheet(ui, tokens, sheet_rect);
+            return;
+        };
+        // Find matches jump while the query field keeps the keyboard.
+        if jump.is_some() && !self.find.open {
+            editor::focus(ui.ctx(), tab);
+        }
+        let page = editor::Page {
+            jump,
+            found,
+            source: tab_source_mode(self.source, tab),
+            focus: self.focus_mode,
+            typewriter: self.typewriter,
+            readonly: self.readonly,
+            virtualize: true,
+            lang: self.lang,
+        };
+        let images = &mut self.images;
+        let tex = &mut self.tex;
+        // The whole sheet, margins and all, moves through one viewport so
+        // its top can leave the window like a document page.
+        egui::ScrollArea::vertical()
+            .id_salt(("editor scroll", tab.id))
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                let side = ((ui.available_width() - width) * 0.5).max(0.0);
+                SheetLayout::frame(tokens)
+                    .outer_margin(egui::Margin {
+                        left: side,
+                        right: side,
+                        top: margin_y,
+                        bottom: margin_y,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        editor::show(ui, tab, tokens, font_size, &page, images, tex);
+                        let sheet = ui.min_rect();
+                        let scroll_past_end = (area.height() * 0.45).max(160.0);
+                        let bottom =
+                            (sheet.top() + min_height).max(sheet.bottom() + scroll_past_end);
+                        ui.expand_to_include_rect(Rect::from_min_max(
+                            sheet.left_top(),
+                            egui::pos2(sheet.right(), bottom),
+                        ));
+                    });
+            });
+        if !self.modal_open()
+            && ui.ctx().input(|input| input.pointer.secondary_clicked())
+            && let Some(pos) = ui.ctx().input(|input| input.pointer.interact_pos())
+            && area.contains(pos)
+        {
+            self.editor_menu = Some(pos);
+        }
+        self.find_bar(ui, tokens);
+    }
+
+    fn empty_sheet(&mut self, ui: &mut Ui, tokens: &Tokens, sheet_rect: &SheetLayout) {
+        let rect = Rect::from_min_size(
+            egui::pos2(
+                sheet_rect.area.center().x - sheet_rect.width / 2.0,
+                sheet_rect.area.top(),
+            ),
+            egui::vec2(sheet_rect.width, sheet_rect.min_height),
         );
-        ui.painter().add(sheet_frame().paint(sheet));
+        ui.painter().add(SheetLayout::frame(tokens).paint(rect));
         let mut sheet_ui = ui.new_child(
             UiBuilder::new()
                 .id_salt("page sheet")
-                .max_rect(sheet)
+                .max_rect(rect)
                 .layout(Layout::top_down(Align::Min)),
         );
-        sheet_ui.set_clip_rect(sheet);
+        sheet_ui.set_clip_rect(rect);
         self.empty_state(&mut sheet_ui, tokens);
     }
 
