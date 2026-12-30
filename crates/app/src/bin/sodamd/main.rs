@@ -9160,6 +9160,42 @@ mod tests {
     }
 
     #[test]
+    fn menu_bar_renders_without_a_window() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let (mut shell, _) = shell_with_tab(91, "hello");
+        let tokens = sodamd_theme::Tokens::light();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            shell.draw_menubar_panel(ctx, &tokens);
+        });
+    }
+
+    #[test]
+    fn edit_menu_renders_every_action_group() {
+        let ctx = egui::Context::default();
+        let (mut shell, _) = shell_with_tab(92, "hello");
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = menus::test_menu_frame(ui, |ui| menus::test_edit_menu(&mut shell, ui));
+            });
+        });
+    }
+
+    #[test]
     #[ignore = "manual release benchmark"]
     fn bench_edit_menu_history_check() {
         let ctx = egui::Context::default();

@@ -427,6 +427,11 @@ pub(crate) fn test_menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Option<
         .and_then(|nav| nav.selected)
 }
 
+#[cfg(test)]
+pub(crate) fn test_edit_menu(shell: &mut Shell, ui: &mut Ui) {
+    shell.edit_menu(ui);
+}
+
 /// A group divider with its own breathing room, since rows sit flush.
 pub(crate) fn menu_separator(ui: &mut Ui) {
     ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
