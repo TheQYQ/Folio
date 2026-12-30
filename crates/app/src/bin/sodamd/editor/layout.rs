@@ -6,6 +6,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use eframe::egui::epaint::text::Row;
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
 use eframe::egui::{Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
 use sodamd_theme::Tokens;
@@ -491,6 +492,16 @@ pub fn hang(mut galley: Arc<Galley>, spans: &[Span]) -> Arc<Galley> {
     if galley.elided || !spans.iter().any(|span| is_prefix(&span.style)) {
         return galley;
     }
+    let shifts = hanging_shifts(&galley, spans);
+    if shifts.is_empty() {
+        return galley;
+    }
+    let shifted = Arc::make_mut(&mut galley);
+    apply_hanging_shifts(shifted, &shifts);
+    galley
+}
+
+fn hanging_shifts(galley: &Galley, spans: &[Span]) -> Vec<(usize, f32)> {
     let text = galley.text();
     let rows = &galley.rows;
     let mut shifts: Vec<(usize, f32)> = Vec::new();
@@ -514,29 +525,13 @@ pub fn hang(mut galley: Arc<Galley>, spans: &[Span]) -> Arc<Galley> {
             // to the next row therefore hangs from where it would have
             // started after the marker, not from x=0.
             let content = chars_before + text[line_start..at].chars().count();
-            let mut before = chars_before;
-            for (offset, row) in rows[first..=last].iter().enumerate() {
-                let end = before + row.glyphs.len();
-                if content <= end {
-                    let column = content - before;
-                    let x = if column < row.glyphs.len() {
-                        row.glyphs[column].pos.x
-                    } else {
-                        row.rect.right()
-                    };
-                    if x > 0.0 {
-                        let anchor = first + offset;
-                        shifts.extend((anchor + 1..=last).map(|target| (target, x)));
-                    }
-                    break;
-                }
-                before = end;
+            if let Some((anchor, x)) = hanging_anchor(rows, first, last, content, chars_before)
+                && x > 0.0
+            {
+                shifts.extend((anchor + 1..=last).map(|target| (target, x)));
             }
         }
-        let chars: usize = rows[first..=last]
-            .iter()
-            .map(|row| row.glyphs.len() + usize::from(row.ends_with_newline))
-            .sum();
+        let chars = line_row_chars(&rows[first..=last]);
         chars_before += chars;
         line_start = text[line_start..]
             .char_indices()
@@ -544,12 +539,42 @@ pub fn hang(mut galley: Arc<Galley>, spans: &[Span]) -> Arc<Galley> {
             .map_or(text.len(), |(at, _)| line_start + at);
         row += 1;
     }
-    if shifts.is_empty() {
-        return galley;
+    shifts
+}
+
+fn hanging_anchor(
+    rows: &[Row],
+    first: usize,
+    last: usize,
+    content: usize,
+    chars_before: usize,
+) -> Option<(usize, f32)> {
+    let mut before = chars_before;
+    for (offset, row) in rows[first..=last].iter().enumerate() {
+        let end = before + row.glyphs.len();
+        if content <= end {
+            let column = content - before;
+            let x = if column < row.glyphs.len() {
+                row.glyphs[column].pos.x
+            } else {
+                row.rect.right()
+            };
+            return Some((first + offset, x));
+        }
+        before = end;
     }
-    let shifted = Arc::make_mut(&mut galley);
-    for (index, x) in shifts {
-        let row = &mut shifted.rows[index];
+    None
+}
+
+fn line_row_chars(rows: &[Row]) -> usize {
+    rows.iter()
+        .map(|row| row.glyphs.len() + usize::from(row.ends_with_newline))
+        .sum()
+}
+
+fn apply_hanging_shifts(galley: &mut Galley, shifts: &[(usize, f32)]) {
+    for &(index, x) in shifts {
+        let row = &mut galley.rows[index];
         // A continuation row normally starts at 0 in its own coordinates, but
         // after epaint's empty first row (an ordered marker's leading space
         // followed by a word too long for the row) it starts at -leading:
@@ -568,20 +593,19 @@ pub fn hang(mut galley: Arc<Galley>, spans: &[Span]) -> Arc<Galley> {
         row.visuals.mesh_bounds.min.x += dx;
         row.visuals.mesh_bounds.max.x += dx;
     }
-    shifted.rect.max.x = shifted
+    galley.rect.max.x = galley
         .rows
         .iter()
-        .fold(shifted.rect.max.x, |max, row| max.max(row.rect.max.x));
+        .fold(galley.rect.max.x, |max, row| max.max(row.rect.max.x));
     // The only row that could reach left of zero was the quirk row above,
     // and it now hangs at x; drop its stale negative edge from the rect.
-    shifted.rect.min.x = shifted
+    galley.rect.min.x = galley
         .rows
         .iter()
         .fold(0.0, |min, row| min.min(row.rect.min.x));
-    shifted.mesh_bounds = shifted.rows.iter().fold(Rect::NOTHING, |bounds, row| {
+    galley.mesh_bounds = galley.rows.iter().fold(Rect::NOTHING, |bounds, row| {
         bounds.union(row.visuals.mesh_bounds)
     });
-    galley
 }
 
 /// How many times a layout whose hung rows overflow `width` may be wrapped
