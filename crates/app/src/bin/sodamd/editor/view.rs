@@ -1566,34 +1566,13 @@ struct VirtualItemContext<'a> {
 
 fn draw_virtual_item(
     ui: &mut Ui,
-    ctx: VirtualItemContext,
+    mut ctx: VirtualItemContext,
     item: &VirtualItem,
     frame: &mut SegmentFrame,
 ) {
     match item.kind {
         VirtualKind::Segment(segment_index) => {
-            if let Some(rect) = segment_editor(
-                ui,
-                ctx.tab,
-                ctx.id,
-                &item.range,
-                segment_index,
-                ctx.spans,
-                ctx.links,
-                ctx.images,
-                ctx.tex,
-                ctx.tokens,
-                ctx.font_size,
-                ctx.width,
-                ctx.page,
-                ctx.grid,
-                ctx.replacements,
-                &mut frame.selection_rect,
-                &mut frame.caret_rect,
-                &mut frame.caret_char,
-                ctx.render_caches,
-                &mut frame.drag_geoms,
-            ) {
+            if let Some(rect) = segment_editor(ui, &mut ctx, &item.range, segment_index, frame) {
                 frame.target_rect = Some(rect);
             }
         }
@@ -2128,30 +2107,21 @@ struct SegmentSetup<'a> {
 
 /// Collects the segment's slice, pending selection, spans, caches and media
 /// before the layout pass.
-#[allow(clippy::too_many_arguments)]
 fn prepare_segment<'a>(
     ui: &mut Ui,
-    tab: &'a Tab,
-    id: egui::Id,
+    ctx: &mut VirtualItemContext<'a>,
     global: &Range<usize>,
     index: usize,
-    all_spans: &[markdown::Span],
-    tokens: &Tokens,
-    font_size: f32,
-    width: f32,
-    grid: &mut EditorState,
-    images: &mut Images,
-    tex: &mut TexService,
-    render_caches: &mut SegmentRenderCaches,
 ) -> SegmentSetup<'a> {
+    let tab = ctx.tab;
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
-    let widget_id = table_grid::segment_id(id, grid.epoch, index);
+    let widget_id = table_grid::segment_id(ctx.id, ctx.grid.epoch, index);
     let mut state = TextEditState::load(ui.ctx(), widget_id).unwrap_or_default();
-    let target = segment_pending_target(original, global_start, grid.pending.as_ref());
+    let target = segment_pending_target(original, global_start, ctx.grid.pending.as_ref());
     apply_segment_target(
         ui,
-        grid,
+        ctx.grid,
         &mut state,
         widget_id,
         index,
@@ -2159,12 +2129,16 @@ fn prepare_segment<'a>(
         target.as_ref(),
     );
 
-    let local_spans = segment_spans(all_spans, global);
+    let local_spans = segment_spans(ctx.spans, global);
     // Only the segment holding the caret may reveal its Markdown source. A
     // segment's stored cursor survives blur, so reading it unconditionally
     // would keep media on that old line in source mode.
-    let pending_focus =
-        target.is_some() && grid.pending.as_ref().is_some_and(|pending| pending.focus);
+    let pending_focus = target.is_some()
+        && ctx
+            .grid
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.focus);
     let focused = pending_focus || ui.memory(|memory| memory.has_focus(widget_id));
     let reveal = segment_reveal(original, &state, focused);
     let segment_key = (global.start, global.end);
@@ -2173,19 +2147,19 @@ fn prepare_segment<'a>(
         original,
         &local_spans,
         segment_key,
-        tokens,
-        font_size,
-        tex,
-        render_caches,
+        ctx.tokens,
+        ctx.font_size,
+        ctx.tex,
+        ctx.render_caches,
     );
     let pictures = pictures_cached(
         ui.ctx(),
         original,
         tab.path.as_deref(),
         &image_cache_entry,
-        width,
-        tokens,
-        images,
+        ctx.width,
+        ctx.tokens,
+        ctx.images,
         &reveal,
     );
     let formulas = formulas_cached(&formula_cache_entry, &reveal);
@@ -2207,14 +2181,9 @@ fn prepare_segment<'a>(
 
 /// Lays out the segment and paints its block chrome, returning the galley
 /// that the `TextEdit` below will reuse.
-#[allow(clippy::too_many_arguments)]
 fn paint_segment_layout(
     ui: &mut Ui,
-    original: &str,
-    local: &str,
-    local_spans: &[markdown::Span],
-    reveal: &Range<usize>,
-    picture_rows: &[layout::Reserve],
+    setup: &SegmentSetup,
     tokens: &Tokens,
     font_size: f32,
     width: f32,
@@ -2227,24 +2196,26 @@ fn paint_segment_layout(
     // `ui.fonts`, and re-entering the lock from inside it deadlocks.
     let galley = layout_segment_galley(
         ui,
-        local,
-        local_spans,
-        reveal,
-        picture_rows,
+        &setup.local,
+        &setup.local_spans,
+        &setup.reveal,
+        &setup.picture_rows,
         tokens,
         font_size,
         width,
         focus,
     );
     let focus_line = focus.then(|| {
-        let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
-        let to = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.end)));
+        let from =
+            galley.pos_from_ccursor(CCursor::new(char_index(setup.original, setup.reveal.start)));
+        let to =
+            galley.pos_from_ccursor(CCursor::new(char_index(setup.original, setup.reveal.end)));
         from.union(to)
     });
     decorations::paint(
         ui,
         origin,
-        &decorations::bands(&galley, local_spans, width, tokens),
+        &decorations::bands(&galley, &setup.local_spans, width, tokens),
         tokens,
         focus_line,
     );
@@ -2253,21 +2224,20 @@ fn paint_segment_layout(
 
 /// Shows the segment's `TextEdit` with the cached layout, respecting
 /// read-only mode.
-#[allow(clippy::too_many_arguments)]
 fn show_segment_text_edit(
     ui: &mut Ui,
-    local: &mut String,
-    original: &str,
-    local_spans: &[markdown::Span],
-    reveal: &Range<usize>,
-    picture_rows: &[layout::Reserve],
+    setup: &mut SegmentSetup,
     tokens: &Tokens,
     font_size: f32,
-    focus: bool,
     grid: &mut EditorState,
     page: &Page,
-    widget_id: egui::Id,
 ) -> eframe::egui::widgets::text_edit::TextEditOutput {
+    let original = setup.original;
+    let local_spans = setup.local_spans.as_slice();
+    let reveal = &setup.reveal;
+    let picture_rows = setup.picture_rows.as_slice();
+    let widget_id = setup.widget_id;
+    let focus = page.focus;
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
         layout_segment_edited(
             ui,
@@ -2282,6 +2252,7 @@ fn show_segment_text_edit(
             focus,
         )
     };
+    let local = &mut setup.local;
     // Same read-only buffer as the plain page: selectable but uneditable.
     let mut readonly_text = local.as_str();
     let text: &mut dyn TextBuffer = if page.readonly {
@@ -2317,128 +2288,71 @@ fn segment_scroll_target(
     Some(rect)
 }
 
-// Kept alongside the segmented loop it serves; the parameters mirror that loop.
-#[allow(clippy::too_many_arguments)]
+// The editor passes its current view context straight through, as the
+// segmented loop does; grouping these values again would duplicate it.
 fn segment_editor(
     ui: &mut Ui,
-    tab: &Tab,
-    id: egui::Id,
+    ctx: &mut VirtualItemContext<'_>,
     global: &Range<usize>,
     index: usize,
-    all_spans: &[markdown::Span],
-    all_links: &[markdown::Link],
-    images: &mut Images,
-    tex: &mut TexService,
-    tokens: &Tokens,
-    font_size: f32,
-    width: f32,
-    page: &Page,
-    grid: &mut EditorState,
-    replacements: &mut Vec<(Range<usize>, String)>,
-    selection_rect: &mut Option<Rect>,
-    caret_rect: &mut Option<Rect>,
-    caret_char: &mut Option<usize>,
-    render_caches: &mut SegmentRenderCaches,
-    drag_geoms: &mut Vec<DragGeom>,
+    frame: &mut SegmentFrame,
 ) -> Option<Rect> {
-    let SegmentSetup {
-        original,
-        global_start,
-        widget_id,
-        mut local,
-        target,
-        local_spans,
-        reveal,
-        pictures,
-        formulas,
-        picture_rows,
-    } = prepare_segment(
-        ui,
-        tab,
-        id,
-        global,
-        index,
-        all_spans,
-        tokens,
-        font_size,
-        width,
-        grid,
-        images,
-        tex,
-        render_caches,
-    );
-    let focus = page.focus;
-    paint_segment_layout(
-        ui,
-        original,
-        &local,
-        &local_spans,
-        &reveal,
-        &picture_rows,
-        tokens,
-        font_size,
-        width,
-        focus,
-    );
+    let mut setup = prepare_segment(ui, ctx, global, index);
+    let focus = ctx.page.focus;
+    paint_segment_layout(ui, &setup, ctx.tokens, ctx.font_size, ctx.width, focus);
     let output = show_segment_text_edit(
         ui,
-        &mut local,
-        original,
-        &local_spans,
-        &reveal,
-        &picture_rows,
-        tokens,
-        font_size,
-        focus,
-        grid,
-        page,
-        widget_id,
+        &mut setup,
+        ctx.tokens,
+        ctx.font_size,
+        ctx.grid,
+        ctx.page,
     );
-    let edited = !page.readonly && output.response.changed();
-    if grid.cross_selection
-        && (edited || output.response.clicked() || output.response.double_clicked())
-    {
-        grid.cross_selection = false;
-        grid.selection_anchor = None;
-        grid.drag_anchor = None;
-    }
+    let edited = segment_edited(ctx.grid, &output, ctx.page.readonly);
     // A segment widget counts characters in its own text: map the clicked
     // character back into the document before resolving the link there.
     if !edited {
         segment_media(
             ui,
             &output,
-            &tab.text,
+            &ctx.tab.text,
             global,
-            all_links,
-            &pictures.drawn,
-            &formulas.drawn,
-            width,
-            tokens,
-            font_size,
-            images,
+            ctx.links,
+            &setup.pictures.drawn,
+            &setup.formulas.drawn,
+            ctx.width,
+            ctx.tokens,
+            ctx.font_size,
+            ctx.images,
         );
     }
     let picked_lang = segment_code_controls(
         ui,
         &output,
-        &local_spans,
-        widget_id,
-        width,
-        tokens,
-        page,
+        &setup.local_spans,
+        setup.widget_id,
+        ctx.width,
+        ctx.tokens,
+        ctx.page,
         edited,
     );
-    let task_box = segment_task_box(ui, &output, &local_spans, original, edited, page);
+    let task_box = segment_task_box(
+        ui,
+        &output,
+        &setup.local_spans,
+        setup.original,
+        edited,
+        ctx.page,
+    );
     let (changed_now, rewrote_fence) = collect_segment_edit(
         ui,
-        grid,
-        replacements,
+        ctx.grid,
+        ctx.replacements,
         global,
-        original,
-        &local,
-        global_start,
-        widget_id,
+        setup.original,
+        &setup.local,
+        setup.global_start,
+        setup.widget_id,
         edited,
         task_box,
         picked_lang,
@@ -2446,29 +2360,58 @@ fn segment_editor(
     );
     segment_cursor_updates(
         ui,
-        grid,
+        ctx.grid,
         &output,
-        global_start,
-        &local,
-        tokens,
-        widget_id,
+        setup.global_start,
+        &setup.local,
+        ctx.tokens,
+        setup.widget_id,
         index,
         rewrote_fence,
-        caret_rect,
-        selection_rect,
-        caret_char,
+        &mut frame.caret_rect,
+        &mut frame.selection_rect,
+        &mut frame.caret_char,
     );
     if !changed_now {
-        segment_find_matches(ui, &output, global, page.found.as_ref(), tokens);
+        segment_find_matches(ui, &output, global, ctx.page.found.as_ref(), ctx.tokens);
     }
-    let local_chars = local.chars().count();
+    finish_segment(ui, &output, &setup, &mut frame.drag_geoms)
+}
+
+/// Whether the segment's text changed this frame; an edit or click also
+/// clears any cross-segment selection.
+fn segment_edited(
+    grid: &mut EditorState,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    readonly: bool,
+) -> bool {
+    let edited = !readonly && output.response.changed();
+    if grid.cross_selection
+        && (edited || output.response.clicked() || output.response.double_clicked())
+    {
+        grid.cross_selection = false;
+        grid.selection_anchor = None;
+        grid.drag_anchor = None;
+    }
+    edited
+}
+
+/// Records this segment's drag geometry and scrolls to a jump target inside
+/// it, returning that target's screen-space rect.
+fn finish_segment(
+    ui: &Ui,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    setup: &SegmentSetup,
+    drag_geoms: &mut Vec<DragGeom>,
+) -> Option<Rect> {
+    let local_chars = setup.local.chars().count();
     drag_geoms.push(DragGeom {
-        global_chars: global_start..global_start + local_chars,
+        global_chars: setup.global_start..setup.global_start + local_chars,
         galley: output.galley.clone(),
         galley_pos: output.galley_pos,
         rect: output.response.rect,
     });
-    segment_scroll_target(ui, &output, target.as_ref())
+    segment_scroll_target(ui, output, setup.target.as_ref())
 }
 
 /// Trims a pending whole-document selection to this segment's local character
