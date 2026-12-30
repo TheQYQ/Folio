@@ -343,57 +343,9 @@ fn quote_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> 
     if !spans.iter().any(|span| span.style.block_quote) {
         return Vec::new();
     }
-    let mut quoted = vec![false; galley.rows.len()];
-    let mut cursor = ByteCursor::new(galley.text());
-    for span in spans.iter().filter(|span| span.style.block_quote) {
-        let Some(rect) = span_rect_with(galley, &mut cursor, span.range.clone(), width) else {
-            continue;
-        };
-        let first = galley
-            .rows
-            .partition_point(|row| row.rect.center().y < rect.top());
-        for (index, row) in galley.rows.iter().enumerate().skip(first) {
-            let center = row.rect.center().y;
-            if center > rect.bottom() {
-                break;
-            }
-            quoted[index] = true;
-        }
-    }
-    // The visual rows and the source lines behind them: a wrapped row keeps
-    // its line's markers, and a lazy continuation keeps the depth above it.
-    let text = galley.text();
-    let source_lines: Vec<&str> = text.split('\n').collect();
-    let line_depths = quote_line_depths(text, spans);
-    let mut chars = text.chars();
-    let mut line = 0usize;
-    let mut last = 0usize;
-    let mut depths = Vec::with_capacity(galley.rows.len());
-    let mut row_lines = Vec::with_capacity(galley.rows.len());
-    for (index, row) in galley.rows.iter().enumerate() {
-        row_lines.push(line);
-        let depth = line_depths.get(line).copied().unwrap_or(0);
-        let depth = if quoted[index] {
-            let depth = if depth == 0 { last.max(1) } else { depth };
-            last = depth;
-            depth
-        } else {
-            last = 0;
-            0
-        };
-        depths.push(depth);
-        for _ in &row.glyphs {
-            chars.next();
-        }
-        if row.ends_with_newline {
-            for ch in chars.by_ref() {
-                if ch == '\n' {
-                    line += 1;
-                    break;
-                }
-            }
-        }
-    }
+    let quoted = mark_quoted_rows(galley, spans, width);
+    let (depths, row_lines) = row_quote_depths(galley, spans, &quoted);
+    let source_lines: Vec<&str> = galley.text().split('\n').collect();
 
     let bar = tokens.control.border_width * 3.0;
     let step = bar + tokens.control.space_xs;
@@ -424,20 +376,82 @@ fn quote_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> 
                     None => (row.top(), row.bottom(), row_lines[index]),
                 });
             } else if let Some((top, bottom, start_line)) = run.take() {
-                bands.push(Band {
-                    kind: kind_for(start_line),
-                    rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
-                });
+                push_quote_run(&mut bands, kind_for(start_line), left, width, top, bottom);
             }
         }
         if let Some((top, bottom, start_line)) = run {
-            bands.push(Band {
-                kind: kind_for(start_line),
-                rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
-            });
+            push_quote_run(&mut bands, kind_for(start_line), left, width, top, bottom);
         }
     }
     bands
+}
+
+/// Marks the visual rows covered by a block quote span's rectangle.
+fn mark_quoted_rows(galley: &Galley, spans: &[Span], width: f32) -> Vec<bool> {
+    let mut quoted = vec![false; galley.rows.len()];
+    let mut cursor = ByteCursor::new(galley.text());
+    for span in spans.iter().filter(|span| span.style.block_quote) {
+        let Some(rect) = span_rect_with(galley, &mut cursor, span.range.clone(), width) else {
+            continue;
+        };
+        let first = galley
+            .rows
+            .partition_point(|row| row.rect.center().y < rect.top());
+        for (index, row) in galley.rows.iter().enumerate().skip(first) {
+            let center = row.rect.center().y;
+            if center > rect.bottom() {
+                break;
+            }
+            quoted[index] = true;
+        }
+    }
+    quoted
+}
+
+/// Each visual row's quote depth and the source line it starts on. A wrapped
+/// row keeps its line's markers, and a lazy continuation keeps the depth above
+/// it.
+fn row_quote_depths(galley: &Galley, spans: &[Span], quoted: &[bool]) -> (Vec<usize>, Vec<usize>) {
+    let text = galley.text();
+    let line_depths = quote_line_depths(text, spans);
+    let mut chars = text.chars();
+    let mut line = 0usize;
+    let mut last = 0usize;
+    let mut depths = Vec::with_capacity(galley.rows.len());
+    let mut row_lines = Vec::with_capacity(galley.rows.len());
+    for (index, row) in galley.rows.iter().enumerate() {
+        row_lines.push(line);
+        let depth = line_depths.get(line).copied().unwrap_or(0);
+        let depth = if quoted[index] {
+            let depth = if depth == 0 { last.max(1) } else { depth };
+            last = depth;
+            depth
+        } else {
+            last = 0;
+            0
+        };
+        depths.push(depth);
+        for _ in &row.glyphs {
+            chars.next();
+        }
+        if row.ends_with_newline {
+            for ch in chars.by_ref() {
+                if ch == '\n' {
+                    line += 1;
+                    break;
+                }
+            }
+        }
+    }
+    (depths, row_lines)
+}
+
+/// Emits one quote bar band from `top` to `bottom` in the left gutter.
+fn push_quote_run(bands: &mut Vec<Band>, kind: Kind, left: f32, width: f32, top: f32, bottom: f32) {
+    bands.push(Band {
+        kind,
+        rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
+    });
 }
 
 /// Parses a GFM alert marker (`> [!NOTE]`, etc.) at the start of a blockquote.

@@ -98,96 +98,9 @@ pub fn spans(text: &str) -> Vec<Span> {
         | Options::ENABLE_MATH;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         match event {
-            Event::Start(tag) => {
-                if matches!(&tag, Tag::Item) {
-                    push_list_marker(text, &frames, &mut raw, range.start);
-                } else if let Some(open) = Open::from_tag(&tag) {
-                    frames.push(Frame {
-                        open,
-                        start: range,
-                        content: Vec::new(),
-                    });
-                }
-            }
-            Event::End(end) => {
-                let block = match end {
-                    TagEnd::Heading(_)
-                    | TagEnd::BlockQuote(_)
-                    | TagEnd::CodeBlock
-                    | TagEnd::FootnoteDefinition
-                    | TagEnd::TableHead => true,
-                    TagEnd::Emphasis
-                    | TagEnd::Strong
-                    | TagEnd::Strikethrough
-                    | TagEnd::Link
-                    | TagEnd::Image
-                    | TagEnd::TableCell
-                    | TagEnd::TableRow => false,
-                    _ => continue,
-                };
-                let Some(frame) = frames.pop() else {
-                    continue;
-                };
-                let whole = frame.whole(&range);
-                if block {
-                    // Block ranges end after the line break that closes them.
-                    push_trimmed(text, &mut raw, whole.clone(), frame.open.style());
-                }
-                // The delimiter row has no events of its own: hide it and let
-                // the header's band cover it.
-                if matches!(end, TagEnd::TableHead)
-                    && let Some(range) = delimiter_row(text, whole.end)
-                {
-                    let mut style = frame.open.style();
-                    style.marker = true;
-                    raw.push((range, style));
-                }
-                // A table's `|` are delimiters too, and the row knows its cells.
-                if matches!(end, TagEnd::TableHead | TagEnd::TableRow)
-                    || frame.open.marks_delimiters()
-                {
-                    push_markers(text, &mut raw, &frame, &whole, &frames);
-                }
-                // The parent sees a child construct - delimiters included -
-                // as content, so markers of different constructs never
-                // overlap.
-                if let Some(parent) = frames.last_mut() {
-                    parent.content.push(whole);
-                }
-            }
-            Event::Text(_) => {
-                record_content(&mut frames, &range);
-                raw.push((range, active(&frames)));
-            }
-            Event::Code(_) => {
-                record_content(&mut frames, &range);
-                push_code(text, &mut raw, range, active(&frames));
-            }
-            Event::FootnoteReference(_) => {
-                record_content(&mut frames, &range);
-                let mut style = active(&frames);
-                style.footnote = true;
-                raw.push((range, style));
-            }
-            Event::InlineMath(_) => {
-                record_content(&mut frames, &range);
-                push_math(&mut raw, range, false, active(&frames));
-            }
-            Event::DisplayMath(_) => {
-                record_content(&mut frames, &range);
-                push_math(&mut raw, range, true, active(&frames));
-            }
-            Event::Rule => {
-                record_content(&mut frames, &range);
-                let mut style = active(&frames);
-                style.thematic_break = true;
-                // The decorations draw the rule; its source is a marker.
-                style.marker = true;
-                push_trimmed(text, &mut raw, range, style);
-            }
-            // Breaks, HTML and everything else inside a construct is content:
-            // only the delimiters around it are markers.
-            _ => record_content(&mut frames, &range),
+            Event::Start(tag) => open_tag(text, &mut frames, &mut raw, tag, range),
+            Event::End(end) => close_tag(text, &mut frames, &mut raw, end, range),
+            event => push_leaf(text, &mut frames, &mut raw, event, range),
         }
     }
     let mut spans = sweep(text, &raw);
@@ -198,6 +111,125 @@ pub fn spans(text: &str) -> Vec<Span> {
         spans.sort_by_key(|span| span.range.start);
     }
     spans
+}
+
+/// Handles a `Start` event: a list item's marker is measured from its first
+/// byte, other constructs push a frame their children attach to.
+fn open_tag(
+    text: &str,
+    frames: &mut Vec<Frame>,
+    raw: &mut Vec<(Range<usize>, Style)>,
+    tag: Tag<'_>,
+    range: Range<usize>,
+) {
+    if matches!(&tag, Tag::Item) {
+        push_list_marker(text, frames, raw, range.start);
+    } else if let Some(open) = Open::from_tag(&tag) {
+        frames.push(Frame {
+            open,
+            start: range,
+            content: Vec::new(),
+        });
+    }
+}
+
+/// Handles an `End` event: closes the top frame and records its span,
+/// delimiter row and markers.
+fn close_tag(
+    text: &str,
+    frames: &mut Vec<Frame>,
+    raw: &mut Vec<(Range<usize>, Style)>,
+    end: TagEnd,
+    range: Range<usize>,
+) {
+    let block = match end {
+        TagEnd::Heading(_)
+        | TagEnd::BlockQuote(_)
+        | TagEnd::CodeBlock
+        | TagEnd::FootnoteDefinition
+        | TagEnd::TableHead => true,
+        TagEnd::Emphasis
+        | TagEnd::Strong
+        | TagEnd::Strikethrough
+        | TagEnd::Link
+        | TagEnd::Image
+        | TagEnd::TableCell
+        | TagEnd::TableRow => false,
+        _ => return,
+    };
+    let Some(frame) = frames.pop() else {
+        return;
+    };
+    let whole = frame.whole(&range);
+    if block {
+        // Block ranges end after the line break that closes them.
+        push_trimmed(text, raw, whole.clone(), frame.open.style());
+    }
+    // The delimiter row has no events of its own: hide it and let
+    // the header's band cover it.
+    if matches!(end, TagEnd::TableHead)
+        && let Some(range) = delimiter_row(text, whole.end)
+    {
+        let mut style = frame.open.style();
+        style.marker = true;
+        raw.push((range, style));
+    }
+    // A table's `|` are delimiters too, and the row knows its cells.
+    if matches!(end, TagEnd::TableHead | TagEnd::TableRow) || frame.open.marks_delimiters() {
+        push_markers(text, raw, &frame, &whole, frames);
+    }
+    // The parent sees a child construct - delimiters included -
+    // as content, so markers of different constructs never
+    // overlap.
+    if let Some(parent) = frames.last_mut() {
+        parent.content.push(whole);
+    }
+}
+
+/// Handles a leaf event: records its content and spans it with the styles of
+/// the frames around it.
+fn push_leaf(
+    text: &str,
+    frames: &mut [Frame],
+    raw: &mut Vec<(Range<usize>, Style)>,
+    event: Event<'_>,
+    range: Range<usize>,
+) {
+    match event {
+        Event::Text(_) => {
+            record_content(frames, &range);
+            raw.push((range, active(frames)));
+        }
+        Event::Code(_) => {
+            record_content(frames, &range);
+            push_code(text, raw, range, active(frames));
+        }
+        Event::FootnoteReference(_) => {
+            record_content(frames, &range);
+            let mut style = active(frames);
+            style.footnote = true;
+            raw.push((range, style));
+        }
+        Event::InlineMath(_) => {
+            record_content(frames, &range);
+            push_math(raw, range, false, active(frames));
+        }
+        Event::DisplayMath(_) => {
+            record_content(frames, &range);
+            push_math(raw, range, true, active(frames));
+        }
+        Event::Rule => {
+            record_content(frames, &range);
+            let mut style = active(frames);
+            style.thematic_break = true;
+            // The decorations draw the rule; its source is a marker.
+            style.marker = true;
+            push_trimmed(text, raw, range, style);
+        }
+        // Breaks, HTML and everything else inside a construct is content:
+        // only the delimiters around it are markers.
+        _ => record_content(frames, &range),
+    }
 }
 
 /// The YAML front matter at the very start of a document: the opening `---`

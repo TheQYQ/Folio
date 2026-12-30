@@ -2822,111 +2822,148 @@ impl Shell {
 
     /// Applies a named tree change: creates the file or folder, or renames.
     fn apply_tree_edit(&mut self, edit: TreeEdit, name: &str) {
+        let Some(name) = self.checked_tree_name(&edit, name) else {
+            return;
+        };
+        match edit {
+            TreeEdit::NewFile { dir, .. } => self.create_tree_file(dir.join(name)),
+            TreeEdit::NewFolder { dir, .. } => self.create_tree_folder(dir.join(name)),
+            TreeEdit::Rename { path, .. } => self.rename_tree_path(path, name),
+        }
+    }
+
+    /// Trims `name` and checks it is one valid path component, reporting the
+    /// rejection against the tree edit's target.
+    fn checked_tree_name<'a>(&mut self, edit: &TreeEdit, name: &'a str) -> Option<&'a str> {
         let name = name.trim();
         if name.is_empty() {
-            return;
+            return None;
         }
-        if !valid_tree_name(name) {
-            let base = match &edit {
-                TreeEdit::NewFile { dir, .. } | TreeEdit::NewFolder { dir, .. } => dir.clone(),
-                TreeEdit::Rename { path, .. } => path.clone(),
-            };
-            self.error = Some((
-                base,
-                io::Error::new(io::ErrorKind::InvalidInput, format!("invalid name: {name}"))
-                    .to_string(),
-            ));
-            return;
+        if valid_tree_name(name) {
+            return Some(name);
         }
-        match edit {
-            TreeEdit::NewFile { dir, .. } => {
-                let path = dir.join(name);
-                match sodamd_fs::create_file(&path) {
-                    Ok(()) => {
-                        self.refresh_tree();
-                        self.open_file(path);
-                    }
-                    Err(error) => self.error = Some((path, error.to_string())),
-                }
-            }
-            TreeEdit::NewFolder { dir, .. } => {
-                let path = dir.join(name);
-                if let Err(error) = sodamd_fs::create_dir(&path) {
-                    self.error = Some((path, error.to_string()));
-                }
+        let base = match edit {
+            TreeEdit::NewFile { dir, .. } | TreeEdit::NewFolder { dir, .. } => dir.clone(),
+            TreeEdit::Rename { path, .. } => path.clone(),
+        };
+        self.error = Some((
+            base,
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid name: {name}"))
+                .to_string(),
+        ));
+        None
+    }
+
+    /// Reports a tree operation failure for `path`.
+    fn report_tree_error(&mut self, path: PathBuf, error: io::Error) {
+        self.error = Some((path, error.to_string()));
+    }
+
+    fn create_tree_file(&mut self, path: PathBuf) {
+        match sodamd_fs::create_file(&path) {
+            Ok(()) => {
                 self.refresh_tree();
+                self.open_file(path);
             }
-            TreeEdit::Rename { path, .. } => {
-                let Some(parent) = path.parent() else {
-                    return;
-                };
-                let to = parent.join(name);
-                if to == path {
-                    return;
+            Err(error) => self.report_tree_error(path, error),
+        }
+    }
+
+    fn create_tree_folder(&mut self, path: PathBuf) {
+        if let Err(error) = sodamd_fs::create_dir(&path) {
+            self.report_tree_error(path, error);
+        }
+        self.refresh_tree();
+    }
+
+    /// Renames `path` to `name`, following the change through open tabs,
+    /// history, expanded folders and recent files.
+    fn rename_tree_path(&mut self, path: PathBuf, name: &str) {
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        let to = parent.join(name);
+        if to == path {
+            return;
+        }
+        let moving: Vec<(usize, PathBuf)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| {
+                tab.path
+                    .as_deref()
+                    .and_then(|open| remap_path_prefix(open, &path, &to))
+                    .map(|moved| (index, moved))
+            })
+            .collect();
+        let moved_history: Vec<(PathBuf, PathBuf)> = moving
+            .iter()
+            .filter_map(|(index, moved)| {
+                self.tabs[*index]
+                    .path
+                    .clone()
+                    .map(|old| (old, moved.clone()))
+            })
+            .collect();
+        // Windows directory watchers hold a handle inside watched folders,
+        // blocking parent folder renames until dropped.
+        for &(index, _) in &moving {
+            self.tabs[index].disarm();
+        }
+        match sodamd_fs::rename_path(&path, &to) {
+            Ok(()) => self.finish_tree_rename(&path, &to, moving, moved_history),
+            Err(error) => {
+                for (index, _) in moving {
+                    self.tabs[index].rearm();
                 }
-                let moving: Vec<(usize, PathBuf)> = self
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, tab)| {
-                        tab.path
-                            .as_deref()
-                            .and_then(|open| remap_path_prefix(open, &path, &to))
-                            .map(|moved| (index, moved))
-                    })
-                    .collect();
-                let moved_history: Vec<(PathBuf, PathBuf)> = moving
-                    .iter()
-                    .filter_map(|(index, moved)| {
-                        self.tabs[*index]
-                            .path
-                            .clone()
-                            .map(|old| (old, moved.clone()))
-                    })
-                    .collect();
-                // Windows directory watchers hold a handle inside watched folders,
-                // blocking parent folder renames until dropped.
-                for &(index, _) in &moving {
-                    self.tabs[index].disarm();
-                }
-                match sodamd_fs::rename_path(&path, &to) {
-                    Ok(()) => {
-                        for (old, new) in moved_history {
-                            let _ = self.history.relocate(&old, &new);
-                        }
-                        for (index, moved) in moving {
-                            self.tabs[index].moved_to(moved);
-                        }
-                        // The file name is in the window title; let it refresh.
-                        self.titled = None;
-                        self.expanded = self
-                            .expanded
-                            .iter()
-                            .map(|entry| {
-                                remap_path_prefix(entry, &path, &to)
-                                    .unwrap_or_else(|| entry.clone())
-                            })
-                            .collect();
-                        let mut recent_changed = false;
-                        for recent in &mut self.prefs.recent_files {
-                            if let Some(moved) = remap_path_prefix(Path::new(recent), &path, &to) {
-                                *recent = moved.to_string_lossy().into_owned();
-                                recent_changed = true;
-                            }
-                        }
-                        if recent_changed {
-                            self.persist();
-                        }
-                        self.refresh_tree();
-                    }
-                    Err(error) => {
-                        for (index, _) in moving {
-                            self.tabs[index].rearm();
-                        }
-                        self.error = Some((path, error.to_string()));
-                    }
-                }
+                self.report_tree_error(path, error);
             }
+        }
+    }
+
+    /// Moves a renamed path's history, tabs, expanded folders and recent
+    /// entries to its new location and refreshes the tree.
+    fn finish_tree_rename(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        moving: Vec<(usize, PathBuf)>,
+        moved_history: Vec<(PathBuf, PathBuf)>,
+    ) {
+        for (old, new) in moved_history {
+            let _ = self.history.relocate(&old, &new);
+        }
+        for (index, moved) in moving {
+            self.tabs[index].moved_to(moved);
+        }
+        // The file name is in the window title; let it refresh.
+        self.titled = None;
+        self.remap_expanded_paths(from, to);
+        self.remap_recent_paths(from, to);
+        self.refresh_tree();
+    }
+
+    /// Repoints expanded folders at a renamed path.
+    fn remap_expanded_paths(&mut self, from: &Path, to: &Path) {
+        self.expanded = self
+            .expanded
+            .iter()
+            .map(|entry| remap_path_prefix(entry, from, to).unwrap_or_else(|| entry.clone()))
+            .collect();
+    }
+
+    /// Repoints recent files at a renamed path, persisting when one changed.
+    fn remap_recent_paths(&mut self, from: &Path, to: &Path) {
+        let mut recent_changed = false;
+        for recent in &mut self.prefs.recent_files {
+            if let Some(moved) = remap_path_prefix(Path::new(recent), from, to) {
+                *recent = moved.to_string_lossy().into_owned();
+                recent_changed = true;
+            }
+        }
+        if recent_changed {
+            self.persist();
         }
     }
 
@@ -3314,6 +3351,25 @@ impl Shell {
             editor::select_all(ctx, tab);
             return;
         }
+        if focused && self.navigate_blocks_on_arrow(ctx, id) {
+            return;
+        }
+        let Some(selected) = editor::cross_selection(ctx, id) else {
+            return;
+        };
+        if take_input_event(ctx, |event| matches!(event, Event::Copy)).is_some() {
+            self.copy_selection(ctx, false);
+            return;
+        }
+        if self.readonly {
+            return;
+        }
+        self.handle_cross_selection_edit(ctx, selected);
+    }
+
+    /// Advances the cross-block selection on an arrow key press, returning
+    /// true when the key moved it.
+    fn navigate_blocks_on_arrow(&self, ctx: &egui::Context, id: egui::Id) -> bool {
         let arrow = ctx.input(|input| {
             input.events.iter().any(|event| {
                 matches!(
@@ -3326,56 +3382,25 @@ impl Shell {
                 )
             })
         });
-        if arrow && focused {
-            let text = self
-                .active_tab()
-                .map(|tab| tab.text.clone())
-                .unwrap_or_default();
-            if editor::handle_block_navigation(ctx, &text, id) {
-                return;
-            }
+        if !arrow {
+            return false;
         }
-        let Some(selected) = editor::cross_selection(ctx, id) else {
-            return;
-        };
-        let copy = ctx.input_mut(|input| {
-            let pos = input
-                .events
-                .iter()
-                .position(|event| matches!(event, Event::Copy))?;
-            input.events.remove(pos);
-            Some(())
-        });
-        if copy.is_some() {
-            self.copy_selection(ctx, false);
-            return;
-        }
-        if self.readonly {
-            return;
-        }
-        let cut = ctx.input_mut(|input| {
-            let pos = input
-                .events
-                .iter()
-                .position(|event| matches!(event, Event::Cut))?;
-            input.events.remove(pos);
-            Some(())
-        });
-        if cut.is_some() {
+        let text = self
+            .active_tab()
+            .map(|tab| tab.text.clone())
+            .unwrap_or_default();
+        editor::handle_block_navigation(ctx, &text, id)
+    }
+
+    /// Applies a cut, paste, delete or typed event to the cross-block selection.
+    fn handle_cross_selection_edit(&mut self, ctx: &egui::Context, selected: Range<usize>) {
+        if take_input_event(ctx, |event| matches!(event, Event::Cut)).is_some() {
             self.copy_selection(ctx, true);
             return;
         }
-        let pasted = ctx.input_mut(|input| {
-            let pos = input
-                .events
-                .iter()
-                .position(|event| matches!(event, Event::Paste(_)))?;
-            match input.events.remove(pos) {
-                Event::Paste(text) => Some(text),
-                _ => None,
-            }
-        });
-        if let Some(pasted) = pasted {
+        if let Some(Event::Paste(pasted)) =
+            take_input_event(ctx, |event| matches!(event, Event::Paste(_)))
+        {
             self.paste_text_at(ctx, selected, &pasted.replace("\r\n", "\n"));
             return;
         }
@@ -3384,31 +3409,24 @@ impl Shell {
                 || input.consume_key(Modifiers::NONE, Key::Delete)
         });
         if delete {
-            if let Some(tab) = self.active_tab_mut() {
-                let outcome = insert_at(&tab.text, selected, "");
-                editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
-            }
+            self.replace_cross_selection(ctx, selected, "");
             return;
         }
-        let typed: String = ctx.input_mut(|input| {
-            let mut text = String::new();
-            input.events.retain(|event| match event {
-                Event::Text(text_part) => {
-                    text.push_str(text_part);
-                    false
-                }
-                Event::Ime(egui::ImeEvent::Commit(text_part)) => {
-                    text.push_str(text_part);
-                    false
-                }
-                _ => true,
-            });
-            text
-        });
-        if !typed.is_empty()
-            && let Some(tab) = self.active_tab_mut()
-        {
-            let outcome = insert_at(&tab.text, selected, &typed);
+        let typed = take_typed_text(ctx);
+        if !typed.is_empty() {
+            self.replace_cross_selection(ctx, selected, &typed);
+        }
+    }
+
+    /// Replaces the cross-block selection with `insert`, leaving the caret after it.
+    fn replace_cross_selection(
+        &mut self,
+        ctx: &egui::Context,
+        selected: Range<usize>,
+        insert: &str,
+    ) {
+        if let Some(tab) = self.active_tab_mut() {
+            let outcome = insert_at(&tab.text, selected, insert);
             editor::commit_external_edit(ctx, tab, outcome.text, outcome.selection);
         }
     }
@@ -5672,6 +5690,33 @@ fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Out
         text,
         selection: caret..caret,
     }
+}
+
+/// Removes and returns the first input event matching `predicate`.
+fn take_input_event(ctx: &egui::Context, predicate: impl Fn(&Event) -> bool) -> Option<Event> {
+    ctx.input_mut(|input| {
+        let pos = input.events.iter().position(predicate)?;
+        Some(input.events.remove(pos))
+    })
+}
+
+/// Drains typed text and committed IME input from this frame, in order.
+fn take_typed_text(ctx: &egui::Context) -> String {
+    ctx.input_mut(|input| {
+        let mut text = String::new();
+        input.events.retain(|event| match event {
+            Event::Text(text_part) => {
+                text.push_str(text_part);
+                false
+            }
+            Event::Ime(egui::ImeEvent::Commit(text_part)) => {
+                text.push_str(text_part);
+                false
+            }
+            _ => true,
+        });
+        text
+    })
 }
 
 /// Closing a clean window needs no prompt or save work, so the UI pass that
