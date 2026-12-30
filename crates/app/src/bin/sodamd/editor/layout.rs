@@ -99,6 +99,15 @@ fn shrink_blank_rows(
     font_size: f32,
     reveal: &Range<usize>,
 ) {
+    let blank = blank_line_bytes(text, spans);
+    let rows = blank_row_heights(text, spans, &blank, tokens);
+    job.sections =
+        split_sections_for_blank_rows(std::mem::take(&mut job.sections), &rows, font_size, reveal);
+}
+
+/// Byte offsets of the newlines that open blank lines outside code blocks and
+/// front matter.
+fn blank_line_bytes(text: &str, spans: &[Span]) -> Vec<usize> {
     let bytes = text.as_bytes();
     // The newline that opens an empty paragraph: the previous byte is a
     // newline too. The code block ranges are walked alongside the bytes;
@@ -119,7 +128,18 @@ fn shrink_blank_rows(
             blank.push(at);
         }
     }
+    blank
+}
 
+/// The row height each blank newline gets: consecutive blank lines share one
+/// gap between the blocks around them.
+fn blank_row_heights(
+    text: &str,
+    spans: &[Span],
+    blank: &[usize],
+    tokens: &Tokens,
+) -> Vec<(usize, f32)> {
+    let bytes = text.as_bytes();
     // Consecutive blank lines are one gap, shared between their rows: a
     // second empty line does not stack another full gap into the page.
     let mut rows: Vec<(usize, f32)> = Vec::with_capacity(blank.len());
@@ -149,10 +169,20 @@ fn shrink_blank_rows(
         }
         first = last + 1;
     }
+    rows
+}
 
-    let mut sections = Vec::with_capacity(job.sections.len());
+/// Splits each section at blank-row edges and gives the newline its row
+/// height (or the compact caret height when the caret sits on it).
+fn split_sections_for_blank_rows(
+    sections: Vec<LayoutSection>,
+    rows: &[(usize, f32)],
+    font_size: f32,
+    reveal: &Range<usize>,
+) -> Vec<LayoutSection> {
+    let mut split = Vec::with_capacity(sections.len());
     let mut row = 0;
-    for section in job.sections.drain(..) {
+    for section in sections {
         let mut edges = vec![section.byte_range.start, section.byte_range.end];
         let from = rows.partition_point(|&(at, _)| at < section.byte_range.start);
         let to = rows.partition_point(|&(at, _)| at < section.byte_range.end);
@@ -180,7 +210,7 @@ fn shrink_blank_rows(
                 });
                 row += 1;
             }
-            sections.push(LayoutSection {
+            split.push(LayoutSection {
                 leading_space: if start == section.byte_range.start {
                     section.leading_space
                 } else {
@@ -191,7 +221,7 @@ fn shrink_blank_rows(
             });
         }
     }
-    job.sections = sections;
+    split
 }
 
 /// The kind of block a line belongs to, as far as the blank lines around it
