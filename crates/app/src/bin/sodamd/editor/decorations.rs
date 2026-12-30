@@ -893,90 +893,108 @@ pub(crate) struct FencedCodeBlock {
 /// Extracts fenced code blocks (` ``` ` / ` ~~~ `) with their language label
 /// and inner source body (excluding opening and closing fence lines).
 pub(crate) fn fenced_code_blocks(text: &str, spans: &[Span]) -> Vec<FencedCodeBlock> {
+    merged_code_block_ranges(text, spans)
+        .into_iter()
+        .filter_map(|range| fenced_code_block(text, range))
+        .collect()
+}
+
+/// The fence character and its run length when a line opens with at least
+/// three backticks or tildes.
+fn fence_marker(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let fence_ch = trimmed
+        .chars()
+        .next()
+        .filter(|ch| *ch == '`' || *ch == '~')?;
+    let fence_len = trimmed.chars().take_while(|ch| *ch == fence_ch).count();
+    (fence_len >= 3).then_some((fence_ch, fence_len))
+}
+
+/// Whether `text` is a closing fence for a block opened with `fence_ch`
+/// repeated `fence_len` times; trailing whitespace is allowed.
+fn is_closing_fence(text: &str, fence_ch: char, fence_len: usize) -> bool {
+    let trimmed = text.trim_start();
+    let close_len = trimmed.chars().take_while(|ch| *ch == fence_ch).count();
+    close_len >= fence_len && trimmed[close_len..].chars().all(char::is_whitespace)
+}
+
+/// pulldown-cmark leaves the newline before a closing fence outside the
+/// span; the next code span is that closing fence when only a line ending
+/// separates it from the open block.
+fn closes_open_fence(
+    text: &str,
+    prev_end: usize,
+    span: &Range<usize>,
+    open_fence: Option<(char, usize)>,
+) -> bool {
+    let Some((fence_ch, fence_len)) = open_fence else {
+        return false;
+    };
+    if !matches!(text.get(prev_end..span.start), Some("\n" | "\r\n")) {
+        return false;
+    }
+    text.get(span.clone())
+        .is_some_and(|piece| is_closing_fence(piece, fence_ch, fence_len))
+}
+
+/// The source ranges of code-block spans, merging the spans pulldown-cmark
+/// splits at closing fences and nested syntax highlighting boundaries.
+fn merged_code_block_ranges(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
     let mut merged: Vec<Range<usize>> = Vec::new();
     let mut open_fence: Option<(char, usize)> = None;
     for span in spans.iter().filter(|span| span.style.code_block) {
-        let mut closed = false;
-        let should_merge = merged.last().is_some_and(|prev| {
-            if span.range.start <= prev.end {
-                return true;
-            }
-            // pulldown-cmark leaves the newline before a closing fence outside
-            // the span; merge that closing fence back into its opening block.
-            if let Some((fence_ch, fence_len)) = open_fence
-                && let Some(gap) = text.get(prev.end..span.range.start)
-                && matches!(gap, "\n" | "\r\n")
-                && let Some(piece) = text.get(span.range.clone())
-            {
-                let t = piece.trim_start();
-                let n = t.chars().take_while(|c| *c == fence_ch).count();
-                if n >= fence_len && t[n..].chars().all(char::is_whitespace) {
-                    closed = true;
-                    return true;
-                }
-            }
-            false
-        });
-        if should_merge {
+        let prev_end = merged.last().map(|prev| prev.end);
+        let overlaps = prev_end.is_some_and(|end| span.range.start <= end);
+        let closes = !overlaps
+            && prev_end.is_some_and(|end| closes_open_fence(text, end, &span.range, open_fence));
+        if overlaps || closes {
             if let Some(last) = merged.last_mut() {
                 last.end = last.end.max(span.range.end);
             }
-            if closed {
+            if closes {
                 open_fence = None;
             }
         } else {
             open_fence = text.get(span.range.clone()).and_then(|piece| {
-                let first = piece.split('\n').next().unwrap_or(piece).trim_start();
-                let ch = first.chars().next().filter(|c| *c == '`' || *c == '~')?;
-                let len = first.chars().take_while(|c| *c == ch).count();
-                (len >= 3).then_some((ch, len))
+                let first_line = piece.split('\n').next().unwrap_or(piece);
+                fence_marker(first_line)
             });
             merged.push(span.range.clone());
         }
     }
-    let mut blocks = Vec::new();
-    for range in merged {
-        let Some(slice) = text.get(range.clone()) else {
-            continue;
-        };
-        let (first_line, rest) = match slice.find('\n') {
-            Some(nl) => (&slice[..nl], &slice[nl + 1..]),
-            None => (slice, ""),
-        };
-        let trimmed = first_line.trim_start();
-        let Some(fence_ch) = trimmed.chars().next().filter(|ch| *ch == '`' || *ch == '~') else {
-            continue;
-        };
-        let fence_len = trimmed.chars().take_while(|ch| *ch == fence_ch).count();
-        if fence_len < 3 {
-            continue;
-        }
-        let language = fence_language(first_line).map(str::to_owned);
-        let mut body = rest;
-        let without_trailing_nl = body.strip_suffix('\n').unwrap_or(body);
-        let without_trailing_cr = without_trailing_nl
-            .strip_suffix('\r')
-            .unwrap_or(without_trailing_nl);
-        let (before_last, last_line) = match without_trailing_cr.rfind('\n') {
-            Some(nl) => (&without_trailing_cr[..=nl], &without_trailing_cr[nl + 1..]),
-            None => ("", without_trailing_cr),
-        };
-        let last_trim = last_line.trim_start();
-        let close_len = last_trim.chars().take_while(|ch| *ch == fence_ch).count();
-        let is_closing =
-            close_len >= fence_len && last_trim[close_len..].chars().all(char::is_whitespace);
-        if is_closing {
-            body = before_last;
-        }
-        let code = body.strip_suffix('\n').unwrap_or(body);
-        let code = code.strip_suffix('\r').unwrap_or(code).to_owned();
-        blocks.push(FencedCodeBlock {
-            range,
-            language,
-            code,
-        });
+    merged
+}
+
+/// Parses one merged code-block range into its language and inner body.
+fn fenced_code_block(text: &str, range: Range<usize>) -> Option<FencedCodeBlock> {
+    let slice = text.get(range.clone())?;
+    let (first_line, rest) = slice.split_once('\n').unwrap_or((slice, ""));
+    let (fence_ch, fence_len) = fence_marker(first_line)?;
+    Some(FencedCodeBlock {
+        range,
+        language: fence_language(first_line).map(str::to_owned),
+        code: fence_body(rest, fence_ch, fence_len),
+    })
+}
+
+/// The source body between a block's opening fence line and its optional
+/// closing fence line, without the surrounding line ending.
+fn fence_body(rest: &str, fence_ch: char, fence_len: usize) -> String {
+    let without_trailing_nl = rest.strip_suffix('\n').unwrap_or(rest);
+    let without_trailing_cr = without_trailing_nl
+        .strip_suffix('\r')
+        .unwrap_or(without_trailing_nl);
+    let (before_last, last_line) = match without_trailing_cr.rfind('\n') {
+        Some(nl) => (&without_trailing_cr[..=nl], &without_trailing_cr[nl + 1..]),
+        None => ("", without_trailing_cr),
+    };
+    let mut body = rest;
+    if is_closing_fence(last_line, fence_ch, fence_len) {
+        body = before_last;
     }
-    blocks
+    let code = body.strip_suffix('\n').unwrap_or(body);
+    code.strip_suffix('\r').unwrap_or(code).to_owned()
 }
 
 const CODE_LANGUAGES: &[&str] = &[
