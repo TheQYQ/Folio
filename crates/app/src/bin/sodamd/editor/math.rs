@@ -1926,14 +1926,15 @@ fn column_align(kind: EnvKind, column: usize) -> ColumnAlign {
     }
 }
 
-fn measure_environment(
-    ui: &Ui,
-    kind: EnvKind,
-    rows: &[Vec<MathNode>],
-    row_gaps: &[f32],
-    size: f32,
-    color: Color32,
-) -> Measured {
+struct EnvironmentGeometry {
+    unit: f32,
+    column_gap: f32,
+    row_gap: f32,
+    left: Option<&'static str>,
+    right: Option<&'static str>,
+}
+
+fn environment_geometry(kind: EnvKind, size: f32) -> EnvironmentGeometry {
     let (unit, left, right) = match kind {
         EnvKind::Matrix { left, right, small } => {
             (if small { size * 0.78 } else { size }, left, right)
@@ -1941,21 +1942,6 @@ fn measure_environment(
         EnvKind::Cases => (size, Some("{"), None),
         EnvKind::Aligned | EnvKind::Gathered => (size, None, None),
     };
-    let cells: Vec<Vec<Measured>> = rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|node| measure(ui, node, unit, color))
-                .collect()
-        })
-        .collect();
-    let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
-    let mut widths = vec![0.0f32; columns];
-    for row in &cells {
-        for (column, cell) in row.iter().enumerate() {
-            widths[column] = widths[column].max(cell.width);
-        }
-    }
     let column_gap = match kind {
         EnvKind::Gathered => unit * 0.8,
         _ => unit * 0.7,
@@ -1964,41 +1950,93 @@ fn measure_environment(
         EnvKind::Aligned => unit * 0.25,
         _ => unit * 0.35,
     };
-    let mut row_ascent = Vec::with_capacity(cells.len());
-    let mut row_descent = Vec::with_capacity(cells.len());
-    for row in &cells {
+    EnvironmentGeometry {
+        unit,
+        column_gap,
+        row_gap,
+        left,
+        right,
+    }
+}
+
+fn measure_environment_cells(
+    ui: &Ui,
+    rows: &[Vec<MathNode>],
+    unit: f32,
+    color: Color32,
+) -> Vec<Vec<Measured>> {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|node| measure(ui, node, unit, color))
+                .collect()
+        })
+        .collect()
+}
+
+fn environment_column_widths(cells: &[Vec<Measured>]) -> Vec<f32> {
+    let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
+    let mut widths = vec![0.0f32; columns];
+    for row in cells {
+        for (column, cell) in row.iter().enumerate() {
+            widths[column] = widths[column].max(cell.width);
+        }
+    }
+    widths
+}
+
+struct EnvironmentRows {
+    ascents: Vec<f32>,
+    tops: Vec<f32>,
+    height: f32,
+}
+
+fn environment_rows(
+    cells: &[Vec<Measured>],
+    row_gaps: &[f32],
+    geometry: &EnvironmentGeometry,
+) -> EnvironmentRows {
+    let mut ascents = Vec::with_capacity(cells.len());
+    let mut descents = Vec::with_capacity(cells.len());
+    for row in cells {
         let mut ascent = row.iter().map(|cell| cell.ascent).fold(0.0f32, f32::max);
         let mut descent = row.iter().map(|cell| cell.descent).fold(0.0f32, f32::max);
         if ascent + descent <= 0.0 {
-            ascent = unit * 0.75;
-            descent = unit * 0.25;
+            ascent = geometry.unit * 0.75;
+            descent = geometry.unit * 0.25;
         }
-        row_ascent.push(ascent);
-        row_descent.push(descent);
+        ascents.push(ascent);
+        descents.push(descent);
     }
-    let mut row_tops = Vec::with_capacity(cells.len());
+    let mut tops = Vec::with_capacity(cells.len());
     let mut top = 0.0f32;
     for index in 0..cells.len() {
-        row_tops.push(top);
-        top += row_ascent[index] + row_descent[index];
+        tops.push(top);
+        top += ascents[index] + descents[index];
         if index + 1 < cells.len() {
             let extra = row_gaps.get(index).copied().unwrap_or(0.0);
-            top += (row_gap + extra * unit).max(0.0);
+            top += (geometry.row_gap + extra * geometry.unit).max(0.0);
         }
     }
-    let content_height = top;
-    let content_width = if columns == 0 {
-        0.0
-    } else {
-        widths.iter().sum::<f32>() + column_gap * (columns - 1) as f32
-    };
-    let axis = unit * 0.28;
-    let ascent = content_height / 2.0 + axis;
-    let descent = (content_height - ascent).max(0.0);
+    EnvironmentRows {
+        ascents,
+        tops,
+        height: top,
+    }
+}
+
+fn environment_items(
+    cells: &[Vec<Measured>],
+    geometry: &EnvironmentGeometry,
+    widths: &[f32],
+    rows: &EnvironmentRows,
+    ascent: f32,
+    kind: EnvKind,
+) -> Vec<MathItem> {
     let mut items = Vec::new();
     for (row_index, row) in cells.iter().enumerate() {
         let mut x = 0.0f32;
-        let baseline = -ascent + row_tops[row_index] + row_ascent[row_index];
+        let baseline = -ascent + rows.tops[row_index] + rows.ascents[row_index];
         for (column, mut cell) in row.iter().cloned().enumerate() {
             let width = widths[column];
             let offset = match column_align(kind, column) {
@@ -2008,16 +2046,47 @@ fn measure_environment(
             };
             cell.translate(x + offset, baseline);
             items.extend(cell.items);
-            x += width + column_gap;
+            x += width + geometry.column_gap;
         }
     }
+    items
+}
+
+fn measure_environment(
+    ui: &Ui,
+    kind: EnvKind,
+    rows: &[Vec<MathNode>],
+    row_gaps: &[f32],
+    size: f32,
+    color: Color32,
+) -> Measured {
+    let geometry = environment_geometry(kind, size);
+    let cells = measure_environment_cells(ui, rows, geometry.unit, color);
+    let widths = environment_column_widths(&cells);
+    let row_layout = environment_rows(&cells, row_gaps, &geometry);
+    let content_width = if widths.is_empty() {
+        0.0
+    } else {
+        widths.iter().sum::<f32>() + geometry.column_gap * (widths.len() - 1) as f32
+    };
+    let axis = geometry.unit * 0.28;
+    let ascent = row_layout.height / 2.0 + axis;
+    let descent = (row_layout.height - ascent).max(0.0);
+    let items = environment_items(&cells, &geometry, &widths, &row_layout, ascent, kind);
     let content = Measured {
         width: content_width,
         ascent,
         descent,
         items,
     };
-    wrap_delimiters(ui, content, left, right, unit, color)
+    wrap_delimiters(
+        ui,
+        content,
+        geometry.left,
+        geometry.right,
+        geometry.unit,
+        color,
+    )
 }
 
 fn measure_delimiter(
