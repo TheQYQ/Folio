@@ -207,21 +207,24 @@ pub fn install_with(ctx: &egui::Context, motion: Motion) {
 
 /// The egui style for one appearance with a motion policy.
 pub fn style_with(tokens: &Tokens, motion: Motion) -> Style {
-    let c = &tokens.colors;
-    let t = &tokens.typography;
-    let k = &tokens.control;
-    let bold = FontFamily::Name(BOLD.into());
-    let control_rounding = Rounding::same(k.radius_small);
-    let border = || Stroke::new(k.border_width, color(c.border));
-
     let mut style = Style {
-        visuals: if c.bg.luminance() < 0.5 {
+        visuals: if tokens.colors.bg.luminance() < 0.5 {
             Visuals::dark()
         } else {
             Visuals::light()
         },
         ..Style::default()
     };
+    apply_text_styles(&mut style, tokens);
+    apply_spacing(&mut style, tokens, motion);
+    apply_visuals(&mut style, tokens, motion);
+    apply_widgets(&mut style, tokens);
+    style
+}
+
+fn apply_text_styles(style: &mut Style, tokens: &Tokens) {
+    let t = &tokens.typography;
+    let bold = FontFamily::Name(BOLD.into());
     style.text_styles = [
         (
             TextStyle::Small,
@@ -241,7 +244,10 @@ pub fn style_with(tokens: &Tokens, motion: Motion) -> Style {
     ]
     .into_iter()
     .collect();
+}
 
+fn apply_spacing(style: &mut Style, tokens: &Tokens, motion: Motion) {
+    let k = &tokens.control;
     style.spacing.item_spacing = egui::vec2(k.space_sm, k.space_sm);
     style.spacing.button_padding = egui::vec2(k.space_md, k.space_xs);
     // Also the minimum height of buttons, menu entries and inputs.
@@ -263,7 +269,12 @@ pub fn style_with(tokens: &Tokens, motion: Motion) -> Style {
         foreground_color: true,
         ..egui::style::ScrollStyle::floating()
     };
+}
 
+fn apply_visuals(style: &mut Style, tokens: &Tokens, motion: Motion) {
+    let c = &tokens.colors;
+    let k = &tokens.control;
+    let border = || Stroke::new(k.border_width, color(c.border));
     let v = &mut style.visuals;
     // Let widget states choose their own ink; labels still fall back to `text`.
     v.override_text_color = None;
@@ -286,7 +297,13 @@ pub fn style_with(tokens: &Tokens, motion: Motion) -> Style {
     // A blinking caret schedules a repaint every half second even at idle;
     // a CPU rasterizer cannot afford that, so the caret stays solid.
     v.text_cursor.blink = !motion.reduced;
+}
 
+fn apply_widgets(style: &mut Style, tokens: &Tokens) {
+    let c = &tokens.colors;
+    let k = &tokens.control;
+    let control_rounding = Rounding::same(k.radius_small);
+    let v = &mut style.visuals;
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = color(c.surface);
     w.noninteractive.weak_bg_fill = color(c.surface);
@@ -311,8 +328,6 @@ pub fn style_with(tokens: &Tokens, motion: Motion) -> Style {
     w.active.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.active.rounding = control_rounding;
     w.open = w.hovered;
-
-    style
 }
 
 /// Soft, warm elevation shared by popups and dialogs.
