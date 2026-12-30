@@ -1164,8 +1164,20 @@ impl Shell {
     }
 
     fn edit_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
         let active = self.active.is_some();
+        self.edit_history_items(ui);
+        menu_separator(ui);
+        self.edit_clipboard_items(ui, active);
+        menu_separator(ui);
+        self.edit_line_items(ui, active);
+        menu_separator(ui);
+        self.edit_navigation_items(ui, active);
+        menu_separator(ui);
+        self.edit_search_items(ui);
+    }
+
+    fn edit_history_items(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
         let (undo, redo) = self.edit_history_available(ui.ctx());
         if ui
             .add_enabled(undo, menu_item(s.item_undo, "Ctrl+Z"))
@@ -1179,7 +1191,10 @@ impl Shell {
         {
             self.history(ui.ctx(), true);
         }
-        menu_separator(ui);
+    }
+
+    fn edit_clipboard_items(&mut self, ui: &mut Ui, active: bool) {
+        let s = strings(self.lang);
         if ui
             .add_enabled(active, menu_item(s.item_copy, "Ctrl+C"))
             .clicked()
@@ -1204,7 +1219,10 @@ impl Shell {
         {
             self.select_all(ui.ctx());
         }
-        menu_separator(ui);
+    }
+
+    fn edit_line_items(&mut self, ui: &mut Ui, active: bool) {
+        let s = strings(self.lang);
         if ui
             .add_enabled(active, menu_item(s.item_move_line_up, "Alt+↑"))
             .clicked()
@@ -1223,7 +1241,10 @@ impl Shell {
         {
             self.run_command(Command::DeleteLine, ui.ctx());
         }
-        menu_separator(ui);
+    }
+
+    fn edit_navigation_items(&mut self, ui: &mut Ui, active: bool) {
+        let s = strings(self.lang);
         if ui
             .add_enabled(active, menu_item(s.item_jump_top, "Ctrl+Home"))
             .clicked()
@@ -1236,7 +1257,11 @@ impl Shell {
         {
             self.jump(ui.ctx(), true);
         }
-        menu_separator(ui);
+    }
+
+    fn edit_search_items(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let active = self.active.is_some();
         if ui
             .add_enabled(active, menu_item(s.item_find, "Ctrl+F"))
             .clicked()
