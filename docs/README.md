@@ -5,6 +5,7 @@
 | [HANDOFF.md](HANDOFF.md) | Project status, known limitations, and technical notes for whoever picks up the work |
 | [DOMAIN.md](DOMAIN.md) | Domain language, ownership boundaries, offset conventions, and core invariants (DDD-lite reference) |
 | [HANDOFF_PROMPT.md](HANDOFF_PROMPT.md) | Prompt for handing the project to a new agent |
+| [HANDOFF_MAINTAINABILITY.md](HANDOFF_MAINTAINABILITY.md) | Handoff for the maintainability observation and modular refactoring agent (MI baseline, workflow, next candidates) |
 | [plans/2026-12-22-cicd-pipeline-design.md](plans/2026-12-22-cicd-pipeline-design.md) | CI/CD pipeline design (2026-12-22; completed and merged in PR #227) |
 | [plans/2026-12-22-cicd-pipeline.md](plans/2026-12-22-cicd-pipeline.md) | CI/CD pipeline implementation plan (2026-12-22; completed and merged in PR #227) |
 | [samples/sample_conflict.md](samples/sample_conflict.md) | Sample document for exercising external-change/conflict handling |
