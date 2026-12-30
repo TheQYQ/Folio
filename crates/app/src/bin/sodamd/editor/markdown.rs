@@ -716,13 +716,7 @@ pub struct Link {
 /// Only top-level links are reported: an autolink nested in another link's
 /// label belongs to the outer link.
 pub fn links(text: &str) -> Vec<Link> {
-    let mut links = Vec::new();
-    let mut run: Option<TextRun> = None;
-    let mut last: Option<char> = None;
-    let mut open: Option<OpenLink> = None;
-    let mut link_depth = 0usize;
-    let mut image_depth = 0usize;
-    let mut code_depth = 0usize;
+    let mut scan = LinkScan::default();
     // The same extensions as `spans`, so what is styled as a link and what is
     // clickable agree. GFM autolink literals have no parser option: like the
     // HTML exporter, they are scanned from the text events.
@@ -733,84 +727,9 @@ pub fn links(text: &str) -> Vec<Link> {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
-        // A link's label spans every event between its Start and its own End.
-        if let Some(link) = open.as_mut()
-            && !(matches!(event, Event::End(TagEnd::Link)) && link_depth == 1)
-        {
-            link.cover(&range);
-        }
-        match event {
-            Event::Start(tag) => {
-                flush_run(&mut run, &mut last, &mut links);
-                last = None;
-                match tag {
-                    Tag::Link {
-                        link_type,
-                        dest_url,
-                        ..
-                    } => {
-                        if link_depth == 0 && image_depth == 0 {
-                            open = Some(OpenLink {
-                                link_type,
-                                source: range,
-                                label: None,
-                                target: link_target(&dest_url, link_type),
-                            });
-                        }
-                        link_depth += 1;
-                    }
-                    Tag::Image { .. } => image_depth += 1,
-                    Tag::CodeBlock(_) => code_depth += 1,
-                    _ => {}
-                }
-            }
-            Event::End(end) => {
-                flush_run(&mut run, &mut last, &mut links);
-                last = None;
-                match end {
-                    TagEnd::Link => {
-                        link_depth = link_depth.saturating_sub(1);
-                        if link_depth == 0
-                            && let Some(pending) = open.take()
-                            && let Some(link) = pending.finish(text, &range)
-                        {
-                            links.push(link);
-                        }
-                    }
-                    TagEnd::Image => image_depth = image_depth.saturating_sub(1),
-                    TagEnd::CodeBlock => code_depth = code_depth.saturating_sub(1),
-                    _ => {}
-                }
-            }
-            Event::Text(content) => {
-                if open.is_none() && image_depth == 0 && code_depth == 0 {
-                    run.get_or_insert_with(|| TextRun {
-                        text: String::new(),
-                        sources: Vec::new(),
-                    })
-                    .push(text, &content, range);
-                } else {
-                    flush_run(&mut run, &mut last, &mut links);
-                    last = content.chars().next_back();
-                }
-            }
-            // A soft or hard line break is a word boundary: a URL starting
-            // the next line is a literal even when the previous line ended
-            // with a letter, as the GFM preview renders it.
-            Event::SoftBreak | Event::HardBreak => {
-                flush_run(&mut run, &mut last, &mut links);
-                last = None;
-            }
-            _ => flush_run(&mut run, &mut last, &mut links),
-        }
+        scan.handle(text, event, range);
     }
-    flush_run(&mut run, &mut last, &mut links);
-    // Front matter is metadata, not Markdown, just as in `spans`.
-    if let Some(front) = front_matter(text) {
-        links.retain(|link| !(front.start <= link.source.start && link.source.end <= front.end));
-    }
-    links.sort_by_key(|link| link.source.start);
-    links
+    scan.finish(text)
 }
 
 /// The link whose clickable label covers `byte`, a byte offset into `text`.
@@ -949,6 +868,114 @@ fn flush_run(run: &mut Option<TextRun>, last: &mut Option<char>, links: &mut Vec
         });
     }
     *last = run.text.chars().next_back();
+}
+
+#[derive(Default)]
+struct LinkScan {
+    links: Vec<Link>,
+    run: Option<TextRun>,
+    last: Option<char>,
+    open: Option<OpenLink>,
+    link_depth: usize,
+    image_depth: usize,
+    code_depth: usize,
+}
+
+impl LinkScan {
+    fn handle(&mut self, text: &str, event: Event<'_>, range: Range<usize>) {
+        // A link's label spans every event between its Start and its own End.
+        if let Some(link) = self.open.as_mut()
+            && !(matches!(event, Event::End(TagEnd::Link)) && self.link_depth == 1)
+        {
+            link.cover(&range);
+        }
+        match event {
+            Event::Start(tag) => self.start_tag(tag, range),
+            Event::End(end) => self.end_tag(text, end, &range),
+            Event::Text(content) => self.text_event(text, &content, range),
+            // A soft or hard line break is a word boundary: a URL starting
+            // the next line is a literal even when the previous line ended
+            // with a letter, as the GFM preview renders it.
+            Event::SoftBreak | Event::HardBreak => {
+                self.flush();
+                self.last = None;
+            }
+            _ => self.flush(),
+        }
+    }
+
+    fn start_tag(&mut self, tag: Tag<'_>, range: Range<usize>) {
+        self.flush();
+        self.last = None;
+        match tag {
+            Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            } => {
+                if self.link_depth == 0 && self.image_depth == 0 {
+                    self.open = Some(OpenLink {
+                        link_type,
+                        source: range,
+                        label: None,
+                        target: link_target(&dest_url, link_type),
+                    });
+                }
+                self.link_depth += 1;
+            }
+            Tag::Image { .. } => self.image_depth += 1,
+            Tag::CodeBlock(_) => self.code_depth += 1,
+            _ => {}
+        }
+    }
+
+    fn end_tag(&mut self, text: &str, end: TagEnd, range: &Range<usize>) {
+        self.flush();
+        self.last = None;
+        match end {
+            TagEnd::Link => {
+                self.link_depth = self.link_depth.saturating_sub(1);
+                if self.link_depth == 0
+                    && let Some(pending) = self.open.take()
+                    && let Some(link) = pending.finish(text, range)
+                {
+                    self.links.push(link);
+                }
+            }
+            TagEnd::Image => self.image_depth = self.image_depth.saturating_sub(1),
+            TagEnd::CodeBlock => self.code_depth = self.code_depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    fn text_event(&mut self, text: &str, content: &str, range: Range<usize>) {
+        if self.open.is_none() && self.image_depth == 0 && self.code_depth == 0 {
+            self.run
+                .get_or_insert_with(|| TextRun {
+                    text: String::new(),
+                    sources: Vec::new(),
+                })
+                .push(text, content, range);
+        } else {
+            self.flush();
+            self.last = content.chars().next_back();
+        }
+    }
+
+    fn flush(&mut self) {
+        flush_run(&mut self.run, &mut self.last, &mut self.links);
+    }
+
+    fn finish(mut self, text: &str) -> Vec<Link> {
+        self.flush();
+        // Front matter is metadata, not Markdown, just as in `spans`.
+        if let Some(front) = front_matter(text) {
+            self.links
+                .retain(|link| !(front.start <= link.source.start && link.source.end <= front.end));
+        }
+        self.links.sort_by_key(|link| link.source.start);
+        self.links
+    }
 }
 
 // GFM autolink literals follow the rules the preview implements in
