@@ -595,11 +595,14 @@ pub fn show_table(
     output
 }
 
-struct CellVisuals {
+struct CellVisuals<'a> {
     inner_width: f32,
     font: FontId,
     alignment: Align,
     fill: Color32,
+    tokens: &'a Tokens,
+    font_size: f32,
+    header: bool,
 }
 
 fn cell_visuals(
@@ -608,7 +611,7 @@ fn cell_visuals(
     font_size: f32,
     column_width: f32,
     align: Option<crate::commands::ColumnAlign>,
-) -> CellVisuals {
+) -> CellVisuals<'_> {
     let inner_width = (column_width - 2.0 * CELL_PAD_X).max(24.0);
     let font = if header {
         FontId::new(font_size, FontFamily::Name(crate::fonts::BOLD.into()))
@@ -630,6 +633,9 @@ fn cell_visuals(
         font,
         alignment,
         fill,
+        tokens,
+        font_size,
+        header,
     }
 }
 
@@ -814,6 +820,89 @@ fn finish_cell(
     }
 }
 
+/// The cell's focus, selection and styled presentation for this frame.
+fn cell_presentation(
+    ui: &Ui,
+    widget_id: Id,
+    raw: &str,
+    spans: &[markdown::Span],
+    visuals: &CellVisuals<'_>,
+    tex: &mut TexService,
+) -> (CellText, bool) {
+    // A cell is one visual line: only the formula the caret or selection
+    // actually touches shows its source; other formulas stay rendered
+    // while the cell has focus. Unfocused cells never reveal sources.
+    let focused = ui.memory(|memory| memory.has_focus(widget_id));
+    let selection = cell_selection(ui.ctx(), widget_id, focused);
+    let presentation = cell_text(
+        ui,
+        raw,
+        spans,
+        visuals.tokens,
+        visuals.font_size,
+        selection,
+        focused,
+        tex,
+    );
+    (presentation, focused)
+}
+
+fn layout_cell_text(
+    ui: &Ui,
+    text: &str,
+    original: &str,
+    presentation: &CellText,
+    visuals: &CellVisuals<'_>,
+    width: f32,
+    plain_source: bool,
+) -> Arc<egui::Galley> {
+    let fallback;
+    let presentation = if text == original {
+        presentation
+    } else {
+        // TextEdit applies input and lays the new buffer out again
+        // before this frame reports `changed`; reserved formula rows
+        // refer to the old byte offsets, so that one frame falls back
+        // to plain source.
+        fallback = CellText::default();
+        &fallback
+    };
+    let job = cell_job(
+        ui,
+        text,
+        presentation,
+        visuals.tokens,
+        visuals.font_size,
+        width,
+        visuals.header,
+        plain_source,
+    );
+    ui.fonts(|fonts| fonts.layout_job(job))
+}
+
+fn show_cell_editor(
+    ui: &mut Ui,
+    state: &mut EditorState,
+    widget_id: Id,
+    text: &mut dyn TextBuffer,
+    visuals: &CellVisuals<'_>,
+    layouter: &mut dyn FnMut(&Ui, &str, f32) -> Arc<egui::Galley>,
+) -> eframe::egui::widgets::text_edit::TextEditOutput {
+    track_widget(state, widget_id);
+    TextEdit::multiline(text)
+        .id(widget_id)
+        .font(visuals.font.clone())
+        .text_color(style::color(visuals.tokens.colors.text))
+        .desired_width(visuals.inner_width)
+        .desired_rows(1)
+        .frame(false)
+        .margin(Margin::ZERO)
+        .lock_focus(true)
+        .horizontal_align(visuals.alignment)
+        .layouter(layouter)
+        .show(ui)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_cell(
     ui: &mut Ui,
@@ -859,36 +948,18 @@ fn show_cell(
         .inner_margin(Margin::symmetric(CELL_PAD_X, CELL_PAD_Y));
     let shown = frame.show(ui, |ui| {
         ui.set_width(visuals.inner_width);
-        // A cell is one visual line: only the formula the caret or selection
-        // actually touches shows its source; other formulas stay rendered
-        // while the cell has focus. Unfocused cells never reveal sources.
-        let focused = ui.memory(|memory| memory.has_focus(widget_id));
-        let selection = cell_selection(ui.ctx(), widget_id, focused);
-        let presentation = cell_text(ui, &raw, &spans, tokens, font_size, selection, focused, tex);
+        let (presentation, focused) = cell_presentation(ui, widget_id, &raw, &spans, &visuals, tex);
         let original = raw.clone();
         let mut layouter = |ui: &Ui, text: &str, width: f32| {
-            let fallback;
-            let presentation = if text == original.as_str() {
-                &presentation
-            } else {
-                // TextEdit applies input and lays the new buffer out again
-                // before this frame reports `changed`; reserved formula rows
-                // refer to the old byte offsets, so that one frame falls back
-                // to plain source.
-                fallback = CellText::default();
-                &fallback
-            };
-            let job = cell_job(
+            layout_cell_text(
                 ui,
                 text,
-                presentation,
-                tokens,
-                font_size,
+                &original,
+                &presentation,
+                &visuals,
                 width,
-                header,
                 focus_mode && !focused,
-            );
-            ui.fonts(|fonts| fonts.layout_job(job))
+            )
         };
         // Read-only cells keep their selection and copying but drop edits.
         let mut readonly_text = raw.as_str();
@@ -897,19 +968,7 @@ fn show_cell(
         } else {
             &mut raw
         };
-        track_widget(state, widget_id);
-        let response = TextEdit::multiline(text)
-            .id(widget_id)
-            .font(visuals.font)
-            .text_color(style::color(tokens.colors.text))
-            .desired_width(visuals.inner_width)
-            .desired_rows(1)
-            .frame(false)
-            .margin(Margin::ZERO)
-            .lock_focus(true)
-            .horizontal_align(visuals.alignment)
-            .layouter(&mut layouter)
-            .show(ui);
+        let response = show_cell_editor(ui, state, widget_id, text, &visuals, &mut layouter);
         let changed = response.response.changed();
         cell_pointer_tooltip(ui, &response, links, encoded, cell.content.start, &map);
         cell_pointer_open(ui, &response, links, encoded, cell.content.start, &map);

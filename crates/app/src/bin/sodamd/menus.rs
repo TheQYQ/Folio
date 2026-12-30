@@ -61,13 +61,8 @@ impl MenuRow<'_> {
         self.close_on_click = false;
         self
     }
-}
 
-impl Widget for MenuRow<'_> {
-    fn ui(self, ui: &mut Ui) -> Response {
-        let spacing = ui.spacing().clone();
-        let height = spacing.interact_size.y;
-        let enabled = ui.is_enabled();
+    fn allocate_row(&self, ui: &mut Ui, height: f32, enabled: bool) -> (egui::Rect, Response) {
         let sense = if enabled {
             Sense::click()
         } else {
@@ -94,29 +89,11 @@ impl Widget for MenuRow<'_> {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label_text)
             }
         });
-        let (is_selected, scroll_now) = menu_row_nav(ui, &response, enabled);
-        let highlighted =
-            enabled && (response.hovered() || response.has_focus() || is_selected || self.active);
-        if scroll_now {
-            response.scroll_to_me(None);
-        }
-        if !ui.is_rect_visible(rect) {
-            return response;
-        }
+        (rect, response)
+    }
+
+    fn paint_row(&self, ui: &Ui, rect: egui::Rect, spacing: &egui::Spacing, enabled: bool) {
         let visuals = ui.visuals().clone();
-        let highlight_t = ui.ctx().animate_bool_with_time_and_easing(
-            response.id.with("menu-motion"),
-            highlighted,
-            ui.style().animation_time,
-            egui::emath::easing::cubic_out,
-        );
-        if highlight_t > 0.0 {
-            ui.painter().rect_filled(
-                rect,
-                visuals.widgets.hovered.rounding,
-                style::fade_color(visuals.widgets.hovered.weak_bg_fill, highlight_t),
-            );
-        }
         let text_color = if enabled {
             visuals.widgets.inactive.fg_stroke.color
         } else {
@@ -135,7 +112,7 @@ impl Widget for MenuRow<'_> {
         let painter = ui.painter();
         paint_menu_marker(
             painter,
-            &self,
+            self,
             left,
             gutter,
             middle,
@@ -169,10 +146,47 @@ impl Widget for MenuRow<'_> {
                 muted,
             );
         }
+    }
+}
+
+impl Widget for MenuRow<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let spacing = ui.spacing().clone();
+        let height = spacing.interact_size.y;
+        let enabled = ui.is_enabled();
+        let (rect, response) = self.allocate_row(ui, height, enabled);
+        let (is_selected, scroll_now) = menu_row_nav(ui, &response, enabled);
+        let highlighted =
+            enabled && (response.hovered() || response.has_focus() || is_selected || self.active);
+        if scroll_now {
+            response.scroll_to_me(None);
+        }
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
+        paint_row_highlight(ui, rect, &response, highlighted);
+        self.paint_row(ui, rect, &spacing, enabled);
         if response.clicked() && self.close_on_click {
             ui.close_menu();
         }
         response
+    }
+}
+
+fn paint_row_highlight(ui: &Ui, rect: egui::Rect, response: &Response, highlighted: bool) {
+    let visuals = ui.visuals().clone();
+    let highlight_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("menu-motion"),
+        highlighted,
+        ui.style().animation_time,
+        egui::emath::easing::cubic_out,
+    );
+    if highlight_t > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            visuals.widgets.hovered.rounding,
+            style::fade_color(visuals.widgets.hovered.weak_bg_fill, highlight_t),
+        );
     }
 }
 

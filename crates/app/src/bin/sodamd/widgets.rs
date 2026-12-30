@@ -708,6 +708,20 @@ impl TabMetrics {
             max_text,
         }
     }
+
+    fn tab_width(&self, text_width: f32) -> f32 {
+        self.left_pad + text_width + self.dot_extra + self.close_width
+    }
+
+    fn close_rect(&self, text_width: f32, tab_rect: Rect) -> Rect {
+        Rect::from_min_size(
+            egui::pos2(
+                tab_rect.left() + self.left_pad + text_width + self.dot_extra,
+                tab_rect.top(),
+            ),
+            egui::vec2(self.close_width, tab_rect.height()),
+        )
+    }
 }
 
 fn paint_tab_background(
@@ -774,6 +788,68 @@ fn paint_tab_close(
     }
 }
 
+fn paint_tab_dirty_dot(painter: &Painter, text_end: f32, center_y: f32, tokens: &Tokens) {
+    let radius = tokens.typography.caption / 4.0;
+    painter.circle_filled(
+        egui::pos2(text_end + tokens.control.space_xs + radius, center_y),
+        radius,
+        style::color(tokens.colors.accent),
+    );
+}
+
+fn tab_font_family(selected: bool) -> FontFamily {
+    if selected {
+        FontFamily::Name(fonts::BOLD.into())
+    } else {
+        FontFamily::Proportional
+    }
+}
+
+fn tab_text_state(
+    ui: &Ui,
+    response: &Response,
+    selected: bool,
+    tab_hovered: bool,
+    tokens: &Tokens,
+) -> (f32, f32, Color32) {
+    let active_t = style::motion(ui.ctx(), response.id.with("active"), selected, tokens);
+    let hover_t = style::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        tab_hovered && !selected,
+        tokens,
+    );
+    let text_color = style::blend(
+        tokens.colors.text_secondary,
+        tokens.colors.text,
+        active_t.max(hover_t),
+    );
+    (active_t, hover_t, text_color)
+}
+
+fn describe_document_tab(
+    response: &Response,
+    close_response: &Response,
+    label: &str,
+    close_label: &str,
+    selected: bool,
+    enabled: bool,
+) {
+    let tab_label_owned = label.to_owned();
+    let close_a11y = format!("{close_label}: {label}");
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            enabled,
+            selected,
+            &tab_label_owned,
+        )
+    });
+    close_response.widget_info(move || {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &close_a11y)
+    });
+}
+
 /// An open document tab on a quiet rounded pill, with a centered short brand
 /// indicator when active and a close button that strengthens on hover.
 pub(crate) fn document_tab(
@@ -784,12 +860,8 @@ pub(crate) fn document_tab(
     dirty: bool,
     tokens: &Tokens,
 ) -> Chip {
-    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-    let family = if selected {
-        FontFamily::Name(fonts::BOLD.into())
-    } else {
-        FontFamily::Proportional
-    };
+    let (control, typography) = (&tokens.control, &tokens.typography);
+    let family = tab_font_family(selected);
     let metrics = TabMetrics::new(tokens, dirty);
     let probe = row_text(
         ui,
@@ -800,10 +872,7 @@ pub(crate) fn document_tab(
     );
     let text_width = probe.size().x;
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(
-            metrics.left_pad + text_width + metrics.dot_extra + metrics.close_width,
-            tokens.layout.tab_height,
-        ),
+        egui::vec2(metrics.tab_width(text_width), tokens.layout.tab_height),
         Sense::click_and_drag(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -815,14 +884,8 @@ pub(crate) fn document_tab(
     }
 
     let tab_hovered = response.hovered();
-    let active_t = style::motion(ui.ctx(), response.id.with("active"), selected, tokens);
-    let hover_t = style::motion(
-        ui.ctx(),
-        response.id.with("hover"),
-        tab_hovered && !selected,
-        tokens,
-    );
-    let text_color = style::blend(colors.text_secondary, colors.text, active_t.max(hover_t));
+    let (active_t, hover_t, text_color) =
+        tab_text_state(ui, &response, selected, tab_hovered, tokens);
     let text = row_text(
         ui,
         label,
@@ -848,36 +911,20 @@ pub(crate) fn document_tab(
     let elided = text.elided;
     painter.galley(text_pos, text, text_color);
     if dirty {
-        let radius = typography.caption / 4.0;
-        painter.circle_filled(
-            egui::pos2(
-                text_pos.x + text_width + control.space_xs + radius,
-                rect.center().y,
-            ),
-            radius,
-            style::color(colors.accent),
-        );
+        paint_tab_dirty_dot(painter, text_pos.x + text_width, rect.center().y, tokens);
     }
-    let close_rect = Rect::from_min_size(
-        egui::pos2(text_pos.x + text_width + metrics.dot_extra, tab_rect.top()),
-        egui::vec2(metrics.close_width, tab_rect.height()),
-    );
+    let close_rect = metrics.close_rect(text_width, tab_rect);
     let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
     let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let enabled = ui.is_enabled();
-    let tab_label_owned = label.to_owned();
-    let close_a11y = format!("{close_label}: {label}");
-    response.widget_info(move || {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            enabled,
-            selected,
-            &tab_label_owned,
-        )
-    });
-    close_response.widget_info(move || {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &close_a11y)
-    });
+    describe_document_tab(
+        &response,
+        &close_response,
+        label,
+        close_label,
+        selected,
+        enabled,
+    );
     paint_tab_close(
         ui,
         close_rect,

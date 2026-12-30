@@ -632,37 +632,15 @@ fn parse_inlines_inner(
         }
         match event {
             Event::End(end) if inline_end_matches(stop, &end) => return true,
-            Event::Start(Tag::Strong) => {
-                let previous = *role;
-                *role = Role::Bold;
-                parse_inlines_inner(parser, InlineStop::Strong, output, role, link);
-                *role = previous;
-            }
+            Event::Start(Tag::Strong) => parse_strong(parser, output, role, link),
             Event::Start(Tag::Emphasis) => {
                 parse_inlines_inner(parser, InlineStop::Emphasis, output, role, link);
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
-                let previous = link.replace(dest_url.to_string());
-                parse_inlines_inner(parser, InlineStop::Link, output, role, link);
-                *link = previous;
+                parse_link(parser, &dest_url, output, role, link);
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
-                let mut alt = String::new();
-                let mut depth = 1;
-                for event in parser.by_ref() {
-                    match event {
-                        Event::Start(Tag::Image { .. }) => depth += 1,
-                        Event::End(TagEnd::Image) => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        Event::Text(text) | Event::Code(text) => alt.push_str(&text),
-                        Event::SoftBreak | Event::HardBreak => alt.push(' '),
-                        _ => {}
-                    }
-                }
+                let alt = collect_image_alt(parser);
                 output.push(Inline::Image {
                     alt,
                     source: dest_url.to_string(),
@@ -688,17 +666,65 @@ fn parse_inlines_inner(
                 link: link.clone(),
             })),
             Event::HardBreak => output.push(Inline::Break),
-            Event::TaskListMarker(checked) => push_text(
-                output,
-                if checked { "[x] " } else { "[ ] " },
-                Role::Mono,
-                link.clone(),
-            ),
+            Event::TaskListMarker(checked) => push_task_marker(output, checked, link.clone()),
             Event::Html(html) => push_text(output, &html, *role, link.clone()),
             _ => {}
         }
     }
     false
+}
+
+fn parse_strong(
+    parser: &mut Events<'_>,
+    output: &mut Vec<Inline>,
+    role: &mut Role,
+    link: &mut Option<String>,
+) {
+    let previous = *role;
+    *role = Role::Bold;
+    parse_inlines_inner(parser, InlineStop::Strong, output, role, link);
+    *role = previous;
+}
+
+fn parse_link(
+    parser: &mut Events<'_>,
+    dest_url: &str,
+    output: &mut Vec<Inline>,
+    role: &mut Role,
+    link: &mut Option<String>,
+) {
+    let previous = link.replace(dest_url.to_string());
+    parse_inlines_inner(parser, InlineStop::Link, output, role, link);
+    *link = previous;
+}
+
+fn collect_image_alt(parser: &mut Events<'_>) -> String {
+    let mut alt = String::new();
+    let mut depth = 1;
+    for event in parser.by_ref() {
+        match event {
+            Event::Start(Tag::Image { .. }) => depth += 1,
+            Event::End(TagEnd::Image) => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+            Event::SoftBreak | Event::HardBreak => alt.push(' '),
+            _ => {}
+        }
+    }
+    alt
+}
+
+fn push_task_marker(output: &mut Vec<Inline>, checked: bool, link: Option<String>) {
+    push_text(
+        output,
+        if checked { "[x] " } else { "[ ] " },
+        Role::Mono,
+        link,
+    );
 }
 
 fn resolve_math_blocks(
