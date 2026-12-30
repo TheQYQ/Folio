@@ -610,98 +610,121 @@ impl Parser {
     /// Reads `\newcommand`, `\renewcommand` or `\def`; the command name has
     /// already been consumed.
     fn macro_definition(&mut self, command: &str) -> Option<()> {
-        let mut params = 0u8;
-        let mut default = None;
-        let (name, body);
-        if command == "def" {
-            self.skip_spaces();
-            if self.next() != Some('\\') {
-                return None;
-            }
-            name = self.command_name();
-            if name.is_empty() {
-                return None;
-            }
-            let mut expected = 1u8;
-            loop {
-                match self.peek()? {
-                    '{' => break,
-                    c if c.is_whitespace() => self.at += 1,
-                    '#' => {
-                        self.at += 1;
-                        let digit = self.next()?.to_digit(10)? as u8;
-                        if digit != expected || digit > 9 {
-                            return None;
-                        }
-                        params = digit;
-                        expected += 1;
-                    }
-                    _ => return None,
-                }
-            }
-            body = self.read_raw_group()?;
+        let (name, def) = if command == "def" {
+            self.def_macro_definition()?
         } else {
-            self.skip_spaces();
-            if self.peek() == Some('*') {
-                self.at += 1;
-                self.skip_spaces();
-            }
-            name = if self.peek() == Some('{') {
-                let raw = self.take_raw_delimited('{', '}')?;
-                let rest = raw.trim().strip_prefix('\\')?;
-                let mut chars = rest.chars();
-                let mut name = String::new();
-                for c in chars.by_ref() {
-                    if c.is_alphabetic() {
-                        name.push(c);
-                    } else if name.is_empty() {
-                        name.push(c);
-                        break;
-                    } else {
-                        return None;
-                    }
-                }
-                if name.is_empty() || chars.next().is_some() {
-                    return None;
-                }
-                name
-            } else if self.peek() == Some('\\') {
-                self.at += 1;
-                let name = self.command_name();
-                if name.is_empty() {
-                    return None;
-                }
-                name
-            } else {
-                return None;
-            };
-            self.skip_spaces();
-            if self.peek() == Some('[') {
-                let count = self.take_raw_delimited('[', ']')?;
-                params = count.trim().parse().ok()?;
-                if params > 9 {
-                    return None;
-                }
-                self.skip_spaces();
-                if self.peek() == Some('[') {
-                    if params == 0 {
-                        return None;
-                    }
-                    default = Some(self.take_raw_delimited('[', ']')?);
-                }
-            }
-            body = self.read_raw_group()?;
+            self.newcommand_macro_definition()?
+        };
+        validate_macro_body(&def.body, def.params)?;
+        self.env.borrow_mut().macros.insert(name, def);
+        Some(())
+    }
+
+    fn def_macro_definition(&mut self) -> Option<(String, MacroDef)> {
+        self.skip_spaces();
+        if self.next() != Some('\\') {
+            return None;
         }
-        validate_macro_body(&body, params)?;
-        self.env.borrow_mut().macros.insert(
+        let name = self.command_name();
+        if name.is_empty() {
+            return None;
+        }
+        let mut params = 0u8;
+        let mut expected = 1u8;
+        loop {
+            match self.peek()? {
+                '{' => break,
+                c if c.is_whitespace() => self.at += 1,
+                '#' => {
+                    self.at += 1;
+                    let digit = self.next()?.to_digit(10)? as u8;
+                    if digit != expected || digit > 9 {
+                        return None;
+                    }
+                    params = digit;
+                    expected += 1;
+                }
+                _ => return None,
+            }
+        }
+        let body = self.read_raw_group()?;
+        Some((
+            name,
+            MacroDef {
+                params,
+                default: None,
+                body,
+            },
+        ))
+    }
+
+    fn newcommand_macro_definition(&mut self) -> Option<(String, MacroDef)> {
+        self.skip_spaces();
+        if self.peek() == Some('*') {
+            self.at += 1;
+            self.skip_spaces();
+        }
+        let name = self.newcommand_name()?;
+        let (params, default) = self.newcommand_options()?;
+        let body = self.read_raw_group()?;
+        Some((
             name,
             MacroDef {
                 params,
                 default,
                 body,
             },
-        );
-        Some(())
+        ))
+    }
+
+    fn newcommand_name(&mut self) -> Option<String> {
+        if self.peek() == Some('{') {
+            let raw = self.take_raw_delimited('{', '}')?;
+            let rest = raw.trim().strip_prefix('\\')?;
+            let mut chars = rest.chars();
+            let mut name = String::new();
+            for c in chars.by_ref() {
+                if c.is_alphabetic() {
+                    name.push(c);
+                } else if name.is_empty() {
+                    name.push(c);
+                    break;
+                } else {
+                    return None;
+                }
+            }
+            if name.is_empty() || chars.next().is_some() {
+                return None;
+            }
+            Some(name)
+        } else if self.peek() == Some('\\') {
+            self.at += 1;
+            let name = self.command_name();
+            (!name.is_empty()).then_some(name)
+        } else {
+            None
+        }
+    }
+
+    fn newcommand_options(&mut self) -> Option<(u8, Option<String>)> {
+        let mut params = 0u8;
+        let mut default = None;
+        self.skip_spaces();
+        if self.peek() == Some('[') {
+            let count = self.take_raw_delimited('[', ']')?;
+            params = count.trim().parse().ok()?;
+            if params > 9 {
+                return None;
+            }
+            self.skip_spaces();
+            if self.peek() == Some('[') {
+                if params == 0 {
+                    return None;
+                }
+                default = Some(self.take_raw_delimited('[', ']')?);
+            }
+        }
+        Some((params, default))
     }
 
     /// Expands a macro into a parsed node, sharing the recursion and size

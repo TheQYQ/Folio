@@ -1012,101 +1012,121 @@ impl Layout<'_> {
 
     fn draw_blocks(&mut self, blocks: &[Block], left: f32, width: f32) {
         for block in blocks {
-            match block {
-                Block::Heading { level, content } => {
-                    let size = self.sx(heading_size(*level));
-                    let before = if self.y <= self.style.margin + 1.0 {
-                        0.0
-                    } else {
-                        match level {
-                            1 => self.ly(14.0),
-                            2 => self.ly(12.0),
-                            _ => self.ly(9.0),
-                        }
-                    };
-                    self.y += before;
-                    let lines = self.wrap_inlines(content, width, size);
-                    let line_height = size * 1.35;
-                    self.ensure(line_height * lines.len() as f32 + self.ly(8.0));
-                    for line in &lines {
-                        self.draw_line(line, left, size, line_height, self.style.text.clone());
-                    }
-                    self.y += self.ly(7.0);
-                }
-                Block::Paragraph(content) => {
-                    self.draw_paragraph(
-                        content,
-                        left,
-                        width,
-                        self.style.body_size,
-                        self.style.body_leading,
-                        self.ly(7.0),
-                    );
-                }
-                Block::Code(code) => self.draw_code(code, left, width),
-                Block::Quote(children) => {
-                    let start = self.y;
-                    let indent = self.sx(16.0);
-                    self.draw_blocks(children, left + indent, width - indent);
-                    let end = self.y - self.ly(4.0);
-                    if end > start {
-                        let bar = self.style.quote_bar.clone();
-                        let bar_x = left + self.sx(3.0);
-                        let bar_width = self.sx(2.0);
-                        push_fill_rect(self.ops(), bar_x, start, bar_width, end - start, bar);
-                    }
-                    self.y += self.ly(4.0);
-                }
-                Block::List {
-                    ordered,
-                    start,
-                    items,
-                } => {
-                    for (index, item) in items.iter().enumerate() {
-                        let marker = if *ordered {
-                            format!("{}.", start.saturating_add(index as u64))
-                        } else {
-                            "•".to_string()
-                        };
-                        let marker_size = self.sx(10.5);
-                        self.ensure(self.ly(18.0));
-                        let marker_width =
-                            self.fonts.text_width(&marker, Role::Regular, marker_size);
-                        let marker_line = vec![Run {
-                            text: marker,
-                            role: Role::Regular,
-                            link: None,
-                            math: None,
-                        }];
-                        let marker_top = self.y;
-                        let marker_room = self.sx(14.0);
-                        self.draw_text_at(
-                            &marker_line,
-                            left + marker_room - marker_width.min(marker_room),
-                            marker_top,
-                            marker_size,
-                            self.style.muted.clone(),
-                        );
-                        let indent = self.sx(18.0);
-                        self.draw_blocks(item, left + indent, width - indent);
-                        self.y += self.ly(2.0);
-                    }
-                    self.y += self.ly(5.0);
-                }
-                Block::Table { alignments, rows } => {
-                    self.draw_table(alignments, rows, left, width);
-                }
-                Block::Rule => {
-                    self.ensure(self.ly(18.0));
-                    self.y += self.ly(7.0);
-                    let top = self.y;
-                    let rule = self.style.border.clone();
-                    let thickness = self.sx(0.7);
-                    push_fill_rect(self.ops(), left, top, width, thickness, rule);
-                    self.y += self.ly(11.0);
-                }
-            }
+            self.draw_block(block, left, width);
         }
+    }
+
+    fn draw_block(&mut self, block: &Block, left: f32, width: f32) {
+        match block {
+            Block::Heading { level, content } => {
+                self.draw_heading(*level, content, left, width);
+            }
+            Block::Paragraph(content) => {
+                self.draw_paragraph(
+                    content,
+                    left,
+                    width,
+                    self.style.body_size,
+                    self.style.body_leading,
+                    self.ly(7.0),
+                );
+            }
+            Block::Code(code) => self.draw_code(code, left, width),
+            Block::Quote(children) => self.draw_quote(children, left, width),
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => self.draw_list(*ordered, *start, items, left, width),
+            Block::Table { alignments, rows } => {
+                self.draw_table(alignments, rows, left, width);
+            }
+            Block::Rule => self.draw_rule(left, width),
+        }
+    }
+
+    fn draw_heading(&mut self, level: u8, content: &[Inline], left: f32, width: f32) {
+        let size = self.sx(heading_size(level));
+        let before = if self.y <= self.style.margin + 1.0 {
+            0.0
+        } else {
+            match level {
+                1 => self.ly(14.0),
+                2 => self.ly(12.0),
+                _ => self.ly(9.0),
+            }
+        };
+        self.y += before;
+        let lines = self.wrap_inlines(content, width, size);
+        let line_height = size * 1.35;
+        self.ensure(line_height * lines.len() as f32 + self.ly(8.0));
+        for line in &lines {
+            self.draw_line(line, left, size, line_height, self.style.text.clone());
+        }
+        self.y += self.ly(7.0);
+    }
+
+    fn draw_quote(&mut self, children: &[Block], left: f32, width: f32) {
+        let start = self.y;
+        let indent = self.sx(16.0);
+        self.draw_blocks(children, left + indent, width - indent);
+        let end = self.y - self.ly(4.0);
+        if end > start {
+            let bar = self.style.quote_bar.clone();
+            let bar_x = left + self.sx(3.0);
+            let bar_width = self.sx(2.0);
+            push_fill_rect(self.ops(), bar_x, start, bar_width, end - start, bar);
+        }
+        self.y += self.ly(4.0);
+    }
+
+    fn draw_list(
+        &mut self,
+        ordered: bool,
+        start: u64,
+        items: &[Vec<Block>],
+        left: f32,
+        width: f32,
+    ) {
+        for (index, item) in items.iter().enumerate() {
+            let marker = if ordered {
+                format!("{}.", start.saturating_add(index as u64))
+            } else {
+                "•".to_string()
+            };
+            let marker_size = self.sx(10.5);
+            self.ensure(self.ly(18.0));
+            let marker_width = self.fonts.text_width(&marker, Role::Regular, marker_size);
+            let marker_line = vec![Run {
+                text: marker,
+                role: Role::Regular,
+                link: None,
+                math: None,
+            }];
+            let marker_top = self.y;
+            let marker_room = self.sx(14.0);
+            self.draw_text_at(
+                &marker_line,
+                left + marker_room - marker_width.min(marker_room),
+                marker_top,
+                marker_size,
+                self.style.muted.clone(),
+            );
+            let indent = self.sx(18.0);
+            self.draw_blocks(item, left + indent, width - indent);
+            self.y += self.ly(2.0);
+        }
+        self.y += self.ly(5.0);
+    }
+
+    fn draw_rule(&mut self, left: f32, width: f32) {
+        self.ensure(self.ly(18.0));
+        self.y += self.ly(7.0);
+        let top = self.y;
+        let rule = self.style.border.clone();
+        let thickness = self.sx(0.7);
+        push_fill_rect(self.ops(), left, top, width, thickness, rule);
+        self.y += self.ly(11.0);
     }
 
     fn draw_paragraph(
