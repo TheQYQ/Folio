@@ -8,7 +8,11 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
 ### Added
+
+- Adopted the Folio folded-page app icon and added an icon style picker in Settings.
 
 - Optional local TeX Live integration (never bundled, no new Rust crates):
   automatic tool discovery from Settings/PATH/common directories; Markdown
@@ -50,6 +54,15 @@ and this project adheres to
 
 ### Changed
 
+- Rebranded the workspace and product from SodaMD to **Folio**: renamed
+  workspace crates to `folio-{app,config,document,fs,markdown,theme}`, binary
+  to `folio` / `Folio.exe`, default config directory to `%APPDATA%\folio`
+  (`FOLIO_CONFIG_DIR`), asset quarantine folder to `.folio-trash`, installer
+  script to `packaging/windows/Folio.iss`, and repository links to
+  `TheQYQ/Folio`.
+- Completed the UI visual polish pass: harmonized generated theme presets,
+  unified small radii, footer hit targets and icon strokes, and refined
+  document caret and text selection rendering.
 - Complex-document editing and scrolling reuse a revision-scoped per-item
   Markdown parse cache in the block view (with a full-document seed and
   fallback to full parsing when cross-block structure changes). In the

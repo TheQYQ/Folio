@@ -3,9 +3,9 @@
 > **日期**：2026-12-31
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（793 项测试通过、13 项忽略）。
+> workspace 版本 0.6.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（793 项测试通过、13 项忽略）。
 > **一致性基线**：GFM HTML 导出 672/672 = 100%（断言下限 672，只升不降）；块树往返 672/672 = 100%。
-> **下一次发布**：待决定（版本号、范围与时间由维护者确定；发布流程见第二节）。
+> **本次发布**：`v0.6.0`（2026-12-31 准备，合入 `main` 后打标签发布；发布流程见第二节）。
 
 ---
 
@@ -451,7 +451,7 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（2026-12-31 复核）**：`v0.5.1` 已发布（PR #270 合并入 `main` 后由标签触发 Release）；`[Unreleased]` 已累积 TeX Live 集成、软件渲染空闲 CPU 修复、2026-12-28 → 2026-12-31 维护批次与产品体验/质量收尾批次（会话恢复、工作区全局替换高级选项与持久化撤销栈、表格续行缩进、复杂文档基准与优化、无障碍审计及第一批修复）。**下一次发布的版本号、范围与时间待决定**；发布前仍需提升 workspace 版本、把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，并把提交经 PR 合入 `main` 后推送对应标签。
+**发布注意（2026-12-31 复核）**：`v0.5.1` 已发布（PR #270 合并入 `main` 后由标签触发 Release）；`0.6.0` 汇集了 Folio 改名与折页图标/选择器、UI 视觉打磨、TeX Live 集成、软件渲染空闲 CPU 修复、2026-12-28 → 2026-12-31 维护批次与产品体验/质量收尾批次（会话恢复、工作区全局替换高级选项与持久化撤销栈、表格续行缩进、复杂文档基准与优化、无障碍审计及第一批修复）以及文档清理。已将 `Cargo.toml`/`Cargo.lock` 升至 `0.6.0` 并将 `CHANGELOG.md` 整理为 `## [0.6.0] - 2026-12-31`，经 PR 合入 `main` 后推送 `v0.6.0` 标签触发发布。
 
 ---
 
@@ -603,12 +603,12 @@ Folio/
 3. **编辑体验与性能**：真实微软拼音 IME 已做实机回归；表格渲染态/已提交单元格的悬挂缩进已修复，正在编辑的单元格仍受独立 `TextEdit` 限制；极端宽度下单个超宽字形只能依赖控件裁剪。复杂文档已完成逐 item 解析缓存优化：`mixed-large` input 中位 162→21.7 ms、scroll p95 152→15.1 ms，但 `mixed-large` 冷打开约 159 ms、input 仍略超 16.7 ms 预算；下一步可针对冷打开/整文档解析回退与剩余 `document_scan`/链接偏移做分段计时，复测方法见 `docs/benchmarks/2026-12-31-complex-doc-baseline.md`、`docs/benchmarks/2026-12-31-complex-doc-optimized.md` 与 `scripts/bench/README.md`。
 4. **可维护性观测与模块化重构**：按 [HANDOFF_MAINTAINABILITY.md](HANDOFF_MAINTAINABILITY.md) 的流程，从 `.maintainability/observations.jsonl` 最新记录的 `lowest_functions` 选取低 MI 函数做小步等行为拆分，每次提交后追加观测并复核行覆盖率；截至 2026-12-31 共 86 条观测，project MI 46.25，行覆盖率 83.07%。
 5. **无障碍与键盘路径**：第一批修复已覆盖 F-01 模态/面板焦点陷阱与归还、F-03/F-04 控件与输入名称、F-05 焦点环、F-06 错误/状态播报、F-13 恢复对话框关闭与初始焦点及 F-14 回归测试（见 [accessibility-keyboard-2026-12-31.md](audits/accessibility-keyboard-2026-12-31.md) 与 HANDOFF 近期变更）。后续优先补 F-07 列表/选中语义、F-08 文件树/大纲键盘导航、F-09 右键菜单键盘入口、F-10 设置分段/步进器语义、F-11 快捷键文案同源、F-12 中英文案清理与 F-02 Tab 焦点陷阱的替代路径，并在 Windows Narrator/NVDA 下实机复核。
-6. **下一次发布**：版本号、范围与时间**待决定**（workspace 版本仍为 0.5.1）；决定发布时再整理 `CHANGELOG.md` 的 `[Unreleased]`、提升版本号，并按第二节流程经 PR 合入 `main` 后打 tag。
+6. **发布 `v0.6.0`**：workspace 版本已升至 `0.6.0` 并整理 `CHANGELOG.md`；合入 `main` 后推送 `v0.6.0` 标签触发 GitHub Release。
 
 **Windows 安装包**（`packaging/windows/Folio.iss` 是 Inno Setup 脚本）
 
 - 应用名 `Folio`，图标 `assets/icons/icon.ico`，版本由 `/DAppVersion=x.y.z` 传入
-- 输出 `dist/Folio-<version>-setup.exe`；`DefaultDirName={autopf}\Folio`，脚本未设 `PrivilegesRequired=lowest`，
+- 输出 `dist/Folio-<version>-setup.exe`（本地每次打新安装包前应先清理 `dist/` 下的旧安装包，如 `*-setup.exe`、`*-portable.zip`、`SHA256SUMS.txt`）；`DefaultDirName={autopf}\Folio`，脚本未设 `PrivilegesRequired=lowest`，
   按 Inno Setup 默认需管理员权限，实际通常安装到 `Program Files\Folio`（不是 `%LOCALAPPDATA%\Programs\Folio`）
 - `[Tasks]` 提供 `desktopicon`（桌面快捷方式）与 `markdownassociation`（`.md` / `.markdown` 文件关联），两项默认都不勾选
 - `[Files]` 只向 `{app}` 复制 `target/release/folio.exe`（重命名为 `Folio.exe`）、`assets/icons/document.ico` 与
