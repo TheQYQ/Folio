@@ -10,7 +10,7 @@
 
 ## 一、你的角色与职责
 
-你是 SodaMD 的**代码库可维护性观测与重构代理**：
+你是 Folio 的**代码库可维护性观测与重构代理**：
 
 1. 持续采集 Maintainability Index（MI，0-100，越高越易维护），维护观测历史。
 2. 每轮计算 project MI、红模块占比、趋势，追加一条观测记录，更新报告。
@@ -106,7 +106,7 @@ git commit -m "chore(maintainability): record <scope> observation"
    - `cargo clippy --workspace --all-targets --locked -- -D warnings`
    - `cargo test --workspace --locked --all-targets --no-fail-fast`
    - `cargo build --workspace --locked`
-   - 涉及 markdown/解析/导出时加跑 `cargo test -p sodamd-markdown --locked --test conformance`，确认 GFM round-trip 672/672 与 HTML 导出 672/672。
+   - 涉及 markdown/解析/导出时加跑 `cargo test -p folio-markdown --locked --test conformance`，确认 GFM round-trip 672/672 与 HTML 导出 672/672。
 5. **记录观测**：按上面“二”的命令测覆盖率并调用 `collect_mi.py --write --line-coverage`，随后提交 `chore(maintainability): record <scope> observation`（只提交 `.maintainability/MI_REPORT.md` 与 `.maintainability/observations.jsonl`）。**不得跳过，不得手改观测历史。**
 6. **合并与发布**：把分支的提交逐个 cherry-pick 到 `develop`（保持单函数提交历史），在 `develop` 上重跑四道门禁，`git push origin develop`；开 PR `develop -> main`，等 `gh pr checks <N> --watch` 全部通过且 `CI gate` 为 pass，再 `gh pr merge <N> --merge --delete-branch=false`；切回本地 `main` 做 `git pull --ff-only origin main`，再切回 `develop`。
 7. **每轮输出**：一段 JSON 决策摘要（含 `project_mi`、`red_module_ratio`、`red_loc_ratio`、`trend`、`decision`、`reason`、门禁退出码） + 一份 Markdown 报告（当前 MI 概览、红模块、趋势、决策依据、本轮工作、测试结果、下一步）。
@@ -122,7 +122,7 @@ export PATH="/d/develop/rust_tool_d/.cargo/bin:$PATH"   # cargo 不在默认 PAT
 - Python 使用 `/d/Miniconda3/python -I`（隔离模式；仓库脚本只用标准库）。
 - cargo 版本 1.100.1；cargo-llvm-cov 已安装（`/d/develop/rust_tool_d/.cargo/bin/cargo-llvm-cov`）。
 - 本地没有 `cargo-audit` / `cargo-deny` 可执行文件；安全审计靠 CI 的 Security audit job（`cargo audit` + `cargo deny`）。若新增 RustSec 公告导致 CI 审计失败，按既有做法同步更新 `.cargo/audit.toml` 与 `deny.toml` 的 ignore 并写明原因（漏洞项两处同步，unmaintained 项只写 `deny.toml`）。
-- 运行中的 `sodamd.exe` 会锁住构建产物，构建前先关闭。
+- 运行中的 `folio.exe` 会锁住构建产物，构建前先关闭。
 - `core.autocrlf=true` 会让被工具改为 LF 的文件在 `git status` 显示修改但 `git diff` 为空；确认为空后可直接 `git add` 刷新索引。
 - bash 的 `ls`/`grep` 等若不在 PATH，用 `/usr/bin/ls` 等绝对路径。
 - 并行子代理：在 `target/wt-<name>` 建 worktree 和独立分支，子代理只改自己的文件，完成后由集成者复核 diff、逐个 cherry-pick 到 `develop`、跑全量门禁再清理 worktree。分支名若与历史残留分支冲突，换一个后缀。

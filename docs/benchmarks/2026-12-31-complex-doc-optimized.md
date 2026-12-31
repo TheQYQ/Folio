@@ -5,10 +5,10 @@
 ## 被测对象与环境
 
 - 优化提交：`perf/complex-doc-hotpaths` 的 `3d209c2`（`perf(editor): reuse per-item markdown parse across edits`），父提交 `601da01`；分支最终以 `merge: perf/complex-doc-hotpaths` 合入集成分支。
-- 改动仅两文件：`crates/app/src/bin/sodamd/editor/markdown.rs`（+17/-11）与 `editor/view.rs`（新增 `ItemParseCache` 等）；无新依赖、无 unsafe、无共享 UI 改动。
+- 改动仅两文件（按 Folio 重命名后的当前路径）：`crates/app/src/bin/folio/editor/markdown.rs`（+17/-11）与 `crates/app/src/bin/folio/editor/view.rs`（新增 `ItemParseCache` 等）；无新依赖、无 unsafe、无共享 UI 改动。
 - 缓存：按虚拟块内容寻址（64 位 FNV + 精确文本比较、front-matter 标记），按标签 `edit_id` 与 source/WYSIWYG 隔离；未改块复用 spans/links/高亮，整文档 seed 避免冷启动逐块重解析；跨块结构、引用/脚注定义或缩进前块变化时回退整文档解析。
 - 同机、同语料、同测量口径（见基线报告“测量方法与样本口径”）：release（rustc/cargo 1.100.1），逻辑视口 1000×800、`Tokens::light()`、内嵌字体、`TexConfig { enabled: false }`，7 个 trial；`open` 每 trial 1 个样本（n=7），`input` / `scroll` / `reflow` 每 trial 15 帧（n=105），每帧只计 `egui::Context::run` 的 CPU 时间。语料仍为进程内确定性生成，不是真实窗口输入延迟或 GPU 呈现耗时。
-- 被测测试二进制：`target/wt-next-perf-opt-target/release/build/sodamd-app/6113bc964dacb2ee/out/sodamd-6113bc964dacb2ee.exe`，31,631,872 B，SHA-256 `2b23507a39957bd10fa120de2b732bb84bb7f5cc21d108904c8aba4e49b98462`。
+- 被测测试二进制（运行于 Folio 重命名前，故路径保留当时的 `sodamd-app` 包名）：`target/wt-next-perf-opt-target/release/build/sodamd-app/6113bc964dacb2ee/out/sodamd-6113bc964dacb2ee.exe`，31,631,872 B，SHA-256 `2b23507a39957bd10fa120de2b732bb84bb7f5cc21d108904c8aba4e49b98462`。
 - A/B 数据：同一性能分支上 `before.csv`（优化前，父提交行为）与 `after_seed.csv`（加入整文档 seed 后的最终实现）各 1,288 行，原始 CSV 见：
   - [优化前样本](data/2026-12-31-complex-doc-optimized-before.csv)
   - [优化后样本](data/2026-12-31-complex-doc-optimized-after.csv)
@@ -41,7 +41,7 @@
 
 ## 回归覆盖与限制
 
-- 优化分支新增 5 个测试（含 GFM 672 例差分校验），分支自身四道门禁（fmt / clippy / test / build）退出码均为 0；本报告基准二进制为优化分支 `3d209c2` 的 release 测试二进制。合入包含替换高级选项与无障碍焦点修复的集成分支后，全工作区测试为 **790 passed / 13 ignored**（app 563/11、config 13、document 55/1、fs 79、markdown 58/1、conformance 3、theme 19）。
+- 优化分支新增 5 个测试（含 GFM 672 例差分校验），分支自身四道门禁（fmt / clippy / test / build）退出码均为 0；本报告基准二进制为优化分支 `3d209c2` 的 release 测试二进制。合入包含替换高级选项、无障碍焦点修复与 Folio 重命名的集成分支后，全工作区测试为 **793 passed / 13 ignored**（app 564/11、config 15、document 55/1、fs 79、markdown 58/1、conformance 3、theme 19）。
 - 已知限制：
   1. 冷打开仍执行整文档解析/扫描，没有 MVP 之外的进一步优化。
   2. 剩余输入瓶颈包括 `document_scan`、链接解析与偏移拷贝（约 10 ms 量级）。
@@ -55,9 +55,9 @@
 cd target/wt-next-perf-opt
 export PATH="/d/develop/rust-tool/cargo/bin:$PATH"
 export TEMP=D:/owner/SodaMD/target/tmp-wt-next-perf-opt TMP=D:/owner/SodaMD/target/tmp-wt-next-perf-opt
-SODAMD_BENCH_COMPLEX_CSV="$TEMP/after_seed.csv" \
-  cargo test --release -p sodamd-app bench_complex_documents -- --ignored --nocapture
+FOLIO_BENCH_COMPLEX_CSV="$TEMP/after_seed.csv" \
+  cargo test --release -p folio-app bench_complex_documents -- --ignored --nocapture
 # 优化后：1 passed, 0 failed, 565 filtered out
 ```
 
-先运行不含优化提交的 `cargo test`（`before-run.log`，561 filtered out）得到 `before.csv`，再应用 `3d209c2` 后运行得到 `after_seed.csv`；两次均 `complex_csv` 输出 1,288 行。
+复跑命令使用当前包名 `folio-app` 与环境变量 `FOLIO_BENCH_COMPLEX_CSV`；优化时分别为 `sodamd-app` 与 `SODAMD_BENCH_COMPLEX_CSV`。先运行不含优化提交的 `cargo test`（`before-run.log`，561 filtered out）得到 `before.csv`，再应用 `3d209c2` 后运行得到 `after_seed.csv`；两次均 `complex_csv` 输出 1,288 行。

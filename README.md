@@ -1,12 +1,12 @@
-# SodaMD
+# Folio
 
 [![CI](https://github.com/TheQYQ/SodaMD/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TheQYQ/SodaMD/actions/workflows/ci.yml)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 **简体中文** | [English](README.en.md)
 
-SodaMD 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完全使用 Rust 编写。
-界面基于 [egui](https://github.com/emilk/egui) 0.29 + eframe（`crates/app/src/bin/sodamd/`），
+Folio 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完全使用 Rust 编写。
+界面基于 [egui](https://github.com/emilk/egui) 0.29 + eframe（`crates/app/src/bin/folio/`），
 不包含 Chromium 或 Electron，也不引入 GPL 依赖。
 
 ## 功能特性
@@ -14,7 +14,7 @@ SodaMD 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完�
 - **所见即所得 Markdown 编辑**：隐藏行内标记、语法着色代码块（复制按钮、可点击的语言标签）、
   表格网格编辑与表格工具栏、可点击的任务列表复选框、GFM 提示块（`> [!NOTE]` 等）、YAML front matter 卡片、
   图片预览（菜单、Ctrl+V / Shift+Insert 或拖入的本地图片存到同级 `<文件名>.assets/`），
-  以及把未引用图片移入 `<文件名>.assets/.sodamd-trash/` 的清理入口（移动而非删除），
+  以及把未引用图片移入 `<文件名>.assets/.folio-trash/` 的清理入口（移动而非删除），
   以及支持行内与展示公式的 TeX 排版：内置 TeX 子集包含矩阵、`cases`、`aligned`/`split` 等环境，
   `\overset`/`\phantom`/`\substack` 等常用命令，以及表格单元格内整行围栏的多行 `$$...$$` 展示公式；
   检测到本机 TeX Live 时优先用 TeX Live 渲染完整公式。
@@ -50,24 +50,24 @@ SodaMD 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完�
 
 ```sh
 cargo build --workspace
-cargo run --bin sodamd                # 启动空编辑器
-cargo run --bin sodamd -- README.md    # 启动时打开文件
-cargo run --bin sodamd -- docs/        # 启动时打开文件夹作为工作区
+cargo run --bin folio                # 启动空编辑器
+cargo run --bin folio -- README.md    # 启动时打开文件
+cargo run --bin folio -- docs/        # 启动时打开文件夹作为工作区
 ```
 
 ## Windows 安装包
 
-应用通过 [Inno Setup](https://jrsoftware.org/isinfo.php)（`packaging/windows/SodaMD.iss`）打包。
-`.github/workflows/release.yml` 在完整 CI 通过后构建 `target/release/sodamd.exe`，
-生成 `SodaMD-<version>-setup.exe`、`SodaMD-<version>-portable.zip` 与 `SHA256SUMS.txt`：
+应用通过 [Inno Setup](https://jrsoftware.org/isinfo.php)（`packaging/windows/Folio.iss`）打包。
+`.github/workflows/release.yml` 在完整 CI 通过后构建 `target/release/folio.exe`，
+生成 `Folio-<version>-setup.exe`、`Folio-<version>-portable.zip` 与 `SHA256SUMS.txt`：
 
 - 推送 `v*` 标签会发布 GitHub Release，并附上安装包、便携包与校验和；标签版本必须等于
   workspace 版本，且对应提交位于 `origin/main` 历史中。
-- 手动触发 workflow 只上传名为 `SodaMD-windows-installer` 的构建产物（含安装包、便携包与校验和），不创建 Release。
-- 便携包内的 `SodaMD.cmd` 会把 `SODAMD_CONFIG_DIR` 指向同目录的 `config`，把偏好、版本历史与恢复快照留在程序旁边；直接运行 `SodaMD.exe` 则使用常规的用户配置目录。
+- 手动触发 workflow 只上传名为 `Folio-windows-installer` 的构建产物（含安装包、便携包与校验和），不创建 Release。
+- 便携包内的 `Folio.cmd` 会把 `FOLIO_CONFIG_DIR` 指向同目录的 `config`，把偏好、版本历史与恢复快照留在程序旁边；直接运行 `Folio.exe` 则使用常规的用户配置目录。
 - 若仓库配置了 `WINDOWS_CERTIFICATE_BASE64` 与 `WINDOWS_CERTIFICATE_PASSWORD` secrets，工作流会用 `signtool` 对可执行文件与安装包签名并校验；未配置时跳过并记录未签名提示。
 
-安装脚本默认安装到 `{autopf}\SodaMD`（Inno Setup 的标准管理员安装），
+安装脚本默认安装到 `{autopf}\Folio`（Inno Setup 的标准管理员安装），
 桌面快捷方式与 Markdown 文件关联均为可选项；文件关联写入当前用户注册表（`HKCU`）。
 安装包面向 x64 兼容架构的 Windows，安装向导提供英文、简体中文与繁体中文，跟随系统显示语言；
 升级安装时会清理旧版 ColaMD 的可执行文件、快捷方式与文件关联注册表项。
@@ -99,12 +99,12 @@ HTML 导出的断言下限为 672；两项都只升不降。
 
 | Crate | 职责 |
 |---|---|
-| `sodamd-app` | 应用壳与 egui 编辑器：窗口、菜单、标签页、侧边栏、快捷键、主题接入、中英界面、PDF 导出与 TeX Live 集成 |
-| `sodamd-document` | 块树模型（只供 GFM 一致性语料）、大纲、版本历史；块视图撤销/重做由 app 的 `DocumentHistory` 承担，source 模式使用 egui `TextEdit` undoer |
-| `sodamd-markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性测试 |
-| `sodamd-fs` | 编码探测、原子写、文件监听与目录操作 |
-| `sodamd-theme` | 设计 token `Tokens` 与 build.rs 自动生成的主题预设 |
-| `sodamd-config` | 设置持久化 |
+| `folio-app` | 应用壳与 egui 编辑器：窗口、菜单、标签页、侧边栏、快捷键、主题接入、中英界面、PDF 导出与 TeX Live 集成 |
+| `folio-document` | 块树模型（只供 GFM 一致性语料）、大纲、版本历史；块视图撤销/重做由 app 的 `DocumentHistory` 承担，source 模式使用 egui `TextEdit` undoer |
+| `folio-markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性测试 |
+| `folio-fs` | 编码探测、原子写、文件监听与目录操作 |
+| `folio-theme` | 设计 token `Tokens` 与 build.rs 自动生成的主题预设 |
+| `folio-config` | 设置持久化 |
 
 依赖保持单向：`app` → 其余全部；`markdown` → `document`；
 `fs` / `config` 尽量只依赖 std 与 serde。

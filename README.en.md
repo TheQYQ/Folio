@@ -1,11 +1,11 @@
-# SodaMD
+# Folio
 
 [简体中文](README.md) | **English**
 
-SodaMD is a Typora-style, what-you-see-is-what-you-get Markdown editor for the
+Folio is a Typora-style, what-you-see-is-what-you-get Markdown editor for the
 desktop, written entirely in Rust. The GUI is built with
 [egui](https://github.com/emilk/egui) 0.29 + eframe
-(`crates/app/src/bin/sodamd/`). It ships no Chromium or Electron and pulls in
+(`crates/app/src/bin/folio/`). It ships no Chromium or Electron and pulls in
 no GPL dependencies.
 
 ## Features
@@ -16,12 +16,12 @@ no GPL dependencies.
   similar), a YAML front matter card, inline
   image previews (local images from the menu, Ctrl+V / Shift+Insert, or drag-and-drop
   are stored in a sibling `<document>.assets/` folder), cleanup that moves
-  unreferenced images into `<document>.assets/.sodamd-trash/` without deleting
+  unreferenced images into `<document>.assets/.folio-trash/` without deleting
   them, and typeset math for inline and display formulas with a built-in TeX
   subset (matrices, `cases`, `aligned`/`split`, common commands such as
   `\overset`, `\phantom` and `\substack`, and multi-line fenced `$$...$$`
   display formulas inside table cells) or, when available, a local TeX Live.
-- **Optional LaTeX / TeX Live**: TeX Live is never bundled; SodaMD detects it on
+- **Optional LaTeX / TeX Live**: TeX Live is never bundled; Folio detects it on
   PATH, in common locations, or in a bin directory set in Settings. Markdown
   formulas prefer TeX Live (`latex` + `dvipng`, cached on disk) and fall back to
   the built-in subset when TeX Live is missing or a formula fails. Settings
@@ -74,40 +74,40 @@ no GPL dependencies.
 - A desktop session for running the GUI; Windows is the primary development
   platform, and CI builds and tests on both Ubuntu and Windows
 - Optional: a local TeX Live installation for full LaTeX packages in Markdown
-  formulas and `.tex` document compilation (never bundled with SodaMD)
+  formulas and `.tex` document compilation (never bundled with Folio)
 
 ## Build and run
 
 ```sh
 cargo build --workspace
-cargo run --bin sodamd                # empty editor
-cargo run --bin sodamd -- README.md    # open a file at startup
-cargo run --bin sodamd -- docs/        # open a folder as the workspace
+cargo run --bin folio                # empty editor
+cargo run --bin folio -- README.md    # open a file at startup
+cargo run --bin folio -- docs/        # open a folder as the workspace
 ```
 
 ## Windows installer
 
 The app is packaged with [Inno Setup](https://jrsoftware.org/isinfo.php)
-(`packaging/windows/SodaMD.iss`). After the full CI passes,
-`.github/workflows/release.yml` builds `target/release/sodamd.exe` and produces
-`SodaMD-<version>-setup.exe`, `SodaMD-<version>-portable.zip` together with
+(`packaging/windows/Folio.iss`). After the full CI passes,
+`.github/workflows/release.yml` builds `target/release/folio.exe` and produces
+`Folio-<version>-setup.exe`, `Folio-<version>-portable.zip` together with
 `SHA256SUMS.txt`:
 
 - Pushing a `v*` tag publishes a GitHub Release with the installer, portable
   archive and checksums. The tag version must equal the workspace version, and
   its commit must be in `origin/main` history.
 - Manually running the workflow only uploads the build artifacts under the
-  name `SodaMD-windows-installer` (installer, portable archive and checksums);
+  name `Folio-windows-installer` (installer, portable archive and checksums);
   it does not create a Release.
-- The portable archive's `SodaMD.cmd` points `SODAMD_CONFIG_DIR` at the sibling
+- The portable archive's `Folio.cmd` points `FOLIO_CONFIG_DIR` at the sibling
   `config` directory so preferences, version history and recovery snapshots
-  stay beside the executable; running `SodaMD.exe` directly uses the normal
+  stay beside the executable; running `Folio.exe` directly uses the normal
   per-user profile.
 - When `WINDOWS_CERTIFICATE_BASE64` and `WINDOWS_CERTIFICATE_PASSWORD` secrets
   are configured, the workflow signs the executable and installer with
   `signtool` and verifies them; otherwise signing is skipped with a notice.
 
-The installer script defaults to `{autopf}\SodaMD` (Inno Setup's standard
+The installer script defaults to `{autopf}\Folio` (Inno Setup's standard
 administrator installation). The desktop shortcut and Markdown file
 associations are opt-in; associations are written to the current user's
 registry (`HKCU`). The installer targets x64-compatible Windows, and its
@@ -147,12 +147,12 @@ The repository root is a single Cargo workspace with six crates under
 
 | Crate | Role |
 |---|---|
-| `sodamd-app` | Application shell and egui editor: windows, menus, tabs, sidebar, shortcuts, theme wiring, Chinese/English UI, PDF export, and TeX Live integration |
-| `sodamd-document` | Block-tree model (used only by the GFM conformance corpus), outline, version history; block view undo/redo uses the app's `DocumentHistory`, while source mode uses egui's `TextEdit` undoer |
-| `sodamd-markdown` | pulldown-cmark parsing/serialization, HTML export, GFM conformance |
-| `sodamd-fs` | Encoding detection, atomic writes, file watching, directory operations |
-| `sodamd-theme` | Design-token `Tokens` and build.rs-generated theme presets |
-| `sodamd-config` | Settings persistence |
+| `folio-app` | Application shell and egui editor: windows, menus, tabs, sidebar, shortcuts, theme wiring, Chinese/English UI, PDF export, and TeX Live integration |
+| `folio-document` | Block-tree model (used only by the GFM conformance corpus), outline, version history; block view undo/redo uses the app's `DocumentHistory`, while source mode uses egui's `TextEdit` undoer |
+| `folio-markdown` | pulldown-cmark parsing/serialization, HTML export, GFM conformance |
+| `folio-fs` | Encoding detection, atomic writes, file watching, directory operations |
+| `folio-theme` | Design-token `Tokens` and build.rs-generated theme presets |
+| `folio-config` | Settings persistence |
 
 Dependencies flow one way: `app` → everything; `markdown` → `document`;
 `fs` and `config` stay as close as possible to `std` and `serde`.

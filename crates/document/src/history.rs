@@ -347,7 +347,7 @@ mod tests {
         fn new(name: &str) -> Self {
             static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
-                "sodamd-history-{name}-{}-{}",
+                "folio-history-{name}-{}-{}",
                 std::process::id(),
                 NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));

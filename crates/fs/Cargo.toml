@@ -1,5 +1,5 @@
 [package]
-name = "sodamd-fs"
+name = "folio-fs"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true

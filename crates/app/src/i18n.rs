@@ -283,6 +283,15 @@ pub struct Strings {
     pub theme: &'static str,
     pub light: &'static str,
     pub dark: &'static str,
+    pub app_icon: &'static str,
+    pub icon_obsidian: &'static str,
+    pub icon_paper: &'static str,
+    pub icon_forest: &'static str,
+    pub icon_crimson: &'static str,
+    pub icon_espresso: &'static str,
+    pub icon_indigo: &'static str,
+    pub icon_teal: &'static str,
+    pub icon_linen: &'static str,
     pub language: &'static str,
 
     // ── LaTeX / TeX Live ──────────────────────────────────────────────
@@ -676,9 +685,9 @@ impl Strings {
     /// Status bar after unused images were moved into the quarantine folder.
     pub fn assets_quarantined(&self, count: usize) -> String {
         match (self.lang, count) {
-            (Lang::En, 1) => "Moved 1 unused image to .sodamd-trash".to_string(),
-            (Lang::En, n) => format!("Moved {n} unused images to .sodamd-trash"),
-            (Lang::Zh, n) => format!("已将 {n} 张未引用图片移到 .sodamd-trash"),
+            (Lang::En, 1) => "Moved 1 unused image to .folio-trash".to_string(),
+            (Lang::En, n) => format!("Moved {n} unused images to .folio-trash"),
+            (Lang::Zh, n) => format!("已将 {n} 张未引用图片移到 .folio-trash"),
         }
     }
 }
@@ -708,7 +717,7 @@ pub static EN: Strings = Strings {
     item_compile_latex: "Compile LaTeX Document",
     latex_filter: "LaTeX",
     print_failed: "The system could not send this PDF to a printer. Export the PDF and print it from a PDF reader.",
-    startup_error_title: "SodaMD failed to start",
+    startup_error_title: "Folio failed to start",
     item_close_tab: "Close Tab",
     item_close_others: "Close Others",
     item_close_saved: "Close Saved",
@@ -807,7 +816,7 @@ pub static EN: Strings = Strings {
     item_cleanup_assets: "Clean Up Unused Images",
     asset_cleanup_title: "Clean Up Unused Images",
     asset_cleanup_none: "No unused images found.",
-    asset_cleanup_hint: "They are moved to the .sodamd-trash folder inside the asset folder and can be restored manually. No files are deleted.",
+    asset_cleanup_hint: "They are moved to the .folio-trash folder inside the asset folder and can be restored manually. No files are deleted.",
     asset_cleanup_confirm: "Move to Trash",
 
     item_toggle_sidebar: "Toggle Sidebar",
@@ -848,7 +857,7 @@ pub static EN: Strings = Strings {
     recent_files: "RECENT FILES",
     clear_recent: "Clear Recent Files",
 
-    item_about: "About SodaMD",
+    item_about: "About Folio",
     item_shortcuts: "Keyboard Shortcuts",
 
     outline: "Outline",
@@ -869,6 +878,15 @@ pub static EN: Strings = Strings {
     theme: "Theme",
     light: "Light",
     dark: "Dark",
+    app_icon: "App icon",
+    icon_obsidian: "Obsidian",
+    icon_paper: "Paper & Ink",
+    icon_forest: "Forest",
+    icon_crimson: "Crimson",
+    icon_espresso: "Espresso",
+    icon_indigo: "Indigo",
+    icon_teal: "Deep Teal",
+    icon_linen: "Warm Linen",
     language: "Language",
 
     latex_section: "LaTeX / TeX Live",
@@ -904,13 +922,13 @@ pub static EN: Strings = Strings {
     latex_missing_engine: "No TeX Live PDF engine was found. Set the TeX Live bin directory in Settings.",
     latex_log_tail: "Log",
 
-    about_title: "SodaMD",
+    about_title: "Folio",
     about_subtitle: "Pure Rust, no Electron",
     about_tagline: "A calm, focused Markdown editor.",
     error_title: "Error",
     recovery_title: "Recover Unsaved Work",
-    recovery_body: "These buffers were open when SodaMD ended unexpectedly:",
-    recovery_unreadable: "The crash-recovery snapshot could not be read. SodaMD has left it untouched and will not overwrite it. Back it up or move it before restarting SodaMD to resume crash recovery.",
+    recovery_body: "These buffers were open when Folio ended unexpectedly:",
+    recovery_unreadable: "The crash-recovery snapshot could not be read. Folio has left it untouched and will not overwrite it. Back it up or move it before restarting Folio to resume crash recovery.",
     discard: "Discard",
     not_text: "Not a text file",
     encoding_unmappable: "This text contains characters the file's encoding cannot represent. Use Save As to save it as UTF-8.",
@@ -971,7 +989,7 @@ pub static ZH: Strings = Strings {
     item_compile_latex: "编译 LaTeX 文档",
     latex_filter: "LaTeX",
     print_failed: "系统无法将 PDF 发送到打印机。请导出 PDF 后用 PDF 阅读器打印。",
-    startup_error_title: "SodaMD 启动失败",
+    startup_error_title: "Folio 启动失败",
     item_close_tab: "关闭标签页",
     item_close_others: "关闭其他标签页",
     item_close_saved: "关闭已保存标签页",
@@ -1070,7 +1088,7 @@ pub static ZH: Strings = Strings {
     item_cleanup_assets: "清理未引用图片",
     asset_cleanup_title: "清理未引用图片",
     asset_cleanup_none: "没有发现未引用的图片。",
-    asset_cleanup_hint: "它们会被移到素材目录内的 .sodamd-trash 文件夹，可手动找回，不会直接删除任何文件。",
+    asset_cleanup_hint: "它们会被移到素材目录内的 .folio-trash 文件夹，可手动找回，不会直接删除任何文件。",
     asset_cleanup_confirm: "移入隔离区",
 
     item_toggle_sidebar: "切换侧边栏",
@@ -1111,7 +1129,7 @@ pub static ZH: Strings = Strings {
     recent_files: "最近文件",
     clear_recent: "清除最近文件",
 
-    item_about: "关于 SodaMD",
+    item_about: "关于 Folio",
     item_shortcuts: "快捷键",
 
     outline: "大纲",
@@ -1132,6 +1150,15 @@ pub static ZH: Strings = Strings {
     theme: "主题",
     light: "浅色",
     dark: "深色",
+    app_icon: "应用图标",
+    icon_obsidian: "曜石黑",
+    icon_paper: "纸墨白",
+    icon_forest: "森绿",
+    icon_crimson: "朱砂红",
+    icon_espresso: "浓缩棕",
+    icon_indigo: "靛紫",
+    icon_teal: "深青",
+    icon_linen: "暖亚麻",
     language: "语言",
 
     latex_section: "LaTeX / TeX Live",
@@ -1167,13 +1194,13 @@ pub static ZH: Strings = Strings {
     latex_missing_engine: "未找到 TeX Live PDF 引擎，请在设置中配置 TeX Live 可执行文件目录。",
     latex_log_tail: "日志",
 
-    about_title: "SodaMD",
+    about_title: "Folio",
     about_subtitle: "纯 Rust，不含 Electron",
     about_tagline: "安静、专注的 Markdown 编辑器。",
     error_title: "错误",
     recovery_title: "恢复未保存的内容",
-    recovery_body: "上次 SodaMD 意外退出时，这些内容还没保存：",
-    recovery_unreadable: "无法读取崩溃恢复快照。SodaMD 已保留该文件，不会覆盖它；请先备份或移走它，再重启 SodaMD，以恢复崩溃保护。",
+    recovery_body: "上次 Folio 意外退出时，这些内容还没保存：",
+    recovery_unreadable: "无法读取崩溃恢复快照。Folio 已保留该文件，不会覆盖它；请先备份或移走它，再重启 Folio，以恢复崩溃保护。",
     discard: "放弃",
     not_text: "不是文本文件",
     encoding_unmappable: "文本包含当前文件编码无法表示的字符，请使用“另存为”以 UTF-8 保存。",
@@ -1359,11 +1386,11 @@ mod tests {
         assert!(zh.asset_cleanup_body(1).contains("1 张"));
         assert_eq!(
             en.assets_quarantined(1),
-            "Moved 1 unused image to .sodamd-trash"
+            "Moved 1 unused image to .folio-trash"
         );
         assert_eq!(
             en.assets_quarantined(3),
-            "Moved 3 unused images to .sodamd-trash"
+            "Moved 3 unused images to .folio-trash"
         );
         assert!(zh.assets_quarantined(2).contains("2 张"));
         assert_ne!(en.item_cleanup_assets, zh.item_cleanup_assets);
