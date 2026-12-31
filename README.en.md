@@ -33,14 +33,19 @@ no GPL dependencies.
   embed TeX Live formulas and keep the source when TeX Live is unavailable.
 - **Focused writing**: source, focus, typewriter, and read-only modes; undo and
   redo, find and replace, and Enter continuation with hanging indents for
-  lists, tasks, and blockquotes; an editor context menu, a floating format
+  lists, tasks, and blockquotes (wrapped lines in rendered table cells align
+  the same way); an editor context menu, a floating format
   strip over the selection (inline formats and list/task/quote conversion),
   a `/` quick-insert popup at the start of a line, and delimiters that wrap
   the selection as you type them.
 - **Workspaces and navigation**: drag-to-reorder tabs, multiple windows, a file
   tree, a document outline that follows scrolling, command palette (71
-  commands), folder search, version history, recent files, and drag-and-drop
-  opening.
+  commands), folder search and replacement (preview, per-file or per-match
+  selection, preserved encoding and line endings, external-change detection,
+  backups and undo of the latest replacement), version history, recent files,
+  and drag-and-drop opening. A normal exit restores saved tabs in order with
+  the active tab, per-tab cursor/scroll position, sidebar state, and find bar
+  state (untitled documents stay out of the normal session).
 - **Export and printing**: GFM HTML export follows the active theme and
   typography settings, with local images inlined as data URIs; A4 PDF export
   follows the active theme palette and typography settings (font size, line height,
@@ -173,9 +178,10 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 - [docs/README.md](docs/README.md) — documentation index
 - [docs/HANDOFF.md](docs/HANDOFF.md) — project status, recent changes, known limitations, technical notes
 - [docs/HANDOFF_PROMPT.md](docs/HANDOFF_PROMPT.md) — handoff prompt for a new agent
+- [docs/HANDOFF_MAINTAINABILITY.md](docs/HANDOFF_MAINTAINABILITY.md) — maintainability observation and modular refactoring handoff (MI baseline, workflow, next candidates)
 - [docs/DOMAIN.md](docs/DOMAIN.md) — domain language, ownership boundaries, and core invariants (DDD-lite reference)
 - [CI/CD strengthening design](docs/plans/2026-12-22-cicd-pipeline-design.md) / [implementation plan](docs/plans/2026-12-22-cicd-pipeline.md) — completed pipeline design and implementation record
-- Performance baselines: [initial debug baseline](docs/benchmarks/2026-12-23-baseline.md) · [release root cause and clean close](docs/benchmarks/2026-12-23-release-profile.md) · [segmented viewport virtualization](docs/benchmarks/2026-12-24-viewport-virtualization.md) — startup time, working set, and close; see [scripts/bench/README.md](scripts/bench/README.md) for measurement scope
+- Performance baselines: [initial debug baseline](docs/benchmarks/2026-12-23-baseline.md) · [release root cause and clean close](docs/benchmarks/2026-12-23-release-profile.md) · [segmented viewport virtualization](docs/benchmarks/2026-12-24-viewport-virtualization.md) · [plain 5 MB baseline](docs/benchmarks/2026-12-27-plain-editor-baseline.md) · [block-view migration](docs/benchmarks/2026-12-27-block-view-migration.md) · [block-view close-latency fix](docs/benchmarks/2026-12-27-block-view-close-fix.md) · [complex document frame baseline](docs/benchmarks/2026-12-31-complex-doc-baseline.md) — startup time, working set, close, and complex-document frame costs; see [scripts/bench/README.md](scripts/bench/README.md) for measurement scope
 - [AGENTS.md](AGENTS.md) — repository conventions for humans and AI agents
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development setup and pull-request process
 - [SECURITY.md](SECURITY.md) / [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — security reporting and code of conduct

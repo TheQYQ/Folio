@@ -60,6 +60,38 @@ pub struct Preferences {
     /// Files that were open when the app last exited, reopened on startup.
     #[serde(default)]
     pub session: Vec<String>,
+    /// Full session tabs, including each tab's saved cursor and scroll offset.
+    /// `None` marks preferences written before this field existed; use
+    /// [`Preferences::session_entries`] to read both formats uniformly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_tabs: Option<Vec<SessionTab>>,
+    /// Index into the saved session tabs that was active at exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_active: Option<usize>,
+    /// Active sidebar panel: `"files"` or `"outline"`.
+    #[serde(default = "default_sidebar_panel")]
+    pub sidebar_panel: String,
+    /// Folders expanded in the sidebar file tree.
+    #[serde(default)]
+    pub sidebar_expanded: Vec<String>,
+    /// Folder shown in the sidebar, restored as the workspace root.
+    #[serde(default)]
+    pub sidebar_folder: Option<String>,
+    /// Whether the in-document find bar was open at exit.
+    #[serde(default)]
+    pub find_open: bool,
+    /// Find bar query text.
+    #[serde(default)]
+    pub find_query: String,
+    /// Find bar replacement text.
+    #[serde(default)]
+    pub find_replace: String,
+    /// Whether the find bar's replacement row was expanded.
+    #[serde(default)]
+    pub find_replacing: bool,
+    /// Find bar's selected match index.
+    #[serde(default)]
+    pub find_current: usize,
     /// Prefer a detected TeX Live installation for formula rendering.
     #[serde(default = "default_true")]
     pub latex_enabled: bool,
@@ -74,8 +106,26 @@ pub struct Preferences {
     pub latex_document_engine: String,
 }
 
+/// One saved session tab.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionTab {
+    /// Path of the open file.
+    pub path: String,
+    /// Caret position in characters from the start of the document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<usize>,
+    /// Vertical scroll offset in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll: Option<f32>,
+}
+
 fn default_true() -> bool {
     true
+}
+
+fn default_sidebar_panel() -> String {
+    "files".to_owned()
 }
 
 fn default_latex_preamble() -> String {
@@ -102,11 +152,42 @@ impl Default for Preferences {
             recent_files: Vec::new(),
             window_size: None,
             session: Vec::new(),
+            session_tabs: None,
+            session_active: None,
+            sidebar_panel: default_sidebar_panel(),
+            sidebar_expanded: Vec::new(),
+            sidebar_folder: None,
+            find_open: false,
+            find_query: String::new(),
+            find_replace: String::new(),
+            find_replacing: false,
+            find_current: 0,
             latex_enabled: true,
             texlive_bin_dir: String::new(),
             latex_preamble: DEFAULT_LATEX_PREAMBLE.to_owned(),
             latex_document_engine: "auto".to_owned(),
         }
+    }
+}
+
+impl Preferences {
+    /// Session tabs in both the current and legacy formats.
+    ///
+    /// Preferences saved before [`Preferences::session_tabs`] existed only
+    /// carry file paths in [`Preferences::session`]; those become tabs without
+    /// a saved cursor or scroll offset.
+    pub fn session_entries(&self) -> Vec<SessionTab> {
+        if let Some(tabs) = &self.session_tabs {
+            return tabs.clone();
+        }
+        self.session
+            .iter()
+            .map(|path| SessionTab {
+                path: path.clone(),
+                cursor: None,
+                scroll: None,
+            })
+            .collect()
     }
 }
 
@@ -272,6 +353,20 @@ mod tests {
             recent_files: vec![r"D:\notes\a.md".to_owned()],
             window_size: Some((800.0, 600.0)),
             session: vec![r"D:\notes\b.md".to_owned()],
+            session_tabs: Some(vec![SessionTab {
+                path: r"D:\notes\b.md".to_owned(),
+                cursor: Some(12),
+                scroll: Some(34.5),
+            }]),
+            session_active: Some(0),
+            sidebar_panel: "outline".to_owned(),
+            sidebar_expanded: vec![r"D:\notes\chapters".to_owned()],
+            sidebar_folder: Some(r"D:\notes".to_owned()),
+            find_open: true,
+            find_query: "needle".to_owned(),
+            find_replace: "haystack".to_owned(),
+            find_replacing: true,
+            find_current: 2,
             latex_enabled: false,
             texlive_bin_dir: r"C:\texlive\2025\bin\windows".to_owned(),
             latex_preamble: r"\usepackage{tikz}".to_owned(),
@@ -332,6 +427,27 @@ mod tests {
             load_from(&dir.join("preferences.json")),
             Preferences::default()
         );
+    }
+
+    #[test]
+    fn legacy_session_paths_migrate_to_session_entries() {
+        let dir = TempDir::new("legacy-session");
+        let path = dir.join("preferences.json");
+        fs::write(
+            &path,
+            br#"{"session": ["D:\\notes\\one.md", "D:\\notes\\two.md"]}"#,
+        )
+        .expect("write legacy preferences");
+
+        let prefs = load_from(&path);
+        assert_eq!(prefs.session.len(), 2);
+        assert_eq!(prefs.session_tabs, None);
+        let entries = prefs.session_entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].path, r"D:\notes\one.md");
+        assert_eq!(entries[1].path, r"D:\notes\two.md");
+        assert_eq!(entries[0].cursor, None);
+        assert_eq!(entries[0].scroll, None);
     }
 
     #[test]

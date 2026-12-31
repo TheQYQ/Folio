@@ -8,12 +8,12 @@ use eframe::egui::{self, Align, FontFamily, FontId, Key, Layout, Modifiers, Rich
 use sodamd_theme::Tokens;
 
 use super::widgets::{
-    TextInputOptions, dialog_copy, dialog_footer, kbd, overlay_dialog, search_result_row,
-    segmented, text_input, version_row,
+    TextInputOptions, dialog_copy, dialog_footer, kbd, overlay_dialog, segmented, text_input,
+    version_row,
 };
 use super::{
-    BackupState, Decision, FONT_SIZE_RANGE, Pending, Shell, TREE_INPUT_ID, TreeEdit, editor, fonts,
-    icons, size, style, tabs, time_ago,
+    BackupState, Decision, FONT_SIZE_RANGE, Pending, Shell, TREE_INPUT_ID, TreeEdit, fonts, icons,
+    size, style, time_ago,
 };
 use crate::i18n::{Lang, strings};
 
@@ -444,6 +444,34 @@ impl SettingsDraft {
     }
 }
 
+/// Horizontal divider between logical sections inside a dialog.
+fn section_divider(ui: &mut Ui, tokens: &Tokens) {
+    let control = &tokens.control;
+    ui.add_space(control.space_md);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), control.border_width),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(
+        rect,
+        egui::Rounding::ZERO,
+        style::color(tokens.colors.border),
+    );
+    ui.add_space(control.space_md);
+}
+
+/// Framed inset container shared by multi-line inputs and file lists in dialogs.
+fn inset_panel_frame(tokens: &Tokens, margin: f32) -> egui::Frame {
+    egui::Frame::none()
+        .fill(style::inset(tokens))
+        .stroke(egui::Stroke::new(
+            tokens.control.border_width,
+            style::color(tokens.colors.border),
+        ))
+        .rounding(egui::Rounding::same(tokens.control.radius_small))
+        .inner_margin(egui::Margin::same(margin))
+}
+
 /// The scrollable settings body; edits `draft` in place.
 fn settings_body(
     ui: &mut Ui,
@@ -453,13 +481,13 @@ fn settings_body(
     draft: &mut SettingsDraft,
 ) {
     appearance_rows(ui, tokens, s, draft);
-    ui.add_space(tokens.control.space_lg);
+    section_divider(ui, tokens);
     editor_metric_rows(ui, tokens, s, draft);
-    ui.add_space(tokens.control.space_lg);
+    section_divider(ui, tokens);
     switch_row(ui, tokens, s.show_sidebar, &mut draft.sidebar);
-    ui.add_space(tokens.control.space_lg);
+    ui.add_space(tokens.control.space_sm);
     switch_row(ui, tokens, s.autosave, &mut draft.autosave);
-    ui.add_space(tokens.control.space_lg);
+    section_divider(ui, tokens);
     latex_section_rows(ui, tokens, s, tex_status, draft);
 }
 
@@ -479,7 +507,7 @@ fn appearance_rows(
     ) {
         draft.lang = if index == 0 { Lang::Zh } else { Lang::En };
     }
-    ui.add_space(tokens.control.space_lg);
+    ui.add_space(tokens.control.space_md);
     settings_label(ui, tokens, s.theme);
     if let Some(index) = segmented(ui, tokens, &[s.light, s.dark], usize::from(draft.dark)) {
         draft.dark = index == 1;
@@ -502,7 +530,7 @@ fn editor_metric_rows(
         1.0,
         0,
     );
-    ui.add_space(tokens.control.space_lg);
+    ui.add_space(tokens.control.space_sm);
     stepper_row(
         ui,
         tokens,
@@ -512,7 +540,7 @@ fn editor_metric_rows(
         0.05,
         2,
     );
-    ui.add_space(tokens.control.space_lg);
+    ui.add_space(tokens.control.space_sm);
     stepper_row(
         ui,
         tokens,
@@ -534,7 +562,6 @@ fn latex_section_rows(
     draft: &mut SettingsDraft,
 ) {
     settings_label(ui, tokens, s.latex_section);
-    ui.add_space(tokens.control.space_sm);
     latex_tool_rows(ui, tokens, s, tex_status, draft);
     ui.add_space(tokens.control.space_sm);
     latex_document_rows(ui, tokens, s, draft);
@@ -561,8 +588,12 @@ fn latex_tool_rows(
     ui.add_space(tokens.control.space_sm);
     settings_label(ui, tokens, s.latex_bin_dir);
     ui.horizontal(|ui| {
-        let button_width = tokens.control.space_xl * 3.4;
-        let field_width = (ui.available_width() - button_width - tokens.control.space_sm).max(80.0);
+        let button_width = tokens.control.space_xl * 3.0;
+        let field_width = (ui.available_width()
+            - button_width
+            - ui.spacing().item_spacing.x
+            - 2.0 * tokens.control.space_md)
+            .max(80.0);
         text_input(
             ui,
             tokens,
@@ -591,15 +622,30 @@ fn latex_document_rows(
     draft: &mut SettingsDraft,
 ) {
     settings_label(ui, tokens, s.latex_preamble);
-    ui.add(
-        egui::TextEdit::multiline(&mut draft.latex_preamble)
-            .id_salt("settings latex preamble")
-            .desired_width(f32::INFINITY)
-            .desired_rows(4)
-            .hint_text(s.latex_preamble_hint)
-            .font(FontId::monospace(tokens.typography.caption))
-            .text_color(style::color(tokens.colors.text)),
-    );
+    let mut focused = false;
+    let output = inset_panel_frame(tokens, tokens.control.space_sm).show(ui, |ui| {
+        let edit = ui.add(
+            egui::TextEdit::multiline(&mut draft.latex_preamble)
+                .id_salt("settings latex preamble")
+                .frame(false)
+                .desired_width(f32::INFINITY)
+                .desired_rows(4)
+                .hint_text(s.latex_preamble_hint)
+                .font(FontId::monospace(tokens.typography.caption))
+                .text_color(style::color(tokens.colors.text)),
+        );
+        focused = edit.has_focus();
+    });
+    if focused {
+        ui.painter().rect_stroke(
+            output.response.rect,
+            egui::Rounding::same(tokens.control.radius_small),
+            egui::Stroke::new(
+                tokens.control.focus_ring_width,
+                style::color(tokens.colors.focus_ring),
+            ),
+        );
+    }
     ui.add_space(tokens.control.space_sm);
     settings_label(ui, tokens, s.latex_document_engine);
     let engine_index = match draft.latex_engine.as_str() {
@@ -953,7 +999,18 @@ fn tree_delete(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: 
         s.cancel,
         tokens.layout.sidebar_width * 1.6,
         |ui| {
-            dialog_copy(ui, tokens, &name);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(name.as_str())
+                        .font(FontId::new(
+                            tokens.typography.body,
+                            FontFamily::Name(fonts::BOLD.into()),
+                        ))
+                        .color(style::color(tokens.colors.text)),
+                )
+                .truncate(),
+            )
+            .on_hover_text(name.clone());
             ui.add_space(tokens.control.space_xs);
             dialog_copy(ui, tokens, s.delete_body);
             dialog_footer(ui, tokens, |ui| {
@@ -995,27 +1052,29 @@ fn asset_cleanup(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
             let body = s.asset_cleanup_body(plan.orphans.len());
             dialog_copy(ui, tokens, &body);
             ui.add_space(tokens.control.space_sm);
-            egui::ScrollArea::vertical()
-                .id_salt("unused images")
-                .max_height(tokens.layout.sidebar_width * 0.9)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
-                    for path in &plan.orphans {
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(name)
-                                    .font(FontId::monospace(tokens.typography.caption))
-                                    .color(style::color(tokens.colors.text_secondary)),
-                            )
-                            .truncate(),
-                        );
-                    }
-                });
+            inset_panel_frame(tokens, tokens.control.space_sm).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("unused images")
+                    .max_height(tokens.layout.sidebar_width * 0.9)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                        for path in &plan.orphans {
+                            let name = path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .font(FontId::monospace(tokens.typography.caption))
+                                        .color(style::color(tokens.colors.text_secondary)),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    });
+            });
             ui.add_space(tokens.control.space_sm);
             dialog_copy(ui, tokens, s.asset_cleanup_hint);
             dialog_footer(ui, tokens, |ui| {
@@ -1066,26 +1125,28 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
         |ui| {
             dialog_copy(ui, tokens, s.recovery_body);
             ui.add_space(tokens.control.space_sm);
-            egui::ScrollArea::vertical()
-                .id_salt("recovered files")
-                .max_height(tokens.layout.sidebar_width * 0.9)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
-                    for entry in &shell.recovered {
-                        let name = entry.path.as_ref().map_or_else(
-                            || entry.name.clone(),
-                            |path| path.to_string_lossy().into_owned(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(name)
-                                    .font(FontId::monospace(tokens.typography.caption))
-                                    .color(style::color(tokens.colors.text_secondary)),
-                            )
-                            .truncate(),
-                        );
-                    }
-                });
+            inset_panel_frame(tokens, tokens.control.space_sm).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("recovered files")
+                    .max_height(tokens.layout.sidebar_width * 0.9)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                        for entry in &shell.recovered {
+                            let name = entry.path.as_ref().map_or_else(
+                                || entry.name.clone(),
+                                |path| path.to_string_lossy().into_owned(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .font(FontId::monospace(tokens.typography.caption))
+                                        .color(style::color(tokens.colors.text_secondary)),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    });
+            });
             dialog_footer(ui, tokens, |ui| {
                 if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked() {
                     restore = true;
@@ -1216,9 +1277,13 @@ fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[ShortcutRow<'_>
         .num_columns(2)
         .spacing([tokens.control.space_xl, tokens.control.space_xs])
         .show(ui, |ui| {
-            for row in rows {
+            for (index, row) in rows.iter().enumerate() {
                 match row {
                     ShortcutRow::Section(label) => {
+                        if index > 0 {
+                            ui.label("");
+                            ui.end_row();
+                        }
                         ui.label(RichText::new(*label).font(bold.clone()));
                     }
                     ShortcutRow::Action(label, keys) => {
@@ -1257,10 +1322,25 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
     }
     let track_rect = egui::Rect::from_center_size(rect.center(), track);
     let on_t = style::motion(ui.ctx(), response.id, on, tokens);
-    let color = tokens
-        .colors
-        .border_strong
-        .mix(tokens.colors.accent_fill, on_t);
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let off_color = if hovered {
+        tokens
+            .colors
+            .border_strong
+            .mix(tokens.colors.text_muted, 0.35)
+    } else {
+        tokens.colors.border_strong
+    };
+    let on_color = if hovered {
+        tokens.colors.accent_fill_hover
+    } else {
+        tokens.colors.accent_fill
+    };
+    let mut color = off_color.mix(on_color, on_t);
+    if pressed {
+        color = color.mix(sodamd_theme::Rgba8::hex(0x000000), 0.12);
+    }
     ui.painter().rect_filled(
         track_rect,
         egui::Rounding::same(track.y / 2.0),
@@ -1284,203 +1364,7 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
     response
 }
 
-// ── Overlay windows ────────────────────────────────────────────────────────
-
-/// Snapshot of the folder search state the dialog draws from.
-#[derive(Clone)]
-struct FolderSearchView {
-    searching: bool,
-    searched: Option<String>,
-    hits_empty: bool,
-    hit_count: usize,
-    focus: bool,
-}
-
-/// What the folder search dialog changed this frame.
-#[derive(Default)]
-struct FolderSearchOutcome {
-    run: bool,
-    opened: Option<(std::path::PathBuf, usize)>,
-    close: bool,
-}
-
-fn folder_search_hits(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    s: &crate::i18n::Strings,
-    state: &FolderSearchView,
-    query: &str,
-    hits: &[(std::path::PathBuf, usize, String)],
-    opened: &mut Option<(std::path::PathBuf, usize)>,
-) {
-    let (control, colors) = (&tokens.control, &tokens.colors);
-    if state.searching {
-        ui.add_space(control.space_xl);
-        ui.vertical_centered(|ui| {
-            dialog_copy(ui, tokens, s.searching);
-        });
-        ui.add_space(control.space_xl);
-        return;
-    }
-    let query = query.trim();
-    if query.is_empty() || state.searched.as_deref() != Some(query) {
-        ui.add_space(control.space_xl);
-        ui.vertical_centered(|ui| {
-            dialog_copy(ui, tokens, s.folder_search_prompt);
-        });
-        ui.add_space(control.space_xl);
-        return;
-    }
-    if state.hits_empty {
-        ui.add_space(control.space_xl);
-        ui.vertical_centered(|ui| {
-            dialog_copy(ui, tokens, s.no_results);
-        });
-        ui.add_space(control.space_xl);
-        return;
-    }
-    ui.label(
-        RichText::new(s.match_count(state.hit_count))
-            .font(FontId::proportional(tokens.typography.caption))
-            .color(style::color(colors.text_tertiary)),
-    );
-    egui::ScrollArea::vertical()
-        .id_salt("folder search results")
-        .max_height(tokens.layout.sidebar_width * 1.65)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = control.space_xs;
-            for (path, line, text) in hits {
-                let name = path.file_name().map_or_else(
-                    || String::from("?"),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                if search_result_row(ui, tokens, &name, *line, text).clicked() {
-                    *opened = Some((path.clone(), *line));
-                }
-            }
-        });
-}
-
-fn folder_search_dialog(
-    ctx: &egui::Context,
-    tokens: &Tokens,
-    s: &crate::i18n::Strings,
-    query: &mut String,
-    state: FolderSearchView,
-    hits: &[(std::path::PathBuf, usize, String)],
-) -> FolderSearchOutcome {
-    let mut outcome = FolderSearchOutcome::default();
-    let shown = overlay_dialog(
-        ctx,
-        tokens,
-        "folder search",
-        s.item_search_folder,
-        s.close,
-        tokens.layout.sidebar_width * 2.2,
-        |ui| {
-            let (control, colors, typography) =
-                (&tokens.control, &tokens.colors, &tokens.typography);
-            ui.horizontal(|ui| {
-                let gap = ui.spacing().item_spacing.x;
-                let button_text_width = ui
-                    .painter()
-                    .layout_no_wrap(
-                        s.item_find.to_owned(),
-                        FontId::new(typography.ui, FontFamily::Proportional),
-                        style::color(colors.on_accent),
-                    )
-                    .size()
-                    .x;
-                let button_width =
-                    (button_text_width + 2.0 * control.space_md).max(control.space_xl * 2.5);
-                let field_width =
-                    (ui.available_width() - button_width - gap - 2.0 * control.space_md)
-                        .max(control.hit_min * 3.0);
-                let field = text_input(
-                    ui,
-                    tokens,
-                    query,
-                    TextInputOptions {
-                        id: "folder search query",
-                        hint: s.search_placeholder,
-                        width: field_width,
-                        font_size: typography.ui,
-                        leading: Some(icons::search),
-                    },
-                );
-                if state.focus {
-                    field.request_focus();
-                }
-                if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                    outcome.run = true;
-                    field.request_focus();
-                }
-                if style::primary_button(
-                    ui,
-                    tokens,
-                    s.item_find,
-                    egui::vec2(button_width, control.button_height),
-                )
-                .clicked()
-                {
-                    outcome.run = true;
-                }
-            });
-            ui.add_space(control.space_sm);
-            let mut opened = None;
-            folder_search_hits(ui, tokens, s, &state, query, hits, &mut opened);
-            outcome.opened = opened;
-            dialog_footer(ui, tokens, |ui| {
-                if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                    outcome.close = true;
-                }
-            });
-        },
-    );
-    if shown.is_some_and(|(_, closed)| closed) {
-        outcome.close = true;
-    }
-    outcome
-}
-
 impl Shell {
-    /// The folder-wide search window: query, then the hits.
-    pub(crate) fn folder_search(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        if !self.search.open {
-            return;
-        }
-        let s = strings(self.lang);
-        let state = FolderSearchView {
-            searching: self.search.searching,
-            searched: self.search.searched.clone(),
-            hits_empty: self.search.hits.is_empty(),
-            hit_count: self.search.hits.len(),
-            focus: std::mem::take(&mut self.search.focus),
-        };
-        let outcome = folder_search_dialog(
-            ctx,
-            tokens,
-            s,
-            &mut self.search.query,
-            state,
-            &self.search.hits,
-        );
-        if outcome.close || ctx.input(|input| input.key_pressed(Key::Escape)) {
-            self.search.open = false;
-        }
-        if outcome.run {
-            self.run_search();
-        }
-        if let Some((path, line)) = outcome.opened {
-            self.search.open = false;
-            self.open_file(path.clone());
-            let plain = tabs::plain(&path);
-            if self.active_tab().and_then(|tab| tab.path.as_deref()) == Some(plain.as_path()) {
-                self.jump = Some(editor::Jump::Line(line));
-            }
-        }
-    }
-
     /// The active document's saved versions plus the recovery/autosave status.
     pub(crate) fn versions(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         if !self.versions_open {

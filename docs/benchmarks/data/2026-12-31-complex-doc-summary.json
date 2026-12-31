@@ -1,0 +1,185 @@
+{
+  "benchmark": "complex_doc_frames",
+  "source_csv": "data/2026-12-31-complex-doc-samples.csv",
+  "profile": "release",
+  "binary": {
+    "path": "target/release/build/sodamd-app/6113bc964dacb2ee/out/sodamd-6113bc964dacb2ee.exe",
+    "bytes": 31272960,
+    "sha256": "cf3ed3118af9f0001bfd837cce8507a32039ef73356ae3cdbe3a3d97d36ad08b"
+  },
+  "trials": 7,
+  "frames_per_phase": 15,
+  "viewport": [
+    1000,
+    800
+  ],
+  "reflow_widths": [
+    720,
+    1200,
+    860,
+    1000,
+    640
+  ],
+  "docs": {
+    "table-dense": {
+      "bytes": 262426,
+      "lines": 4286,
+      "tables": 204,
+      "images": 0,
+      "distinct_images": 0,
+      "inline_formulas": 0,
+      "display_formulas": 0,
+      "code_blocks": 0,
+      "phases": {
+        "open": {
+          "n": 7,
+          "median_ms": 29.183,
+          "p95_ms": 38.82,
+          "min_ms": 24.279,
+          "max_ms": 38.82
+        },
+        "input": {
+          "n": 105,
+          "median_ms": 26.004,
+          "p95_ms": 31.967,
+          "min_ms": 1.511,
+          "max_ms": 52.329
+        },
+        "scroll": {
+          "n": 105,
+          "median_ms": 0.782,
+          "p95_ms": 23.263,
+          "min_ms": 0.458,
+          "max_ms": 36.244
+        },
+        "reflow": {
+          "n": 105,
+          "median_ms": 1.409,
+          "p95_ms": 3.505,
+          "min_ms": 0.556,
+          "max_ms": 109.184
+        }
+      }
+    },
+    "image-dense": {
+      "bytes": 3554,
+      "lines": 146,
+      "tables": 0,
+      "images": 24,
+      "distinct_images": 8,
+      "inline_formulas": 0,
+      "display_formulas": 0,
+      "code_blocks": 0,
+      "phases": {
+        "open": {
+          "n": 7,
+          "median_ms": 7.021,
+          "p95_ms": 8.136,
+          "min_ms": 6.312,
+          "max_ms": 8.136
+        },
+        "input": {
+          "n": 105,
+          "median_ms": 0.197,
+          "p95_ms": 0.299,
+          "min_ms": 0.109,
+          "max_ms": 0.374
+        },
+        "scroll": {
+          "n": 105,
+          "median_ms": 0.1,
+          "p95_ms": 2.088,
+          "min_ms": 0.045,
+          "max_ms": 2.443
+        },
+        "reflow": {
+          "n": 105,
+          "median_ms": 0.103,
+          "p95_ms": 0.17,
+          "min_ms": 0.055,
+          "max_ms": 0.214
+        }
+      }
+    },
+    "formula-dense": {
+      "bytes": 80207,
+      "lines": 2582,
+      "tables": 0,
+      "images": 0,
+      "distinct_images": 0,
+      "inline_formulas": 1032,
+      "display_formulas": 258,
+      "code_blocks": 0,
+      "phases": {
+        "open": {
+          "n": 7,
+          "median_ms": 5.923,
+          "p95_ms": 6.945,
+          "min_ms": 5.308,
+          "max_ms": 6.945
+        },
+        "input": {
+          "n": 105,
+          "median_ms": 4.185,
+          "p95_ms": 5.755,
+          "min_ms": 0.647,
+          "max_ms": 7.11
+        },
+        "scroll": {
+          "n": 105,
+          "median_ms": 0.237,
+          "p95_ms": 3.138,
+          "min_ms": 0.153,
+          "max_ms": 4.4
+        },
+        "reflow": {
+          "n": 105,
+          "median_ms": 0.43,
+          "p95_ms": 0.652,
+          "min_ms": 0.18,
+          "max_ms": 1.504
+        }
+      }
+    },
+    "mixed-large": {
+      "bytes": 1000302,
+      "lines": 23653,
+      "tables": 1234,
+      "images": 205,
+      "distinct_images": 8,
+      "inline_formulas": 2468,
+      "display_formulas": 412,
+      "code_blocks": 617,
+      "phases": {
+        "open": {
+          "n": 7,
+          "median_ms": 165.681,
+          "p95_ms": 208.137,
+          "min_ms": 145.997,
+          "max_ms": 208.137
+        },
+        "input": {
+          "n": 105,
+          "median_ms": 160.736,
+          "p95_ms": 185.976,
+          "min_ms": 5.15,
+          "max_ms": 224.463
+        },
+        "scroll": {
+          "n": 105,
+          "median_ms": 0.361,
+          "p95_ms": 145.908,
+          "min_ms": 0.246,
+          "max_ms": 176.734
+        },
+        "reflow": {
+          "n": 105,
+          "median_ms": 2.325,
+          "p95_ms": 4.5,
+          "min_ms": 0.236,
+          "max_ms": 7.812
+        }
+      }
+    }
+  }
+}

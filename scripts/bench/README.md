@@ -124,3 +124,22 @@ cargo test --release -p sodamd-app bench_plain_editing_frames -- --ignored --noc
 ```
 
 测试打印每项的中位数与 p95。比较时固定：同一机器与桌面负载、同一 release 二进制（记录 SHA-256）、同一字号/主题与窗口逻辑尺寸、同一语料；只比较相同方法产生的中位数/p95，并把桌面调度与首帧缓存抖动当作噪声。该基准测的是 CPU 侧帧构建（解析/扫描/缓存失效/排版/widget 重建），**不是** GPU 合成、屏幕显示延迟或硬件输入延迟；真实窗口输入延迟没有可靠的离屏自动化替代，暂作为手工验证边界，也不在 CI 设置墙钟耗时门槛（共享 runner 的噪声会让门槛失真）。CI 仍用单元测试守护缓存复用与线性换算等结构性回归。
+
+## 复杂文档帧基准（CPU 侧代理）
+
+`crates/app/src/bin/sodamd/editor/bench_complex.rs` 的忽略型测试 `bench_complex_documents` 覆盖四类确定性合成文档（运行时内存生成 Markdown，不落盘）：表格密集 `table-dense`、图片密集 `image-dense`、公式密集 `formula-dense`、混合大文档 `mixed-large`。测试在 `%TEMP%/sodamd-bench-complex-images-<pid>/` 写入 8 张确定性 480×270 PNG，结束后删除；公式只使用内置 TeX 子集（`TexConfig.enabled = false`）。固定 1000×800 逻辑视口、`Page { virtualize: true }`，每个文档 7 个 trial，每 trial 重新创建 harness：
+
+- `open`：首次 `editor::show` 帧（打开/首屏 CPU 构建），n=7；
+- `input`：建立焦点后连续 15 帧注入 `Text("x")`，逐帧断言文本长度恰好 +1，n=105；
+- `scroll`：连续 15 帧注入 `PointerMoved` + `MouseWheel`，n=105；
+- `reflow`：连续 15 帧按 `[720, 1200, 860, 1000, 640]` 循环改变视口宽度，n=105。
+
+运行（release；不要与编译、其他 GUI 基准并行）：
+
+```sh
+export TEMP=D:/owner/SodaMD/target/tmp-wt-next-perf TMP=D:/owner/SodaMD/target/tmp-wt-next-perf
+SODAMD_BENCH_COMPLEX_CSV="$TEMP/complex-samples.csv" \
+  cargo test --release -p sodamd-app bench_complex_documents -- --ignored --nocapture
+```
+
+测试打印 `complex_doc ...`（字节数/行数/表格/图片/公式/代码块计数）与 `complex_phase ...`（n、median_ms、p95_ms、min_ms、max_ms）；设置 `SODAMD_BENCH_COMPLEX_CSV` 时写出逐帧 `doc,phase,trial,sample,ms`。2026-12-31 基线见 [../../docs/benchmarks/2026-12-31-complex-doc-baseline.md](../../docs/benchmarks/2026-12-31-complex-doc-baseline.md)。该基准同样是 CPU 侧合成帧代理，不含真窗口呈现、GPU 上传或真实输入延迟；输入每轮首帧为编辑提交帧、滚动每轮首帧承接待重建成本，解读时应结合报告中的帧内分布。

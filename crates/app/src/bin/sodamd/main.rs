@@ -14,6 +14,7 @@ mod dialogs;
 mod editor;
 #[cfg(test)]
 mod editor_golden_tests;
+mod folder_replace;
 mod fonts;
 #[path = "../../i18n.rs"]
 mod i18n;
@@ -35,11 +36,7 @@ use std::{
     ops::{Range, RangeInclusive},
     path::{Component, Path, PathBuf},
     process::ExitCode,
-    sync::{
-        Arc,
-        atomic::{self, AtomicBool},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
 };
 
 use eframe::egui::{
@@ -47,6 +44,7 @@ use eframe::egui::{
     RichText, Rounding, ScrollArea, Sense, Stroke, TextStyle, Theme, Ui, UiBuilder,
     ViewportCommand,
 };
+use folder_replace::{FolderHit, FolderSearch, PreviewOutcome, ReplaceOutcome, UndoOutcome};
 use i18n::{Lang, strings};
 use menus::{menu_item, menu_separator};
 use sodamd_document::history::{HistoryEntry, VersionHistory};
@@ -273,7 +271,7 @@ fn main() -> ExitCode {
             cc.egui_ctx
                 .options_mut(|options| options.zoom_with_keyboard = false);
             cc.egui_ctx.set_zoom_factor(zoom);
-            let mut shell = Shell::new(prefs);
+            let mut shell = Shell::new(&cc.egui_ctx, prefs);
             shell.software_renderer = software;
             let wake_ctx = cc.egui_ctx.clone();
             shell.set_repaint_wake(Arc::new(move || wake_ctx.request_repaint()));
@@ -363,6 +361,7 @@ enum TreeMenu {
 
 /// Draws one file-tree row's context menu and returns the chosen action.
 fn tree_context_menu(ui: &mut Ui, s: &crate::i18n::Strings, entry: &TreeEntry) -> Option<TreeMenu> {
+    menus::prepare_context_popup(ui);
     let mut menu = None;
     // A new entry goes next to the click: inside a folder, or beside a file.
     let dir = if entry.dir {
@@ -1040,46 +1039,18 @@ struct Palette {
     focus: bool,
 }
 
-/// Search across every text file of the open folder.
-struct FolderSearch {
-    open: bool,
-    query: String,
-    /// Trimmed query that produced `hits`, so typing alone never shows "No results".
-    searched: Option<String>,
-    /// Path, 0-based line and the line's text for each hit.
-    hits: Vec<(PathBuf, usize, String)>,
-    /// Asks for the keyboard focus after opening.
-    focus: bool,
-    /// Monotonic id used to discard stale background search results.
-    generation: u64,
-    /// True while a background search thread is running.
-    searching: bool,
-    /// Cancellation flag shared with the active background search worker.
-    cancel: Arc<AtomicBool>,
-}
-
-impl Default for FolderSearch {
-    fn default() -> Self {
-        Self {
-            open: false,
-            query: String::new(),
-            searched: None,
-            hits: Vec::new(),
-            focus: false,
-            generation: 0,
-            searching: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
 /// Completed work sent back from background threads to the UI thread.
 enum BackgroundResult {
-    FolderSearch {
+    FolderReplaceSearch {
         generation: u64,
         query: String,
-        hits: Vec<(PathBuf, usize, String)>,
+        hits: Vec<FolderHit>,
+        fingerprints: Vec<(PathBuf, u128)>,
+        truncated: bool,
     },
+    FolderReplacePreview(PreviewOutcome),
+    FolderReplaceApplied(ReplaceOutcome),
+    FolderReplaceUndone(UndoOutcome),
     AssetCleanup {
         generation: u64,
         path: PathBuf,
@@ -1271,6 +1242,8 @@ struct Shell {
     asset_scan_gen: u64,
     /// True while an unused-image scan is running in the background.
     asset_scanning: bool,
+    /// Session fields in `prefs` changed since the last persist.
+    session_dirty: bool,
 }
 
 /// An image copied into a document by this session.
@@ -1354,7 +1327,7 @@ fn new_recovery_name() -> String {
 }
 
 impl Shell {
-    fn new(prefs: sodamd_config::Preferences) -> Self {
+    fn new(ctx: &egui::Context, prefs: sodamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
         let recovery_error =
             match tabs::recover_stale(&recovery_root(), &shell.recovery_name, chrome::pid_alive) {
@@ -1370,7 +1343,7 @@ impl Shell {
         if std::env::args_os().len() > 1 {
             shell.open_arguments();
         } else {
-            shell.open_session();
+            shell.open_session(ctx);
         }
         if let Some(error) = recovery_error {
             shell.recovery_unreadable = true;
@@ -1469,6 +1442,7 @@ impl Shell {
             bg_rx,
             asset_scan_gen: 0,
             asset_scanning: false,
+            session_dirty: false,
         }
     }
 
@@ -1494,11 +1468,16 @@ impl Shell {
 
     fn apply_background_result(&mut self, item: BackgroundResult) {
         match item {
-            BackgroundResult::FolderSearch {
+            BackgroundResult::FolderReplaceSearch {
                 generation,
                 query,
                 hits,
-            } => self.apply_folder_search(generation, query, hits),
+                fingerprints,
+                truncated,
+            } => self.apply_replace_search(generation, query, hits, fingerprints, truncated),
+            BackgroundResult::FolderReplacePreview(outcome) => self.apply_replace_preview(outcome),
+            BackgroundResult::FolderReplaceApplied(outcome) => self.apply_replace_outcome(outcome),
+            BackgroundResult::FolderReplaceUndone(outcome) => self.apply_replace_undo(outcome),
             BackgroundResult::AssetCleanup {
                 generation,
                 path,
@@ -1513,20 +1492,6 @@ impl Shell {
             BackgroundResult::PdfExport { path, result } => self.apply_pdf_export(path, result),
             BackgroundResult::PrintPdf { path, result } => self.apply_print_pdf(path, result),
         }
-    }
-
-    fn apply_folder_search(
-        &mut self,
-        generation: u64,
-        query: String,
-        hits: Vec<(PathBuf, usize, String)>,
-    ) {
-        if generation != self.search.generation {
-            return;
-        }
-        self.search.searching = false;
-        self.search.searched = Some(query);
-        self.search.hits = hits;
     }
 
     fn apply_asset_cleanup(
@@ -1649,13 +1614,182 @@ impl Shell {
         }
     }
 
-    /// Reopens the documents of the last run, skipping ones that are gone.
-    fn open_session(&mut self) {
-        for path in self.prefs.session.clone() {
-            let path = PathBuf::from(path);
-            if path.is_file() {
-                self.open_file(path);
+    /// Reopens the last run's documents and UI state, skipping missing or
+    /// unreadable files without interrupting startup.
+    fn open_session(&mut self, ctx: &egui::Context) {
+        self.sidebar_tab = if self.prefs.sidebar_panel == "outline" {
+            SidebarTab::Outline
+        } else {
+            SidebarTab::Files
+        };
+        if let Some(folder) = self.prefs.sidebar_folder.as_deref() {
+            let folder = tabs::plain(Path::new(folder));
+            if folder.is_dir() {
+                self.expanded = self
+                    .prefs
+                    .sidebar_expanded
+                    .iter()
+                    .map(PathBuf::from)
+                    .filter(|path| path.starts_with(&folder) && path.is_dir())
+                    .collect();
+                self.folder = Some(folder);
+                self.refresh_tree();
             }
+        }
+        self.find.open = self.prefs.find_open;
+        self.find.query.clone_from(&self.prefs.find_query);
+        self.find.replace.clone_from(&self.prefs.find_replace);
+        self.find.replacing = self.prefs.find_replacing;
+        self.find.current = self.prefs.find_current;
+        self.find.focus = false;
+
+        let saved_active = self.prefs.session_active;
+        let mut active = None;
+        let mut opened = Vec::new();
+        for (index, entry) in self.prefs.session_entries().into_iter().enumerate() {
+            let path = PathBuf::from(&entry.path);
+            if !path.is_file() {
+                continue;
+            }
+            let path = tabs::plain(&path);
+            if self.tabs.iter().any(|tab| tab.path.as_ref() == Some(&path)) {
+                continue;
+            }
+            let before = self.tabs.len();
+            self.open_file_with(path.clone(), false);
+            if self.tabs.len() == before {
+                continue;
+            }
+            let tab = &mut self.tabs[before];
+            if let Some(cursor) = entry.cursor {
+                editor::restore_cursor(ctx, editor::edit_id(tab.id), cursor.min(tab.chars));
+            }
+            let scroll = entry
+                .scroll
+                .filter(|offset| offset.is_finite())
+                .map(|offset| offset.max(0.0));
+            tab.scroll_y = scroll.unwrap_or(0.0);
+            tab.pending_scroll = scroll;
+            if saved_active == Some(index) {
+                active = Some(before);
+            }
+            opened.push(path);
+        }
+        if let Some(index) = active {
+            self.activate(index);
+        }
+        // Hand focus to the page before its first frame, while the segmented
+        // widgets do not exist yet. Deferring it would scroll the restored
+        // caret into view on a later frame and overwrite the saved offset.
+        if let Some(tab) = self.active_tab() {
+            editor::focus(ctx, tab);
+        }
+        self.focus = false;
+        if self.tabs.is_empty() {
+            self.find.open = false;
+        }
+        for path in opened {
+            if self.remember_recent(&path) {
+                self.session_dirty = true;
+            }
+        }
+    }
+
+    /// Mirrors the live tabs, sidebar and find state into `prefs`, keeping
+    /// session fields fresh for persistence on exit.
+    fn capture_session(&mut self, ctx: &egui::Context) {
+        let mut tabs = Vec::new();
+        let mut active = None;
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let Some(path) = tab.path.as_ref() else {
+                continue;
+            };
+            if self.active == Some(index) {
+                active = Some(tabs.len());
+            }
+            let cursor = editor::selection(ctx, editor::edit_id(tab.id))
+                .start
+                .min(tab.chars);
+            let scroll = if tab.scroll_y.is_finite() {
+                tab.scroll_y.max(0.0)
+            } else {
+                0.0
+            };
+            tabs.push(sodamd_config::SessionTab {
+                path: path.to_string_lossy().into_owned(),
+                cursor: Some(cursor),
+                scroll: Some(scroll),
+            });
+        }
+        let session: Vec<String> = tabs.iter().map(|tab| tab.path.clone()).collect();
+        let sidebar_panel = match self.sidebar_tab {
+            SidebarTab::Files => "files",
+            SidebarTab::Outline => "outline",
+        }
+        .to_owned();
+        let sidebar_expanded: Vec<String> = self
+            .expanded
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let sidebar_folder = self
+            .folder
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
+        let sidebar_visible = self.sidebar_visible;
+        let find = &self.find;
+        let prefs = &mut self.prefs;
+        let mut changed = false;
+        if prefs.sidebar_visible != sidebar_visible {
+            prefs.sidebar_visible = sidebar_visible;
+            changed = true;
+        }
+        if prefs.session != session {
+            prefs.session = session;
+            changed = true;
+        }
+        if prefs.session_tabs.as_ref() != Some(&tabs) {
+            prefs.session_tabs = Some(tabs);
+            changed = true;
+        }
+        if prefs.session_active != active {
+            prefs.session_active = active;
+            changed = true;
+        }
+        if prefs.sidebar_panel != sidebar_panel {
+            prefs.sidebar_panel = sidebar_panel;
+            changed = true;
+        }
+        if prefs.sidebar_expanded != sidebar_expanded {
+            prefs.sidebar_expanded = sidebar_expanded;
+            changed = true;
+        }
+        if prefs.sidebar_folder != sidebar_folder {
+            prefs.sidebar_folder = sidebar_folder;
+            changed = true;
+        }
+        if prefs.find_open != find.open {
+            prefs.find_open = find.open;
+            changed = true;
+        }
+        if prefs.find_query != find.query {
+            prefs.find_query.clone_from(&find.query);
+            changed = true;
+        }
+        if prefs.find_replace != find.replace {
+            prefs.find_replace.clone_from(&find.replace);
+            changed = true;
+        }
+        if prefs.find_replacing != find.replacing {
+            prefs.find_replacing = find.replacing;
+            changed = true;
+        }
+        if prefs.find_current != find.current {
+            prefs.find_current = find.current;
+            changed = true;
+        }
+        if changed {
+            self.session_dirty = true;
         }
     }
 
@@ -2178,11 +2312,7 @@ impl Shell {
         let path = tabs::plain(&path);
         if self.folder.as_ref() != Some(&path) {
             self.expanded.clear();
-            self.search.cancel.store(true, atomic::Ordering::Relaxed);
-            self.search.generation = self.search.generation.wrapping_add(1);
-            self.search.searching = false;
-            self.search.searched = None;
-            self.search.hits.clear();
+            self.reset_folder_search();
         }
         self.folder = Some(path);
         self.refresh_tree();
@@ -2199,6 +2329,12 @@ impl Shell {
 
     /// Opens `path` in a new tab, or brings the tab that has it to the front.
     fn open_file(&mut self, path: PathBuf) {
+        self.open_file_with(path, true);
+    }
+
+    /// Opens `path`; interactive opens report errors, remember it as recent and
+    /// persist immediately. Session restore opens quietly in one batch.
+    fn open_file_with(&mut self, path: PathBuf, interactive: bool) {
         let path = tabs::plain(&path);
         if let Some(index) = self
             .tabs
@@ -2216,24 +2352,34 @@ impl Shell {
                 } else {
                     error.to_string()
                 };
-                self.error = Some((path, message));
+                if interactive {
+                    self.error = Some((path, message));
+                }
                 return;
             }
         };
         self.next_id += 1;
         self.tabs.push(tab);
         self.activate(self.tabs.len() - 1);
-        self.remember(path);
+        if interactive {
+            self.remember(path);
+        }
     }
 
     /// Keeps `path` first among the recent files, of which ten are kept.
     fn remember(&mut self, path: PathBuf) {
+        self.remember_recent(&path);
+        self.persist();
+    }
+
+    fn remember_recent(&mut self, path: &Path) -> bool {
         let text = path.to_string_lossy().into_owned();
         let recent = &mut self.prefs.recent_files;
+        let before = recent.clone();
         recent.retain(|entry| !entry.eq_ignore_ascii_case(&text));
         recent.insert(0, text);
         recent.truncate(10);
-        self.persist();
+        *recent != before
     }
 
     /// Promotes the next queued conflict whose tab is still open and dirty.
@@ -3750,78 +3896,6 @@ impl Shell {
         self.search.focus = true;
     }
 
-    /// Searches every text file in the open folder on a background thread.
-    fn run_search(&mut self) {
-        self.search.cancel.store(true, atomic::Ordering::Relaxed);
-        self.search.generation = self.search.generation.wrapping_add(1);
-        self.search.hits.clear();
-        self.search.searched = None;
-        self.search.searching = false;
-        let Some(folder) = self.folder.clone() else {
-            return;
-        };
-        let trimmed = self.search.query.trim().to_owned();
-        if trimmed.is_empty() {
-            return;
-        }
-        let generation = self.search.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.search.cancel = Arc::clone(&cancel);
-        self.search.searching = true;
-        let query = trimmed.to_lowercase();
-        let tx = self.bg_tx.clone();
-        let wake = self.repaint_wake.clone();
-        let worker_folder = folder.clone();
-        let spawned = std::thread::Builder::new()
-            .name("sodamd-folder-search".into())
-            .spawn(move || {
-                let mut hits = Vec::new();
-                for path in files_under(&worker_folder) {
-                    if cancel.load(atomic::Ordering::Relaxed) {
-                        return;
-                    }
-                    let text_file = path
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .is_some_and(|extension| {
-                            matches!(extension, "md" | "markdown" | "txt" | "tex")
-                        });
-                    if !text_file {
-                        continue;
-                    }
-                    let Ok(file) = sodamd_fs::read_text_file(&path) else {
-                        continue;
-                    };
-                    for (number, line) in file.text.lines().enumerate() {
-                        if line.to_lowercase().contains(&query) {
-                            hits.push((path.clone(), number, line.trim().to_owned()));
-                            if hits.len() >= SEARCH_HITS {
-                                break;
-                            }
-                        }
-                    }
-                    if hits.len() >= SEARCH_HITS {
-                        break;
-                    }
-                }
-                if cancel.load(atomic::Ordering::Relaxed) {
-                    return;
-                }
-                let _ = tx.send(BackgroundResult::FolderSearch {
-                    generation,
-                    query: trimmed,
-                    hits,
-                });
-                if let Some(wake) = wake {
-                    wake();
-                }
-            });
-        if let Err(error) = spawned {
-            self.search.searching = false;
-            self.error = Some((folder, error.to_string()));
-        }
-    }
-
     fn close_find(&mut self, ctx: &egui::Context) {
         self.find.open = false;
         self.find.focus = false;
@@ -4065,33 +4139,46 @@ impl Shell {
 
     // ── Sidebar ───────────────────────────────────────────────────────
 
-    /// The sidebar's own view switches, styled as a compact segmented control.
+    /// The sidebar's own view switches, styled as a compact segmented control
+    /// aligned flush with the document tab row height and bottom hairline.
     fn sidebar_tabs(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
-        let control = &tokens.control;
+        let (control, colors, layout) = (&tokens.control, &tokens.colors, &tokens.layout);
         let selected = usize::from(self.sidebar_tab != SidebarTab::Files);
         let mut switch = None;
-        egui::Frame::none()
-            .inner_margin(egui::Margin::symmetric(control.space_md, control.space_sm))
-            .show(ui, |ui| {
-                if let Some(index) =
-                    segmented_compact(ui, tokens, &[s.menu_file, s.outline], selected)
-                {
-                    switch = Some(if index == 0 {
-                        SidebarTab::Files
-                    } else {
-                        SidebarTab::Outline
+        let response = ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), layout.tab_height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(control.space_sm, 0.0))
+                    .show(ui, |ui| {
+                        if let Some(index) =
+                            segmented_compact(ui, tokens, &[s.menu_file, s.outline], selected)
+                        {
+                            switch = Some(if index == 0 {
+                                SidebarTab::Files
+                            } else {
+                                SidebarTab::Outline
+                            });
+                        }
                     });
-                }
-            });
+            },
+        );
+        let rect = response.response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(control.border_width, style::color(colors.border)),
+        );
         if let Some(tab) = switch {
             self.sidebar_tab = tab;
         }
     }
 
     fn sidebar(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        ui.spacing_mut().item_spacing.y = 0.0;
         self.sidebar_tabs(ui, tokens);
-        ui.add_space(tokens.control.space_xs);
         match self.sidebar_tab {
             SidebarTab::Files => self.file_tree(ui, tokens),
             SidebarTab::Outline => self.outline(ui, tokens),
@@ -4113,6 +4200,8 @@ impl Shell {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(tokens.control.space_xs);
                 for (index, entry) in self.tree.iter().enumerate() {
                     let selected = open == Some(entry.path.as_path());
                     let row = tree_row(ui, entry, selected, tokens);
@@ -4123,6 +4212,7 @@ impl Shell {
                         menu = tree_context_menu(ui, s, entry);
                     });
                 }
+                ui.add_space(tokens.control.space_xs);
             });
         // Clicking a folder folds or unfolds it, clicking a document opens it.
         if let Some(index) = clicked
@@ -4150,7 +4240,7 @@ impl Shell {
             .inner_margin(egui::Margin::symmetric(control.space_lg, 0.0))
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    let badge_size = egui::vec2(44.0, 44.0);
+                    let badge_size = egui::vec2(control.space_xl * 2.0, control.space_xl * 2.0);
                     let (badge, _) = ui.allocate_exact_size(badge_size, Sense::hover());
                     ui.painter().rect_filled(
                         badge,
@@ -4221,8 +4311,10 @@ impl Shell {
                 .inner_margin(egui::Margin::symmetric(control.space_lg, 0.0))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        let (badge, _) =
-                            ui.allocate_exact_size(egui::vec2(44.0, 44.0), Sense::hover());
+                        let (badge, _) = ui.allocate_exact_size(
+                            egui::vec2(control.space_xl * 2.0, control.space_xl * 2.0),
+                            Sense::hover(),
+                        );
                         ui.painter().rect_filled(
                             badge,
                             Rounding::same(control.radius_large),
@@ -4265,12 +4357,14 @@ impl Shell {
                 ui.set_width(ui.available_width());
                 // The rows are close enough to read as one list.
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(tokens.control.space_xs);
                 for heading in headings {
                     let active = Some(heading.line) == current;
                     if outline_row(ui, heading, tokens, active).clicked() {
                         jump = Some(editor::Jump::Line(heading.line));
                     }
                 }
+                ui.add_space(tokens.control.space_xs);
             });
         // An outline click is the only jump this frame can offer; a jump
         // queued by the find bar, folder search or undo/redo must survive.
@@ -4334,6 +4428,7 @@ impl Shell {
         if jump.is_some() && !self.find.open {
             editor::focus(ui.ctx(), tab);
         }
+        let restore_scroll = tab.pending_scroll.take();
         let page = editor::Page {
             jump,
             found,
@@ -4342,37 +4437,41 @@ impl Shell {
             typewriter: self.typewriter,
             readonly: self.readonly,
             virtualize: true,
+            restore_scroll: restore_scroll.is_some(),
             lang: self.lang,
         };
         let images = &mut self.images;
         let tex = &mut self.tex;
         // The whole sheet, margins and all, moves through one viewport so
         // its top can leave the window like a document page.
-        egui::ScrollArea::vertical()
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt(("editor scroll", tab.id))
-            .auto_shrink([false; 2])
-            .show(ui, |ui| {
-                let side = ((ui.available_width() - width) * 0.5).max(0.0);
-                SheetLayout::frame(tokens)
-                    .outer_margin(egui::Margin {
-                        left: side,
-                        right: side,
-                        top: margin_y,
-                        bottom: margin_y,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(width);
-                        editor::show(ui, tab, tokens, font_size, &page, images, tex);
-                        let sheet = ui.min_rect();
-                        let scroll_past_end = (area.height() * 0.45).max(160.0);
-                        let bottom =
-                            (sheet.top() + min_height).max(sheet.bottom() + scroll_past_end);
-                        ui.expand_to_include_rect(Rect::from_min_max(
-                            sheet.left_top(),
-                            egui::pos2(sheet.right(), bottom),
-                        ));
-                    });
-            });
+            .auto_shrink([false; 2]);
+        if let Some(offset) = restore_scroll {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+        let output = scroll.show(ui, |ui| {
+            let side = ((ui.available_width() - width) * 0.5).max(0.0);
+            SheetLayout::frame(tokens)
+                .outer_margin(egui::Margin {
+                    left: side,
+                    right: side,
+                    top: margin_y,
+                    bottom: margin_y,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    editor::show(ui, tab, tokens, font_size, &page, images, tex);
+                    let sheet = ui.min_rect();
+                    let scroll_past_end = (area.height() * 0.45).max(160.0);
+                    let bottom = (sheet.top() + min_height).max(sheet.bottom() + scroll_past_end);
+                    ui.expand_to_include_rect(Rect::from_min_max(
+                        sheet.left_top(),
+                        egui::pos2(sheet.right(), bottom),
+                    ));
+                });
+        });
+        tab.scroll_y = output.state.offset.y;
         if !self.modal_open()
             && ui.ctx().input(|input| input.pointer.secondary_clicked())
             && let Some(pos) = ui.ctx().input(|input| input.pointer.interact_pos())
@@ -4700,24 +4799,31 @@ impl Shell {
         s: &crate::i18n::Strings,
     ) {
         let (control, colors) = (&tokens.control, &tokens.colors);
-        let (sidebar_rect, sidebar_toggle) =
-            corner.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
-        let sidebar_toggle = sidebar_toggle.on_hover_text(s.item_toggle_sidebar);
-        if sidebar_toggle.hovered() {
-            corner.painter().rect_filled(
-                sidebar_rect,
-                Rounding::same(control.radius_small),
-                style::color(colors.surface_alt),
-            );
+        let (sidebar_rect, sidebar_toggle) = corner
+            .allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
+        let sidebar_toggle = sidebar_toggle
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(s.item_toggle_sidebar);
+        let hover_t = style::motion(
+            corner.ctx(),
+            sidebar_toggle.id,
+            sidebar_toggle.hovered(),
+            tokens,
+        );
+        let pressed = sidebar_toggle.is_pointer_button_down_on();
+        if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, false) {
+            corner
+                .painter()
+                .rect_filled(sidebar_rect, Rounding::same(control.radius_small), fill);
         }
         icons::sidebar(
             corner.painter(),
             sidebar_rect.center(),
-            style::color(if sidebar_toggle.hovered() {
-                colors.text
-            } else {
-                colors.text_muted
-            }),
+            style::blend(
+                colors.text_muted,
+                colors.text,
+                if pressed { 1.0 } else { hover_t },
+            ),
         );
         if sidebar_toggle.clicked() {
             self.set_sidebar(!self.sidebar_visible);
@@ -4727,21 +4833,28 @@ impl Shell {
     fn footer_theme_toggle(&mut self, corner: &mut Ui, tokens: &Tokens, s: &crate::i18n::Strings) {
         let (control, colors) = (&tokens.control, &tokens.colors);
         let dark = self.is_dark();
-        let (theme_rect, theme_toggle) =
-            corner.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
-        let theme_toggle = theme_toggle.on_hover_text(if dark { s.light } else { s.dark });
-        if theme_toggle.hovered() {
-            corner.painter().rect_filled(
-                theme_rect,
-                Rounding::same(control.radius_small),
-                style::color(colors.surface_alt),
-            );
+        let (theme_rect, theme_toggle) = corner
+            .allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
+        let theme_toggle = theme_toggle
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if dark { s.light } else { s.dark });
+        let hover_t = style::motion(
+            corner.ctx(),
+            theme_toggle.id,
+            theme_toggle.hovered(),
+            tokens,
+        );
+        let pressed = theme_toggle.is_pointer_button_down_on();
+        if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, false) {
+            corner
+                .painter()
+                .rect_filled(theme_rect, Rounding::same(control.radius_small), fill);
         }
-        let theme_color = style::color(if theme_toggle.hovered() {
-            colors.text
-        } else {
-            colors.text_muted
-        });
+        let theme_color = style::blend(
+            colors.text_muted,
+            colors.text,
+            if pressed { 1.0 } else { hover_t },
+        );
         if dark {
             icons::sun(corner.painter(), theme_rect.center(), theme_color);
         } else {
@@ -5260,6 +5373,7 @@ impl Shell {
         self.images.poll(ctx);
         self.tex.poll(ctx);
         self.poll_background();
+        self.refresh_replace_tabs(ctx);
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
             self.chrome_applied = chrome::apply();
@@ -5338,20 +5452,25 @@ impl Shell {
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        // The bar's own buttons are quiet at rest, rounded on hover.
+        // The bar's own buttons are quiet at rest, rounded on hover/press.
         let style = menus.style_mut();
         let item_rounding = Rounding::same(control.radius_small);
         style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        style.visuals.widgets.hovered.weak_bg_fill = style::color(colors.surface_alt);
+        style.visuals.widgets.hovered.weak_bg_fill = style::color(style::hover_fill(tokens, false));
         style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         style.visuals.widgets.hovered.rounding = item_rounding;
-        style.visuals.widgets.active.weak_bg_fill = style::color(colors.surface_alt);
+        style.visuals.widgets.active.weak_bg_fill = style::color(style::press_fill(tokens, false));
         style.visuals.widgets.active.bg_stroke = Stroke::NONE;
         style.visuals.widgets.active.rounding = item_rounding;
-        style.visuals.widgets.open = style.visuals.widgets.hovered;
-        menus.spacing_mut().item_spacing.x = 2.0;
-        menus.spacing_mut().button_padding = egui::vec2(10.0, control.space_xs);
+        style.visuals.widgets.open.weak_bg_fill = style::color(colors.accent_soft);
+        style.visuals.widgets.open.bg_fill = style::color(colors.accent_soft);
+        style.visuals.widgets.open.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.open.fg_stroke =
+            Stroke::new(1.0_f32, style::color(colors.accent_text));
+        style.visuals.widgets.open.rounding = item_rounding;
+        menus.spacing_mut().item_spacing.x = control.space_xs;
+        menus.spacing_mut().button_padding = egui::vec2(control.space_sm, control.space_xs);
         self.menu_bar(&mut menus);
         menus.min_rect().right().min(rect.right() - controls)
     }
@@ -5896,6 +6015,7 @@ fn tab_context_menu(
     has_others: bool,
     has_saved: bool,
 ) -> Option<TabMenu> {
+    menus::prepare_context_popup(ui);
     let mut menu = None;
     if ui.add(menu_item(s.item_close_tab, "Ctrl+W")).clicked() {
         menu = Some(TabMenu::Close(index));
@@ -6095,6 +6215,7 @@ impl eframe::App for Shell {
             ctx.input(|input| input.viewport().close_requested()),
             &self.tabs,
         ) {
+            self.capture_session(ctx);
             return;
         }
         self.pre_frame_housekeeping(ctx);
@@ -6110,6 +6231,7 @@ impl eframe::App for Shell {
         self.draw_central_panel(ctx, &tokens);
         self.draw_overlays(ctx, &tokens);
         self.sync_title(ctx);
+        self.capture_session(ctx);
     }
 
     fn on_exit(&mut self) {
@@ -6117,17 +6239,13 @@ impl eframe::App for Shell {
             let _ = std::fs::remove_file(path);
         }
         let size = (self.window_size.x, self.window_size.y);
-        let session: Vec<String> = self
-            .tabs
-            .iter()
-            .filter_map(|tab| tab.path.as_ref())
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
-        let changed = self.prefs.window_size != Some(size) || self.prefs.session != session;
-        if changed {
+        let window_changed = self.prefs.window_size != Some(size);
+        if window_changed {
             self.prefs.window_size = Some(size);
-            self.prefs.session = session;
+        }
+        if window_changed || self.session_dirty {
             self.persist();
+            self.session_dirty = false;
         }
         // Remove only this window's snapshot so other live windows keep theirs.
         if self.recovered.is_empty() && !self.recovery_unreadable {
@@ -6633,10 +6751,12 @@ mod tests {
         assert!(shell.search.searching);
 
         // Inject a stale result from an earlier generation; poll must ignore it.
-        let _ = shell.bg_tx.send(BackgroundResult::FolderSearch {
+        let _ = shell.bg_tx.send(BackgroundResult::FolderReplaceSearch {
             generation: shell.search.generation.wrapping_sub(1),
             query: "stale".into(),
             hits: vec![(PathBuf::from("stale.md"), 0, "stale".into())],
+            fingerprints: Vec::new(),
+            truncated: false,
         });
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -6648,6 +6768,290 @@ mod tests {
         assert_eq!(shell.search.searched.as_deref(), Some("needle"));
         assert_eq!(shell.search.hits.len(), 1);
         assert_eq!(shell.search.hits[0].2, "hello needle");
+        assert_eq!(shell.search.fingerprints.len(), 1);
+        assert!(shell.search.selected.contains(&0));
+        assert!(!shell.search.truncated);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn wait_for_folder_work(shell: &mut Shell, ctx: &egui::Context, done: impl Fn(&Shell) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            shell.poll_background();
+            shell.refresh_replace_tabs(ctx);
+            if done(shell) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "folder background work did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn folder_replace_applies_selection_reloads_tabs_and_undoes_with_conflict() {
+        let root = std::env::temp_dir().join(format!("sodamd-bg-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = tabs::plain(&root);
+        let (a, b, c, d, e) = (
+            root.join("a.md"),
+            root.join("b.md"),
+            root.join("c.md"),
+            root.join("d.md"),
+            root.join("e.md"),
+        );
+        std::fs::write(&a, "needle one\nsecond needle\n").unwrap();
+        std::fs::write(&b, "needle B\n").unwrap();
+        std::fs::write(&c, "needle C\n").unwrap();
+        std::fs::write(&d, "needle D\n").unwrap();
+        std::fs::write(&e, "needle E\n").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.folder = Some(root.clone());
+        let ctx = egui::Context::default();
+        shell
+            .tabs
+            .push(Tab::open_with_wake(1, a.clone(), None).unwrap());
+        shell
+            .tabs
+            .push(Tab::open_with_wake(2, e.clone(), None).unwrap());
+        let mut dirty = Tab::open_with_wake(3, c.clone(), None).unwrap();
+        dirty.text = "needle C unsaved\n".into();
+        dirty.edited();
+        shell.tabs.push(dirty);
+        shell.active = Some(0);
+
+        shell.search.query = "needle".into();
+        shell.run_search();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            !s.search.searching && s.search.searched.is_some()
+        });
+        assert_eq!(shell.search.hits.len(), 6);
+        assert_eq!(shell.search.fingerprints.len(), 5);
+        assert_eq!(shell.search.selected.len(), 6);
+
+        // External change after the search: preview and apply must both refuse d.
+        std::fs::write(&d, "needle D changed\n").unwrap();
+        let first_a = shell
+            .search
+            .hits
+            .iter()
+            .position(|(path, _, _)| path == &a)
+            .unwrap();
+        let index_of = |shell: &Shell, path: &Path| {
+            shell
+                .search
+                .hits
+                .iter()
+                .position(|(candidate, _, _)| candidate == path)
+                .unwrap()
+        };
+        // Check one of a's two hits plus b, c, d, e: c is dirty and d changed on disk,
+        // while a's second hit must stay untouched.
+        let chosen = [
+            first_a,
+            index_of(&shell, &b),
+            index_of(&shell, &c),
+            index_of(&shell, &d),
+            index_of(&shell, &e),
+        ];
+        shell.search.selected = chosen.into_iter().collect();
+        shell.search.selected_file = Some(a.clone());
+        shell.search.mode = folder_replace::ReplaceMode::Replace;
+        shell.search.replacement = "pin".into();
+
+        shell.start_preview();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.matches.is_some() || p.error.is_some())
+        });
+        let preview = shell.search.preview.as_ref().unwrap();
+        assert_eq!(preview.file, a);
+        let matches = preview.matches.as_ref().unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].before, "needle one");
+        assert_eq!(matches[0].after("pin"), "pin one");
+        assert_eq!(matches[1].before, "second needle");
+        assert_eq!(matches[1].after("pin"), "second pin");
+
+        shell.start_replace(false);
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.searched.is_some()
+        });
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            "pin one\nsecond needle\n"
+        );
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "pin B\n");
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "needle C\n");
+        assert_eq!(std::fs::read_to_string(&d).unwrap(), "needle D changed\n");
+        assert_eq!(std::fs::read_to_string(&e).unwrap(), "pin E\n");
+
+        let en = strings(Lang::En);
+        assert_eq!(
+            shell.search.status.as_deref(),
+            Some(en.replace_partial(3, 3, 2, 0).as_str())
+        );
+        let mut kinds: Vec<(PathBuf, folder_replace::ProblemKind)> = shell
+            .search
+            .problems
+            .iter()
+            .map(|problem| (problem.path.clone(), problem.kind))
+            .collect();
+        kinds.sort_by(|x, y| x.0.cmp(&y.0));
+        assert_eq!(
+            kinds,
+            vec![
+                (c.clone(), folder_replace::ProblemKind::Unsaved),
+                (d.clone(), folder_replace::ProblemKind::Conflict),
+            ]
+        );
+        assert_eq!(shell.search.backups.len(), 3);
+        let backup_dir = shell.search.backups_dir.clone().unwrap();
+        let manifest = std::fs::read_to_string(backup_dir.join("manifest.tsv")).unwrap();
+        assert_eq!(manifest.lines().count(), 3);
+        for entry in &shell.search.backups {
+            let original = match entry.path.as_path() {
+                p if p == a => "needle one\nsecond needle\n",
+                p if p == b => "needle B\n",
+                p if p == e => "needle E\n",
+                other => panic!("unexpected backup {other:?}"),
+            };
+            assert_eq!(
+                std::fs::read_to_string(&entry.backup_path).unwrap(),
+                original
+            );
+        }
+        assert_eq!(shell.tabs[0].text, "pin one\nsecond needle\n");
+        assert_eq!(shell.tabs[1].text, "pin E\n");
+        assert_eq!(shell.tabs[2].text, "needle C unsaved\n");
+        assert!(shell.tabs[2].is_dirty());
+
+        // A clean tab changed on disk after replacement must not be overwritten by undo.
+        std::fs::write(&a, "pin one\nsecond needle\nexternal\n").unwrap();
+        shell.start_undo();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.searched.is_some()
+        });
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            "pin one\nsecond needle\nexternal\n"
+        );
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "needle B\n");
+        assert_eq!(std::fs::read_to_string(&e).unwrap(), "needle E\n");
+        assert_eq!(shell.search.backups.len(), 1);
+        assert_eq!(
+            shell.search.status.as_deref(),
+            Some(en.replace_undo_done(2, 1, 0).as_str())
+        );
+        assert_eq!(shell.search.problems.len(), 1);
+        assert_eq!(shell.search.problems[0].path, a);
+        assert_eq!(
+            shell.search.problems[0].kind,
+            folder_replace::ProblemKind::ConflictAfterReplace
+        );
+        assert_eq!(shell.tabs[1].text, "needle E\n");
+        assert!(!shell.tabs[1].is_dirty());
+
+        // Once the conflicting file is back to the replaced bytes, undo restores it too.
+        std::fs::write(&a, "pin one\nsecond needle\n").unwrap();
+        shell.start_undo();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.searched.is_some()
+        });
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            "needle one\nsecond needle\n"
+        );
+        assert_eq!(shell.tabs[0].text, "needle one\nsecond needle\n");
+        assert!(shell.search.backups.is_empty());
+        assert!(shell.search.problems.is_empty());
+        assert_eq!(
+            shell.search.status.as_deref(),
+            Some(en.replace_undo_done(1, 0, 0).as_str())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_replace_preview_and_apply_reject_external_change_and_stale_results() {
+        let root =
+            std::env::temp_dir().join(format!("sodamd-bg-replace-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = tabs::plain(&root);
+        let doc = root.join("note.md");
+        std::fs::write(&doc, "needle\n").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.folder = Some(root.clone());
+        let ctx = egui::Context::default();
+        shell.search.query = "needle".into();
+        shell.run_search();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            !s.search.searching && s.search.searched.is_some()
+        });
+        assert_eq!(shell.search.hits.len(), 1);
+
+        std::fs::write(&doc, "needle changed\n").unwrap();
+        shell.search.mode = folder_replace::ReplaceMode::Replace;
+        shell.search.replacement = "pin".into();
+        shell.search.selected_file = Some(doc.clone());
+        shell.start_preview();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.matches.is_some() || p.error.is_some())
+        });
+        let preview = shell.search.preview.as_ref().unwrap();
+        assert_eq!(preview.error, Some(folder_replace::PreviewError::Conflict));
+        assert!(preview.matches.is_none());
+
+        // A late preview from an older job must not replace the current preview.
+        let _ = shell
+            .bg_tx
+            .send(BackgroundResult::FolderReplacePreview(PreviewOutcome {
+                job: shell.search.preview_job.wrapping_sub(1),
+                file: doc.clone(),
+                matches: Some(Vec::new()),
+                error: None,
+            }));
+        shell.poll_background();
+        assert_eq!(
+            shell.search.preview.as_ref().unwrap().error,
+            Some(folder_replace::PreviewError::Conflict)
+        );
+
+        shell.start_replace(false);
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.searched.is_some()
+        });
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "needle changed\n");
+        assert!(shell.search.backups.is_empty());
+        assert_eq!(shell.search.problems.len(), 1);
+        assert_eq!(shell.search.problems[0].path, doc);
+        assert_eq!(
+            shell.search.problems[0].kind,
+            folder_replace::ProblemKind::Conflict
+        );
+        assert_eq!(
+            shell.search.status.as_deref(),
+            Some(strings(Lang::En).replace_partial(0, 0, 1, 0).as_str())
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -6813,6 +7217,40 @@ mod tests {
             empty_text.contains(strings(Lang::En).no_results),
             "got: {empty_text}"
         );
+
+        // Replace mode: file list, before/after preview, semantics and actions.
+        let note = PathBuf::from("note.md");
+        shell.search.mode = folder_replace::ReplaceMode::Replace;
+        shell.search.searched = Some("needle".into());
+        shell.search.hits = vec![(note.clone(), 0, "needle here".into())];
+        shell.search.fingerprints = vec![(note.clone(), 0)];
+        shell.search.selected.insert(0);
+        shell.search.selected_file = Some(note.clone());
+        shell.search.replacement = "pin".into();
+        shell.search.preview = Some(folder_replace::FolderPreview {
+            file: note,
+            matches: Some(vec![sodamd_fs::replace::MatchPreview {
+                line: 0,
+                before: "needle here".into(),
+                rel_start: 0,
+                rel_end: 6,
+            }]),
+            error: None,
+        });
+        let replace_text = run_two_frames(&ctx, &input, |ctx| {
+            shell.folder_search(ctx, &tokens);
+        });
+        for expected in [
+            strings(Lang::En).replace_selected,
+            strings(Lang::En).replace_all_matches,
+            strings(Lang::En).replace_semantics,
+            "note.md",
+        ] {
+            assert!(
+                replace_text.contains(expected),
+                "missing {expected:?} in {replace_text}"
+            );
+        }
     }
 
     #[test]
@@ -9249,5 +9687,209 @@ mod tests {
             "edit_menu_history_60_frames (bytes=500000, undo_steps=50): median={} us [min={}, max={}]",
             samples_us[2], samples_us[0], samples_us[4]
         );
+    }
+
+    fn session_temp_dir(tag: &str) -> PathBuf {
+        let raw = std::env::temp_dir().join(format!("sodamd-session-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raw);
+        std::fs::create_dir_all(&raw).expect("create session temp dir");
+        tabs::plain(&raw)
+    }
+
+    #[test]
+    fn open_session_restores_tabs_details_sidebar_and_find() {
+        let dir = session_temp_dir("restore");
+        let first = dir.join("first.md");
+        let second = dir.join("second.md");
+        let missing = dir.join("missing.md");
+        let sub = dir.join("sub");
+        let gone_sub = dir.join("gone-sub");
+        std::fs::write(&first, "hello world\nsecond line\n").expect("write first");
+        std::fs::write(&second, "beta\n").expect("write second");
+        std::fs::create_dir_all(&sub).expect("create subdir");
+
+        let prefs = sodamd_config::Preferences {
+            sidebar_visible: false,
+            sidebar_panel: "outline".to_owned(),
+            sidebar_folder: Some(dir.to_string_lossy().into_owned()),
+            sidebar_expanded: vec![
+                sub.to_string_lossy().into_owned(),
+                gone_sub.to_string_lossy().into_owned(),
+            ],
+            find_open: true,
+            find_query: "hello".to_owned(),
+            find_replace: "bye".to_owned(),
+            find_replacing: true,
+            find_current: 9,
+            session: vec![
+                first.to_string_lossy().into_owned(),
+                missing.to_string_lossy().into_owned(),
+                second.to_string_lossy().into_owned(),
+            ],
+            session_tabs: Some(vec![
+                sodamd_config::SessionTab {
+                    path: first.to_string_lossy().into_owned(),
+                    cursor: Some(3),
+                    scroll: Some(42.0),
+                },
+                sodamd_config::SessionTab {
+                    path: missing.to_string_lossy().into_owned(),
+                    cursor: Some(0),
+                    scroll: Some(1.0),
+                },
+                sodamd_config::SessionTab {
+                    path: second.to_string_lossy().into_owned(),
+                    cursor: Some(9999),
+                    scroll: Some(-8.0),
+                },
+            ]),
+            session_active: Some(0),
+            ..Default::default()
+        };
+
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(prefs);
+        shell.open_session(&ctx);
+
+        assert_eq!(shell.tabs.len(), 2);
+        assert_eq!(shell.tabs[0].path.as_deref(), Some(first.as_path()));
+        assert_eq!(shell.tabs[1].path.as_deref(), Some(second.as_path()));
+        assert_eq!(shell.active, Some(0));
+        assert!(!shell.sidebar_visible);
+        assert!(matches!(shell.sidebar_tab, SidebarTab::Outline));
+        assert_eq!(shell.folder.as_deref(), Some(dir.as_path()));
+        assert!(shell.expanded.contains(&sub));
+        assert_eq!(shell.expanded.len(), 1);
+        assert!(shell.find.open);
+        assert_eq!(shell.find.query, "hello");
+        assert_eq!(shell.find.replace, "bye");
+        assert!(shell.find.replacing);
+        assert_eq!(shell.find.current, 9);
+        assert!(!shell.find.focus);
+        assert!(shell.find.cached_matches.is_empty());
+        assert!(shell.find.cached_key.is_none());
+        assert!(!shell.focus);
+        assert!(ctx.memory(|memory| memory.has_focus(editor::edit_id(shell.tabs[0].id))));
+
+        let first_tab = &shell.tabs[0];
+        assert_eq!(editor::selection(&ctx, editor::edit_id(first_tab.id)), 3..3);
+        assert_eq!(first_tab.pending_scroll, Some(42.0));
+        assert_eq!(first_tab.scroll_y, 42.0);
+        let second_tab = &shell.tabs[1];
+        assert_eq!(
+            editor::selection(&ctx, editor::edit_id(second_tab.id)),
+            second_tab.chars..second_tab.chars
+        );
+        assert_eq!(second_tab.pending_scroll, Some(0.0));
+        assert_eq!(second_tab.scroll_y, 0.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capture_session_round_trips_legacy_tabs_and_skips_untitled() {
+        let dir = session_temp_dir("roundtrip");
+        let first = dir.join("first.md");
+        let second = dir.join("second.md");
+        let sub = dir.join("sub");
+        std::fs::write(&first, "alpha\n").expect("write first");
+        std::fs::write(&second, "beta\n").expect("write second");
+        std::fs::create_dir_all(&sub).expect("create subdir");
+
+        let prefs = sodamd_config::Preferences {
+            session: vec![
+                first.to_string_lossy().into_owned(),
+                second.to_string_lossy().into_owned(),
+            ],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(prefs);
+        shell.open_session(&ctx);
+        assert_eq!(shell.tabs.len(), 2);
+        assert_eq!(shell.active, Some(1));
+        assert_eq!(shell.tabs[0].pending_scroll, None);
+
+        editor::restore_cursor(&ctx, editor::edit_id(shell.tabs[0].id), 1);
+        editor::restore_cursor(&ctx, editor::edit_id(shell.tabs[1].id), 4);
+        shell.tabs[0].scroll_y = 3.5;
+        shell.tabs[1].scroll_y = 12.0;
+        shell.folder = Some(dir.clone());
+        shell.expanded.insert(sub.clone());
+        shell.refresh_tree();
+        shell.sidebar_tab = SidebarTab::Outline;
+        shell.sidebar_visible = false;
+        shell.find.open = true;
+        shell.find.query = "alp".to_owned();
+        shell.find.replace = "bet".to_owned();
+        shell.find.replacing = true;
+        shell.find.current = 1;
+        let mut scratch = Tab::new(shell.next_id);
+        shell.next_id += 1;
+        scratch.text = "scratch".to_owned();
+        scratch.refresh();
+        shell.tabs.push(scratch);
+        shell.active = Some(2);
+
+        shell.capture_session(&ctx);
+        assert!(shell.session_dirty);
+        let first_text = first.to_string_lossy().into_owned();
+        let second_text = second.to_string_lossy().into_owned();
+        assert_eq!(
+            shell.prefs.session,
+            vec![first_text.clone(), second_text.clone()]
+        );
+        let entries = shell.prefs.session_entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].path, first_text);
+        assert_eq!(entries[0].cursor, Some(1));
+        assert_eq!(entries[0].scroll, Some(3.5));
+        assert_eq!(entries[1].path, second_text);
+        assert_eq!(entries[1].cursor, Some(4));
+        assert_eq!(entries[1].scroll, Some(12.0));
+        assert_eq!(shell.prefs.session_active, None);
+        assert!(!shell.prefs.sidebar_visible);
+        assert_eq!(shell.prefs.sidebar_panel, "outline");
+        assert_eq!(
+            shell.prefs.sidebar_folder.as_deref(),
+            Some(dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            shell.prefs.sidebar_expanded,
+            vec![sub.to_string_lossy().into_owned()]
+        );
+        assert!(shell.prefs.find_open);
+        assert_eq!(shell.prefs.find_query, "alp");
+        assert_eq!(shell.prefs.find_replace, "bet");
+        assert!(shell.prefs.find_replacing);
+        assert_eq!(shell.prefs.find_current, 1);
+
+        shell.tabs.pop();
+        shell.active = Some(0);
+        shell.capture_session(&ctx);
+        let saved = shell.prefs.clone();
+        assert_eq!(saved.session_active, Some(0));
+
+        let ctx = egui::Context::default();
+        let mut restored = Shell::blank(saved);
+        restored.open_session(&ctx);
+        assert_eq!(restored.tabs.len(), 2);
+        assert_eq!(restored.active, Some(0));
+        assert_eq!(
+            editor::selection(&ctx, editor::edit_id(restored.tabs[0].id)),
+            1..1
+        );
+        assert_eq!(restored.tabs[0].pending_scroll, Some(3.5));
+        assert_eq!(
+            editor::selection(&ctx, editor::edit_id(restored.tabs[1].id)),
+            4..4
+        );
+        assert_eq!(restored.tabs[1].pending_scroll, Some(12.0));
+        assert!(matches!(restored.sidebar_tab, SidebarTab::Outline));
+        assert!(restored.expanded.contains(&sub));
+        assert!(restored.find.open);
+        assert_eq!(restored.find.query, "alp");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

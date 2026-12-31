@@ -89,7 +89,7 @@ fn chevron_vertical(painter: &Painter, center: Pos2, up: bool, stroke: Stroke) {
 
 /// Folder disclosure chevron pointing right when folded, down when expanded.
 pub fn chevron_disclosure(painter: &Painter, center: Pos2, expanded: bool, color: Color32) {
-    let stroke = Stroke::new(1.25_f32, color);
+    let stroke = pen(color);
     if expanded {
         polyline(
             painter,
@@ -269,7 +269,7 @@ pub fn sidebar(painter: &Painter, center: Pos2, color: Color32) {
 
 /// Sun glyph (light theme switch) on a 16px grid.
 pub fn sun(painter: &Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.35_f32, color);
+    let stroke = pen(color);
     painter.circle_stroke(center, 2.75, stroke);
     for step in 0..8 {
         let angle = step as f32 * std::f32::consts::FRAC_PI_4;
@@ -280,7 +280,7 @@ pub fn sun(painter: &Painter, center: Pos2, color: Color32) {
 
 /// Crescent moon glyph (dark theme switch) on a 16px grid.
 pub fn moon(painter: &Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.35_f32, color);
+    let stroke = pen(color);
     // Exact circle-circle intersection in local coords, tilted -35 deg so the
     // crescent opens gracefully toward the top-right (Lucide moon geometry).
     let (r_out, r_in, d) = (5.5_f32, 4.4_f32, 3.0_f32);

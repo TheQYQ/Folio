@@ -819,7 +819,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
             Kind::InlineCode => {
                 painter.rect_filled(
                     rect,
-                    Rounding::same(4.0),
+                    Rounding::same(tokens.control.radius_xs),
                     tint.color(style::color(colors.inline_code_bg)),
                 );
             }
@@ -1124,20 +1124,25 @@ fn code_copy_chip(
         .interact(copy_rect, copy_id, eframe::egui::Sense::click())
         .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
     let alpha = if block_hovered { 1.0 } else { copied_t };
-    let bg = if response.hovered() {
+    let bg = if response.is_pointer_button_down_on() {
+        style::color(style::press_fill(tokens, false))
+    } else if response.hovered() {
         style::color(tokens.colors.surface_alt)
     } else {
         style::color(tokens.colors.inline_code_bg)
     };
     let fg = if showing_copied {
         style::color(tokens.colors.accent_text)
-    } else if response.hovered() {
+    } else if response.hovered() || response.is_pointer_button_down_on() {
         style::color(tokens.colors.text)
     } else {
         style::color(tokens.colors.text_muted)
     };
-    ui.painter()
-        .rect_filled(copy_rect, Rounding::same(4.0), style::fade_color(bg, alpha));
+    ui.painter().rect_filled(
+        copy_rect,
+        Rounding::same(tokens.control.radius_xs),
+        style::fade_color(bg, alpha),
+    );
     ui.painter().text(
         copy_rect.center(),
         Align2::CENTER_CENTER,
@@ -1189,7 +1194,7 @@ fn code_language_chip(
     if readonly {
         ui.painter().rect_filled(
             chip,
-            Rounding::same(4.0),
+            Rounding::same(tokens.control.radius_xs),
             style::color(tokens.colors.inline_code_bg),
         );
         ui.painter().text(
@@ -1235,17 +1240,20 @@ fn code_language_button(
         .interact(chip, ids.0, eframe::egui::Sense::click())
         .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
         .on_hover_text(hover_text);
-    let bg = if response.hovered() {
+    let bg = if response.is_pointer_button_down_on() {
+        style::color(style::press_fill(tokens, false))
+    } else if response.hovered() {
         style::color(tokens.colors.surface_alt)
     } else {
         style::color(tokens.colors.inline_code_bg)
     };
-    let fg = if response.hovered() {
+    let fg = if response.hovered() || response.is_pointer_button_down_on() {
         style::color(tokens.colors.text)
     } else {
         style::color(tokens.colors.text_muted)
     };
-    ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
+    ui.painter()
+        .rect_filled(chip, Rounding::same(tokens.control.radius_xs), bg);
     ui.painter().text(
         chip.center(),
         Align2::CENTER_CENTER,

@@ -8,10 +8,11 @@
 
 **先做这件事**：从仓库根阅读 `AGENTS.md`（贡献者与编码代理的动手须知、硬约束和分支流程）与
 `docs/HANDOFF.md`（完整的项目状态、已完成功能、已知限制、原版参考和技术备忘）。
+若接手可维护性观测与模块化重构，再读 `docs/HANDOFF_MAINTAINABILITY.md`（2026-12-30 交接；最新数据以 `.maintainability/observations.jsonl` 与 `MI_REPORT.md` 为准，2026-12-31 为 86 条观测、project MI 46.25、行覆盖率 83.07%）。
 
 **然后按这个顺序干活**：
 
-1. 依次跑四道门禁确认基线（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；当前 747 项测试通过、12 项忽略，编译零错误；忽略项为手工 release 基准与需本机 TeX Live 的冒烟测试）
+1. 依次跑四道门禁确认基线（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；当前 766 项测试通过、13 项忽略，编译零错误；忽略项为手工 release 基准与需本机 TeX Live 的冒烟测试）
 2. 读 `docs/HANDOFF.md` 第八节的下一步建议，挑一项开工
 3. 改完跑四道门禁：`cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` + `cargo build --workspace`
 
