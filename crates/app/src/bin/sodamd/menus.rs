@@ -116,7 +116,11 @@ impl MenuRow<'_> {
             left,
             gutter,
             middle,
-            text_color,
+            if enabled {
+                visuals.hyperlink_color
+            } else {
+                muted
+            },
             &small_font,
             muted,
         );
@@ -164,7 +168,7 @@ impl Widget for MenuRow<'_> {
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        paint_row_highlight(ui, rect, &response, highlighted);
+        paint_row_highlight(ui, rect, &response, enabled, highlighted);
         self.paint_row(ui, rect, &spacing, enabled);
         if response.clicked() && self.close_on_click {
             ui.close_menu();
@@ -173,8 +177,23 @@ impl Widget for MenuRow<'_> {
     }
 }
 
-fn paint_row_highlight(ui: &Ui, rect: egui::Rect, response: &Response, highlighted: bool) {
+fn paint_row_highlight(
+    ui: &Ui,
+    rect: egui::Rect,
+    response: &Response,
+    enabled: bool,
+    highlighted: bool,
+) {
     let visuals = ui.visuals().clone();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    if pressed {
+        ui.painter().rect_filled(
+            rect,
+            visuals.widgets.active.rounding,
+            visuals.widgets.active.weak_bg_fill,
+        );
+        return;
+    }
     let highlight_t = ui.ctx().animate_bool_with_time_and_easing(
         response.id.with("menu-motion"),
         highlighted,
@@ -434,7 +453,13 @@ pub(crate) fn test_edit_menu(shell: &mut Shell, ui: &mut Ui) {
 
 /// A group divider with its own breathing room, since rows sit flush.
 pub(crate) fn menu_separator(ui: &mut Ui) {
-    ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
+    ui.add(egui::Separator::default().spacing(12.0));
+}
+
+/// Prepares a native egui context menu popup to match dropdown menus.
+pub(crate) fn prepare_context_popup(ui: &mut Ui) {
+    ui.set_min_width(CONTEXT_MENU_WIDTH);
+    ui.spacing_mut().item_spacing.y = 0.0;
 }
 
 const CONTEXT_MENU_WIDTH: f32 = 220.0;
@@ -582,7 +607,7 @@ fn context_menu_root_body(
 
 /// Paints a fixed-width context menu frame with the standard row spacing.
 fn context_menu_frame(ui: &mut Ui, tokens: &Tokens, add: impl FnOnce(&mut Ui)) {
-    style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+    style::menu_frame(tokens).show(ui, |ui| {
         ui.set_min_width(CONTEXT_MENU_WIDTH);
         ui.set_max_width(CONTEXT_MENU_WIDTH);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -907,7 +932,7 @@ fn selection_toolbar_buttons(
         .show(ctx, |ui| {
             style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = tokens.control.space_xs;
                     for (marker, label, cmd, active) in inline {
                         if toolbar_button(ui, tokens, marker, label, active) {
                             chosen = Some(cmd);
@@ -1088,11 +1113,17 @@ impl Shell {
             return;
         }
         menu_separator(ui);
-        ui.add(egui::Label::new(
-            RichText::new(s.recent_files)
-                .text_style(TextStyle::Small)
-                .color(muted),
-        ));
+        let pad_x = ui.spacing().button_padding.x;
+        let pad_y = self.tokens().control.space_xs;
+        egui::Frame::none()
+            .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(
+                    RichText::new(s.recent_files)
+                        .text_style(TextStyle::Small)
+                        .color(muted),
+                ));
+            });
         let recent = self.prefs.recent_files.clone();
         for entry in recent.iter().take(6) {
             let name = Path::new(entry)
@@ -1737,19 +1768,24 @@ impl Shell {
             .fixed_pos(egui::pos2(x, y))
             .constrain(true)
             .show(ctx, |ui| {
-                style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+                style::menu_frame(tokens).show(ui, |ui| {
                     ui.set_min_width(SLASH_MENU_WIDTH);
                     ui.set_max_width(SLASH_MENU_WIDTH);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(s.slash_insert_title)
-                                .text_style(TextStyle::Small)
-                                .color(style::color(tokens.colors.text_tertiary)),
-                        )
-                        .selectable(false),
-                    );
-                    ui.add_space(2.0);
+                    let pad_x = ui.spacing().button_padding.x;
+                    let pad_y = tokens.control.space_xs;
+                    egui::Frame::none()
+                        .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(s.slash_insert_title)
+                                        .text_style(TextStyle::Small)
+                                        .color(style::color(tokens.colors.text_tertiary)),
+                                )
+                                .selectable(false),
+                            );
+                        });
                     for (idx, item) in matches.iter().enumerate() {
                         let resp = ui.add(
                             menu_item(&item.label, item.hint)
@@ -1860,7 +1896,7 @@ fn toolbar_button(
 ) -> bool {
     let control = &tokens.control;
     let colors = &tokens.colors;
-    let size = egui::vec2(control.hit_min, control.hit_min - control.space_xs);
+    let size = egui::vec2(control.hit_min, control.hit_min);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let id = egui::Id::new(("selection toolbar", marker));
     let enabled = ui.is_enabled();
@@ -1871,20 +1907,20 @@ fn toolbar_button(
         egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label)
     });
     if ui.is_rect_visible(rect) {
+        let pressed = enabled && response.is_pointer_button_down_on();
         let hover_t = style::motion(ui.ctx(), id.with("hover"), response.hovered(), tokens);
         let active_t = style::motion(ui.ctx(), id.with("active"), active, tokens);
         if active_t > 0.0 {
-            ui.painter().rect_filled(
-                rect,
-                egui::Rounding::same(control.radius_small),
-                style::fade(colors.accent_soft, active_t),
-            );
-        } else if hover_t > 0.0 {
-            ui.painter().rect_filled(
-                rect,
-                egui::Rounding::same(control.radius_small),
-                style::fade(colors.surface_alt, hover_t),
-            );
+            let fill = if pressed {
+                style::color(colors.accent_soft_hover)
+            } else {
+                style::fade(colors.accent_soft, active_t)
+            };
+            ui.painter()
+                .rect_filled(rect, egui::Rounding::same(control.radius_small), fill);
+        } else if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, true) {
+            ui.painter()
+                .rect_filled(rect, egui::Rounding::same(control.radius_small), fill);
         }
         ui.painter().text(
             rect.center(),

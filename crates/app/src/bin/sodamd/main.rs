@@ -363,6 +363,7 @@ enum TreeMenu {
 
 /// Draws one file-tree row's context menu and returns the chosen action.
 fn tree_context_menu(ui: &mut Ui, s: &crate::i18n::Strings, entry: &TreeEntry) -> Option<TreeMenu> {
+    menus::prepare_context_popup(ui);
     let mut menu = None;
     // A new entry goes next to the click: inside a folder, or beside a file.
     let dir = if entry.dir {
@@ -4065,33 +4066,46 @@ impl Shell {
 
     // ── Sidebar ───────────────────────────────────────────────────────
 
-    /// The sidebar's own view switches, styled as a compact segmented control.
+    /// The sidebar's own view switches, styled as a compact segmented control
+    /// aligned flush with the document tab row height and bottom hairline.
     fn sidebar_tabs(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
-        let control = &tokens.control;
+        let (control, colors, layout) = (&tokens.control, &tokens.colors, &tokens.layout);
         let selected = usize::from(self.sidebar_tab != SidebarTab::Files);
         let mut switch = None;
-        egui::Frame::none()
-            .inner_margin(egui::Margin::symmetric(control.space_md, control.space_sm))
-            .show(ui, |ui| {
-                if let Some(index) =
-                    segmented_compact(ui, tokens, &[s.menu_file, s.outline], selected)
-                {
-                    switch = Some(if index == 0 {
-                        SidebarTab::Files
-                    } else {
-                        SidebarTab::Outline
+        let response = ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), layout.tab_height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(control.space_sm, 0.0))
+                    .show(ui, |ui| {
+                        if let Some(index) =
+                            segmented_compact(ui, tokens, &[s.menu_file, s.outline], selected)
+                        {
+                            switch = Some(if index == 0 {
+                                SidebarTab::Files
+                            } else {
+                                SidebarTab::Outline
+                            });
+                        }
                     });
-                }
-            });
+            },
+        );
+        let rect = response.response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(control.border_width, style::color(colors.border)),
+        );
         if let Some(tab) = switch {
             self.sidebar_tab = tab;
         }
     }
 
     fn sidebar(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        ui.spacing_mut().item_spacing.y = 0.0;
         self.sidebar_tabs(ui, tokens);
-        ui.add_space(tokens.control.space_xs);
         match self.sidebar_tab {
             SidebarTab::Files => self.file_tree(ui, tokens),
             SidebarTab::Outline => self.outline(ui, tokens),
@@ -4113,6 +4127,8 @@ impl Shell {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(tokens.control.space_xs);
                 for (index, entry) in self.tree.iter().enumerate() {
                     let selected = open == Some(entry.path.as_path());
                     let row = tree_row(ui, entry, selected, tokens);
@@ -4123,6 +4139,7 @@ impl Shell {
                         menu = tree_context_menu(ui, s, entry);
                     });
                 }
+                ui.add_space(tokens.control.space_xs);
             });
         // Clicking a folder folds or unfolds it, clicking a document opens it.
         if let Some(index) = clicked
@@ -4150,7 +4167,7 @@ impl Shell {
             .inner_margin(egui::Margin::symmetric(control.space_lg, 0.0))
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    let badge_size = egui::vec2(44.0, 44.0);
+                    let badge_size = egui::vec2(control.space_xl * 2.0, control.space_xl * 2.0);
                     let (badge, _) = ui.allocate_exact_size(badge_size, Sense::hover());
                     ui.painter().rect_filled(
                         badge,
@@ -4221,8 +4238,10 @@ impl Shell {
                 .inner_margin(egui::Margin::symmetric(control.space_lg, 0.0))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        let (badge, _) =
-                            ui.allocate_exact_size(egui::vec2(44.0, 44.0), Sense::hover());
+                        let (badge, _) = ui.allocate_exact_size(
+                            egui::vec2(control.space_xl * 2.0, control.space_xl * 2.0),
+                            Sense::hover(),
+                        );
                         ui.painter().rect_filled(
                             badge,
                             Rounding::same(control.radius_large),
@@ -4265,12 +4284,14 @@ impl Shell {
                 ui.set_width(ui.available_width());
                 // The rows are close enough to read as one list.
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(tokens.control.space_xs);
                 for heading in headings {
                     let active = Some(heading.line) == current;
                     if outline_row(ui, heading, tokens, active).clicked() {
                         jump = Some(editor::Jump::Line(heading.line));
                     }
                 }
+                ui.add_space(tokens.control.space_xs);
             });
         // An outline click is the only jump this frame can offer; a jump
         // queued by the find bar, folder search or undo/redo must survive.
@@ -4702,22 +4723,29 @@ impl Shell {
         let (control, colors) = (&tokens.control, &tokens.colors);
         let (sidebar_rect, sidebar_toggle) = corner
             .allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
-        let sidebar_toggle = sidebar_toggle.on_hover_text(s.item_toggle_sidebar);
-        if sidebar_toggle.hovered() {
-            corner.painter().rect_filled(
-                sidebar_rect,
-                Rounding::same(control.radius_small),
-                style::color(colors.surface_alt),
-            );
+        let sidebar_toggle = sidebar_toggle
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(s.item_toggle_sidebar);
+        let hover_t = style::motion(
+            corner.ctx(),
+            sidebar_toggle.id,
+            sidebar_toggle.hovered(),
+            tokens,
+        );
+        let pressed = sidebar_toggle.is_pointer_button_down_on();
+        if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, false) {
+            corner
+                .painter()
+                .rect_filled(sidebar_rect, Rounding::same(control.radius_small), fill);
         }
         icons::sidebar(
             corner.painter(),
             sidebar_rect.center(),
-            style::color(if sidebar_toggle.hovered() {
-                colors.text
-            } else {
-                colors.text_muted
-            }),
+            style::blend(
+                colors.text_muted,
+                colors.text,
+                if pressed { 1.0 } else { hover_t },
+            ),
         );
         if sidebar_toggle.clicked() {
             self.set_sidebar(!self.sidebar_visible);
@@ -4729,19 +4757,26 @@ impl Shell {
         let dark = self.is_dark();
         let (theme_rect, theme_toggle) = corner
             .allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
-        let theme_toggle = theme_toggle.on_hover_text(if dark { s.light } else { s.dark });
-        if theme_toggle.hovered() {
-            corner.painter().rect_filled(
-                theme_rect,
-                Rounding::same(control.radius_small),
-                style::color(colors.surface_alt),
-            );
+        let theme_toggle = theme_toggle
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if dark { s.light } else { s.dark });
+        let hover_t = style::motion(
+            corner.ctx(),
+            theme_toggle.id,
+            theme_toggle.hovered(),
+            tokens,
+        );
+        let pressed = theme_toggle.is_pointer_button_down_on();
+        if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, false) {
+            corner
+                .painter()
+                .rect_filled(theme_rect, Rounding::same(control.radius_small), fill);
         }
-        let theme_color = style::color(if theme_toggle.hovered() {
-            colors.text
-        } else {
-            colors.text_muted
-        });
+        let theme_color = style::blend(
+            colors.text_muted,
+            colors.text,
+            if pressed { 1.0 } else { hover_t },
+        );
         if dark {
             icons::sun(corner.painter(), theme_rect.center(), theme_color);
         } else {
@@ -5338,20 +5373,25 @@ impl Shell {
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        // The bar's own buttons are quiet at rest, rounded on hover.
+        // The bar's own buttons are quiet at rest, rounded on hover/press.
         let style = menus.style_mut();
         let item_rounding = Rounding::same(control.radius_small);
         style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        style.visuals.widgets.hovered.weak_bg_fill = style::color(colors.surface_alt);
+        style.visuals.widgets.hovered.weak_bg_fill = style::color(style::hover_fill(tokens, false));
         style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         style.visuals.widgets.hovered.rounding = item_rounding;
-        style.visuals.widgets.active.weak_bg_fill = style::color(colors.surface_alt);
+        style.visuals.widgets.active.weak_bg_fill = style::color(style::press_fill(tokens, false));
         style.visuals.widgets.active.bg_stroke = Stroke::NONE;
         style.visuals.widgets.active.rounding = item_rounding;
-        style.visuals.widgets.open = style.visuals.widgets.hovered;
-        menus.spacing_mut().item_spacing.x = 2.0;
-        menus.spacing_mut().button_padding = egui::vec2(10.0, control.space_xs);
+        style.visuals.widgets.open.weak_bg_fill = style::color(colors.accent_soft);
+        style.visuals.widgets.open.bg_fill = style::color(colors.accent_soft);
+        style.visuals.widgets.open.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.open.fg_stroke =
+            Stroke::new(1.0_f32, style::color(colors.accent_text));
+        style.visuals.widgets.open.rounding = item_rounding;
+        menus.spacing_mut().item_spacing.x = control.space_xs;
+        menus.spacing_mut().button_padding = egui::vec2(control.space_sm, control.space_xs);
         self.menu_bar(&mut menus);
         menus.min_rect().right().min(rect.right() - controls)
     }
@@ -5896,6 +5936,7 @@ fn tab_context_menu(
     has_others: bool,
     has_saved: bool,
 ) -> Option<TabMenu> {
+    menus::prepare_context_popup(ui);
     let mut menu = None;
     if ui.add(menu_item(s.item_close_tab, "Ctrl+W")).clicked() {
         menu = Some(TabMenu::Close(index));

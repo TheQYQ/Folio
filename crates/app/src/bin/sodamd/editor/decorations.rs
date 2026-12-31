@@ -1124,14 +1124,16 @@ fn code_copy_chip(
         .interact(copy_rect, copy_id, eframe::egui::Sense::click())
         .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
     let alpha = if block_hovered { 1.0 } else { copied_t };
-    let bg = if response.hovered() {
+    let bg = if response.is_pointer_button_down_on() {
+        style::color(style::press_fill(tokens, false))
+    } else if response.hovered() {
         style::color(tokens.colors.surface_alt)
     } else {
         style::color(tokens.colors.inline_code_bg)
     };
     let fg = if showing_copied {
         style::color(tokens.colors.accent_text)
-    } else if response.hovered() {
+    } else if response.hovered() || response.is_pointer_button_down_on() {
         style::color(tokens.colors.text)
     } else {
         style::color(tokens.colors.text_muted)
@@ -1238,12 +1240,14 @@ fn code_language_button(
         .interact(chip, ids.0, eframe::egui::Sense::click())
         .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
         .on_hover_text(hover_text);
-    let bg = if response.hovered() {
+    let bg = if response.is_pointer_button_down_on() {
+        style::color(style::press_fill(tokens, false))
+    } else if response.hovered() {
         style::color(tokens.colors.surface_alt)
     } else {
         style::color(tokens.colors.inline_code_bg)
     };
-    let fg = if response.hovered() {
+    let fg = if response.hovered() || response.is_pointer_button_down_on() {
         style::color(tokens.colors.text)
     } else {
         style::color(tokens.colors.text_muted)
