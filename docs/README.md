@@ -14,6 +14,7 @@
 | [benchmarks/2026-12-23-release-profile.md](benchmarks/2026-12-23-release-profile.md) | Release startup profile, 5 MB memory/close root cause, and clean-close fast path |
 | [benchmarks/2026-12-24-viewport-virtualization.md](benchmarks/2026-12-24-viewport-virtualization.md) | Segmented viewport virtualization: 5 MB startup, memory, clean-close A/B, and residual risks |
 | [benchmarks/2026-12-24-p1-recheck.md](benchmarks/2026-12-24-p1-recheck.md) | Post-virtualization P1 frame trace recheck and remaining frame causes |
+| [audits/accessibility-keyboard-2026-12-31.md](audits/accessibility-keyboard-2026-12-31.md) | Accessibility and keyboard-only path audit: custom control names/roles/states, modal focus lifecycle, shortcuts, focus rings, EN/ZH copy, and Top 5 quick wins |
 | [../scripts/bench/README.md](../scripts/bench/README.md) | Corpus generator, startup measurement scripts, and safety boundaries |
 
 ## Project entry points
