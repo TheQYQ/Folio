@@ -88,6 +88,12 @@ pub struct Span {
 
 /// The styled spans of `text`, sorted and non-overlapping.
 pub fn spans(text: &str) -> Vec<Span> {
+    spans_fragment(text, true)
+}
+
+/// Styled spans for one independently parsed block. Only a block that starts
+/// the real document may treat its leading `---` as YAML front matter.
+pub(crate) fn spans_fragment(text: &str, allow_front_matter: bool) -> Vec<Span> {
     let mut frames: Vec<Frame> = Vec::new();
     let mut raw: Vec<(Range<usize>, Style)> = Vec::new();
     // Tables are enabled because the `TableHead` spans below need their events;
@@ -105,7 +111,7 @@ pub fn spans(text: &str) -> Vec<Span> {
     }
     let mut spans = sweep(text, &raw);
     // Front matter is metadata, not Markdown: structured spans for the card.
-    if let Some(front) = front_matter(text) {
+    if allow_front_matter && let Some(front) = front_matter(text) {
         spans.retain(|span| !(front.start <= span.range.start && span.range.end <= front.end));
         push_front_matter_spans(text, front, &mut spans);
         spans.sort_by_key(|span| span.range.start);
@@ -716,6 +722,12 @@ pub struct Link {
 /// Only top-level links are reported: an autolink nested in another link's
 /// label belongs to the outer link.
 pub fn links(text: &str) -> Vec<Link> {
+    links_fragment(text, true)
+}
+
+/// Links of one independently parsed block. Front matter is only recognized
+/// at the real document start, never at a later block's leading `---`.
+pub(crate) fn links_fragment(text: &str, allow_front_matter: bool) -> Vec<Link> {
     let mut scan = LinkScan::default();
     // The same extensions as `spans`, so what is styled as a link and what is
     // clickable agree. GFM autolink literals have no parser option: like the
@@ -729,7 +741,15 @@ pub fn links(text: &str) -> Vec<Link> {
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         scan.handle(text, event, range);
     }
-    scan.finish(text)
+    scan.finish(text, allow_front_matter)
+}
+
+/// Reference and footnote definitions resolve against the whole document
+/// (including across block boundaries), so a document containing any keeps the
+/// whole-document parser. Every definition contains `]:` right after its
+/// label, whatever whitespace surrounds the rest of the definition.
+pub(crate) fn has_reference_definitions(text: &str) -> bool {
+    text.contains("]:")
 }
 
 /// The link whose clickable label covers `byte`, a byte offset into `text`.
@@ -966,10 +986,10 @@ impl LinkScan {
         flush_run(&mut self.run, &mut self.last, &mut self.links);
     }
 
-    fn finish(mut self, text: &str) -> Vec<Link> {
+    fn finish(mut self, text: &str, allow_front_matter: bool) -> Vec<Link> {
         self.flush();
         // Front matter is metadata, not Markdown, just as in `spans`.
-        if let Some(front) = front_matter(text) {
+        if allow_front_matter && let Some(front) = front_matter(text) {
             self.links
                 .retain(|link| !(front.start <= link.source.start && link.source.end <= front.end));
         }
