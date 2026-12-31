@@ -99,12 +99,13 @@ impl Theme {
     /// from those colors and read against the page, so a preset with a weak
     /// palette still yields legible text.
     pub fn tokens(&self) -> Tokens {
-        let page = Rgba8::from(self.background);
-        let chrome = Rgba8::from(self.chrome_bg);
-        let ink = Rgba8::from(self.text);
-        let accent = Rgba8::from(self.accent);
         let black = Rgba8::hex(0x000000);
         let white = Rgba8::hex(0xFFFFFF);
+        // Composite semi-transparent theme colors onto opaque backdrops so
+        // derived chrome and text never turn washed-out or translucent.
+        let page = Rgba8::from(self.background).over(white);
+        let ink = Rgba8::from(self.text).over(page);
+        let raw_accent = Rgba8::from(self.accent).over(page);
         let dark = page.luminance() < 0.5;
         let base = if dark {
             Tokens::dark()
@@ -114,50 +115,128 @@ impl Theme {
         let mut colors = base.colors;
 
         colors.bg = page;
-        colors.surface = chrome;
-        colors.surface_alt = chrome.mix(ink, 0.08);
-        colors.overlay = chrome.mix(white, 0.06);
-        colors.canvas = chrome.mix(black, if dark { 0.3 } else { 0.06 });
-        colors.border = Rgba8::from(self.border);
-        colors.paper_border = colors.border;
-        colors.border_strong = colors.border.mix(ink, 0.35);
+        if dark {
+            let s = page.mix(black, 0.14);
+            colors.surface = if s != page { s } else { page.mix(ink, 0.04) };
+            colors.canvas = page.mix(black, 0.28);
+            colors.overlay = page.mix(ink, 0.05);
+            colors.surface_alt = page.mix(ink, 0.08);
+            colors.paper_border = page.mix(ink, 0.11);
+            colors.border = page.mix(ink, 0.14);
+            colors.border_strong = page.mix(ink, 0.26);
+        } else {
+            let s = page.mix(ink, 0.03);
+            colors.surface = if s != page { s } else { page.mix(black, 0.03) };
+            colors.canvas = page.mix(ink, 0.06);
+            colors.overlay = page.mix(white, 0.35);
+            colors.surface_alt = page.mix(ink, 0.09);
+            colors.paper_border = page.mix(ink, 0.13);
+            colors.border = page.mix(ink, 0.15);
+            colors.border_strong = page.mix(ink, 0.28);
+        }
         colors.divider = colors.border;
-        colors.focus_ring = Rgba8 {
-            a: if dark { 175 } else { 150 },
-            ..accent
-        };
 
-        colors.text = ink.readable_on(page, 4.5);
-        colors.text_secondary = ink.mix(page, 0.25).readable_on(page, 4.5);
-        colors.text_tertiary = ink.mix(page, 0.4).readable_on(page, 4.5);
+        let readable_on_all = |mut fg: Rgba8, bgs: &[Rgba8], need: f32| {
+            for _ in 0..2 {
+                for &bg in bgs {
+                    fg = fg.readable_on(bg, need);
+                }
+            }
+            fg
+        };
+        let chrome_surfaces = [page, colors.surface, colors.overlay];
+        colors.text = readable_on_all(ink, &chrome_surfaces, 4.5);
+        colors.text_secondary = readable_on_all(ink.mix(page, 0.25), &chrome_surfaces, 4.5);
+        colors.text_tertiary = readable_on_all(ink.mix(page, 0.4), &chrome_surfaces, 4.5);
         colors.text_muted = ink.mix(page, 0.48);
         colors.text_disabled = ink.mix(page, 0.6);
 
+        let accent = raw_accent.readable_on(page, 3.0);
         colors.accent = accent;
-        colors.accent_hover = accent.mix(white, 0.12);
-        colors.accent_active = accent.mix(black, 0.12);
-        colors.accent_text = accent.readable_on(page, 4.5);
-        colors.accent_soft = accent.mix(page, 0.88);
-        colors.accent_soft_hover = accent.mix(page, 0.82);
+        colors.accent_hover = accent.mix(if dark { white } else { black }, 0.12);
+        colors.accent_active = accent.mix(black, 0.16);
+        colors.accent_soft = if dark {
+            colors.overlay.mix(accent, 0.22)
+        } else {
+            page.mix(accent, 0.14)
+        };
+        colors.accent_soft_hover = if dark {
+            colors.overlay.mix(accent, 0.32)
+        } else {
+            page.mix(accent, 0.22)
+        };
+        colors.accent_text = readable_on_all(
+            accent,
+            &[page, colors.surface, colors.overlay, colors.accent_soft],
+            4.5,
+        );
         colors.on_accent = if accent.contrast(white) >= accent.contrast(black) {
             white
         } else {
             black
         };
         colors.accent_fill = accent.readable_on(colors.on_accent, 4.5);
-        colors.accent_fill_hover = colors.accent_fill.mix(white, 0.08);
-        colors.accent_fill_active = colors.accent_fill.mix(black, 0.1);
+        let fill_step = if colors.on_accent == white {
+            black
+        } else {
+            white
+        };
+        colors.accent_fill_hover = colors
+            .accent_fill
+            .mix(fill_step, 0.08)
+            .readable_on(colors.on_accent, 4.5);
+        colors.accent_fill_active = colors
+            .accent_fill
+            .mix(fill_step, 0.18)
+            .readable_on(colors.on_accent, 4.5);
+        colors.focus_ring = Rgba8 {
+            a: if dark { 175 } else { 150 },
+            ..accent
+        };
 
-        colors.success_text = colors.success_text.readable_on(page, 4.5);
-        colors.warning_text = colors.warning_text.readable_on(page, 4.5);
-        colors.error_text = colors.error_text.readable_on(page, 4.5);
+        colors.success_text = readable_on_all(colors.success_text, &[page, colors.overlay], 4.5);
+        colors.warning_text = readable_on_all(colors.warning_text, &[page, colors.overlay], 4.5);
+        colors.error_text = readable_on_all(colors.error_text, &[page, colors.overlay], 4.5);
 
-        colors.code_bg = Rgba8::from(self.code_bg);
-        colors.inline_code_bg = colors.code_bg.mix(ink, 0.06);
+        let raw_code = Rgba8::from(self.code_bg).over(page);
+        let code_fallback = page.mix(ink, if dark { 0.06 } else { 0.045 });
+        let code_bg = if (raw_code.luminance() < 0.5) == dark
+            && raw_code != page
+            && colors.text.contrast(raw_code) >= 4.5
+        {
+            raw_code
+        } else if colors.text.contrast(code_fallback) >= 4.5 {
+            code_fallback
+        } else {
+            page.mix(ink, 0.03)
+        };
+        colors.code_bg = code_bg;
+        let inline_code = code_bg.mix(ink, 0.05);
+        colors.inline_code_bg = if colors.text.contrast(inline_code) >= 4.5 {
+            inline_code
+        } else {
+            code_bg
+        };
         colors.table_header = colors.surface_alt;
         colors.quote_bg = page.mix(ink, if dark { 0.04 } else { 0.025 });
         colors.quote_text = colors.text_secondary;
-        colors.selection = Rgba8::from(self.selection);
+
+        let raw_sel = Rgba8::from(self.selection);
+        let raw_comp = raw_sel.over(page);
+        colors.selection = if raw_sel.a < 250
+            && raw_comp.contrast(page) >= 1.18
+            && colors.text.contrast(raw_comp) >= 3.5
+        {
+            raw_sel
+        } else {
+            let mut alpha = if dark { 88u8 } else { 68u8 };
+            let mut candidate = Rgba8 { a: alpha, ..accent };
+            while alpha > 36 && colors.text.contrast(candidate.over(page)) < 3.5 {
+                alpha = alpha.saturating_sub(8);
+                candidate.a = alpha;
+            }
+            candidate
+        };
 
         Tokens {
             name: self.name,
@@ -806,6 +885,78 @@ mod tests {
         let dracula = Tokens::preset("Dracula").expect("Dracula is a CSS preset");
         assert_eq!(dracula.name, "Dracula");
         assert!(Tokens::preset("No Such Theme").is_none());
+    }
+
+    #[test]
+    fn every_preset_has_harmonious_surfaces_code_and_selection() {
+        for theme in Theme::presets() {
+            let tokens = theme.tokens();
+            let c = tokens.colors;
+            let name = tokens.name;
+            for (label, color) in [
+                ("bg", c.bg),
+                ("surface", c.surface),
+                ("surface_alt", c.surface_alt),
+                ("overlay", c.overlay),
+                ("canvas", c.canvas),
+                ("border", c.border),
+                ("border_strong", c.border_strong),
+                ("text", c.text),
+                ("text_secondary", c.text_secondary),
+                ("text_tertiary", c.text_tertiary),
+                ("accent_text", c.accent_text),
+                ("code_bg", c.code_bg),
+                ("inline_code_bg", c.inline_code_bg),
+            ] {
+                assert_eq!(color.a, 255, "{name}: {label} must be opaque ({color:?})");
+            }
+            for (label, bg) in [
+                ("bg", c.bg),
+                ("surface", c.surface),
+                ("overlay", c.overlay),
+                ("code_bg", c.code_bg),
+                ("inline_code_bg", c.inline_code_bg),
+            ] {
+                let ratio = c.text.contrast(bg);
+                assert!(ratio >= 4.5, "{name}: text on {label} is {ratio:.2}:1");
+            }
+            for (label, bg) in [
+                ("bg", c.bg),
+                ("surface", c.surface),
+                ("overlay", c.overlay),
+                ("accent_soft", c.accent_soft),
+            ] {
+                let ratio = c.accent_text.contrast(bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: accent_text on {label} is {ratio:.2}:1"
+                );
+            }
+            for (label, fill) in [
+                ("accent_fill", c.accent_fill),
+                ("accent_fill_hover", c.accent_fill_hover),
+                ("accent_fill_active", c.accent_fill_active),
+            ] {
+                let ratio = c.on_accent.contrast(fill);
+                assert!(ratio >= 4.5, "{name}: on_accent on {label} is {ratio:.2}:1");
+            }
+            assert_ne!(c.border, c.overlay, "{name}: border equals overlay");
+            assert_ne!(
+                c.border_strong, c.border,
+                "{name}: border_strong equals border"
+            );
+            let sel = c.selection.over(c.bg);
+            let sel_vis = sel.contrast(c.bg);
+            assert!(
+                sel_vis >= 1.15,
+                "{name}: selection contrast on bg is {sel_vis:.2}:1"
+            );
+            let sel_text = c.text.contrast(sel);
+            assert!(
+                sel_text >= 3.5,
+                "{name}: text on selection is {sel_text:.2}:1"
+            );
+        }
     }
 
     #[test]
