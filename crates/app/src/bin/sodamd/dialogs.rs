@@ -8,7 +8,8 @@ use eframe::egui::{self, Align, FontFamily, FontId, Key, Layout, Modifiers, Rich
 use sodamd_theme::Tokens;
 
 use super::widgets::{
-    TextInputOptions, dialog_copy, dialog_footer, kbd, overlay_dialog, segmented, text_input,
+    TextInputOptions, announce, dialog_copy, dialog_footer, focus_scope_prefer,
+    focus_scope_register, kbd, labeled_text_input, overlay_dialog, segmented, set_accessible_name,
     version_row,
 };
 use super::{
@@ -134,7 +135,7 @@ fn error(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
                 .wrap(),
             );
             ui.add_space(tokens.control.space_xs);
-            ui.add(
+            let error_label = ui.add(
                 egui::Label::new(
                     RichText::new(error.as_str())
                         .font(FontId::proportional(tokens.typography.ui))
@@ -142,6 +143,7 @@ fn error(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
                 )
                 .wrap(),
             );
+            announce(ui, &error_label, true);
             dialog_footer(ui, tokens, |ui| {
                 if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                     close = true;
@@ -194,7 +196,9 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _escape: bo
                 if style::primary_button(ui, tokens, s.reload, egui::Vec2::ZERO).clicked() {
                     reload = true;
                 }
-                if style::secondary_button(ui, tokens, s.keep_mine, egui::Vec2::ZERO).clicked() {
+                let keep_mine = style::secondary_button(ui, tokens, s.keep_mine, egui::Vec2::ZERO);
+                focus_scope_prefer(ui.ctx(), keep_mine.id);
+                if keep_mine.clicked() {
                     keep = true;
                 }
             });
@@ -347,6 +351,7 @@ fn shortcuts(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
                 ShortcutRow::Action(s.item_zoom_out, "Ctrl+-"),
                 ShortcutRow::Action(s.item_zoom_reset, "Ctrl+0"),
                 ShortcutRow::Action(s.item_fullscreen, "F11"),
+                ShortcutRow::Action(s.shortcut_leave_editor, "Esc, Tab"),
             ];
             egui::ScrollArea::vertical()
                 .id_salt("shortcut list")
@@ -550,7 +555,7 @@ fn latex_tool_rows(
 ) {
     switch_row(ui, tokens, s.latex_enable, &mut draft.latex_enabled);
     ui.add_space(tokens.control.space_sm);
-    ui.add(
+    let tex_status_label = ui.add(
         egui::Label::new(
             RichText::new(format!("{}: {}", s.latex_status, tex_status))
                 .font(FontId::proportional(tokens.typography.caption))
@@ -558,12 +563,13 @@ fn latex_tool_rows(
         )
         .wrap(),
     );
+    announce(ui, &tex_status_label, false);
     ui.add_space(tokens.control.space_sm);
     settings_label(ui, tokens, s.latex_bin_dir);
     ui.horizontal(|ui| {
         let button_width = tokens.control.space_xl * 3.4;
         let field_width = (ui.available_width() - button_width - tokens.control.space_sm).max(80.0);
-        text_input(
+        labeled_text_input(
             ui,
             tokens,
             &mut draft.texlive_bin_dir,
@@ -574,6 +580,7 @@ fn latex_tool_rows(
                 font_size: tokens.typography.ui,
                 leading: None,
             },
+            s.latex_bin_dir,
         );
         if style::secondary_button(ui, tokens, s.latex_browse, egui::Vec2::ZERO).clicked()
             && let Some(folder) = rfd::FileDialog::new().pick_folder()
@@ -591,7 +598,7 @@ fn latex_document_rows(
     draft: &mut SettingsDraft,
 ) {
     settings_label(ui, tokens, s.latex_preamble);
-    ui.add(
+    let preamble = ui.add(
         egui::TextEdit::multiline(&mut draft.latex_preamble)
             .id_salt("settings latex preamble")
             .desired_width(f32::INFINITY)
@@ -599,6 +606,15 @@ fn latex_document_rows(
             .hint_text(s.latex_preamble_hint)
             .font(FontId::monospace(tokens.typography.caption))
             .text_color(style::color(tokens.colors.text)),
+    );
+    set_accessible_name(ui.ctx(), preamble.id, s.latex_preamble);
+    focus_scope_register(ui.ctx(), preamble.id);
+    style::focus_ring(
+        ui,
+        &preamble,
+        preamble.rect,
+        egui::Rounding::same(tokens.control.radius_small),
+        tokens,
     );
     ui.add_space(tokens.control.space_sm);
     settings_label(ui, tokens, s.latex_document_engine);
@@ -737,7 +753,12 @@ fn latex_compile_body(
     );
     ui.add_space(tokens.control.space_sm);
     let crate::LatexCompileStatus::Done(outcome) = &state.status else {
-        dialog_copy(ui, tokens, s.latex_compiling);
+        let progress = ui.add(egui::Label::new(
+            RichText::new(s.latex_compiling)
+                .font(FontId::proportional(tokens.typography.ui))
+                .color(style::color(tokens.colors.text_secondary)),
+        ));
+        announce(ui, &progress, false);
         return;
     };
     let title = if outcome.success {
@@ -745,7 +766,7 @@ fn latex_compile_body(
     } else {
         s.latex_compile_failed
     };
-    ui.add(egui::Label::new(
+    let title_label = ui.add(egui::Label::new(
         RichText::new(title)
             .font(FontId::new(
                 tokens.typography.ui,
@@ -757,6 +778,7 @@ fn latex_compile_body(
                 tokens.colors.error_text
             })),
     ));
+    announce(ui, &title_label, !outcome.success);
     ui.add_space(tokens.control.space_sm);
     dialog_copy(ui, tokens, &outcome.summary);
     ui.add_space(tokens.control.space_md);
@@ -884,7 +906,7 @@ fn tree_edit(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
         s.cancel,
         tokens.layout.sidebar_width * 1.6,
         |ui| {
-            let field = text_input(
+            let field = labeled_text_input(
                 ui,
                 tokens,
                 &mut name,
@@ -895,7 +917,9 @@ fn tree_edit(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
                     font_size: tokens.typography.ui,
                     leading: None,
                 },
+                title,
             );
+            focus_scope_prefer(ui.ctx(), field.id);
             if focus {
                 field.request_focus();
                 focus = false;
@@ -960,7 +984,9 @@ fn tree_delete(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: 
                 if style::danger_button(ui, tokens, s.confirm_delete, egui::Vec2::ZERO).clicked() {
                     confirm = true;
                 }
-                if style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
+                let cancel_button = style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO);
+                focus_scope_prefer(ui.ctx(), cancel_button.id);
+                if cancel_button.clicked() {
                     cancel = true;
                 }
             });
@@ -1024,7 +1050,9 @@ fn asset_cleanup(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
                 {
                     confirm = true;
                 }
-                if style::secondary_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
+                let cancel_button = style::secondary_button(ui, tokens, s.cancel, egui::Vec2::ZERO);
+                focus_scope_prefer(ui.ctx(), cancel_button.id);
+                if cancel_button.clicked() {
                     cancel = true;
                 }
             });
@@ -1052,16 +1080,19 @@ fn asset_cleanup(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
 /// The buffers the recovery folder still holds.
 pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
     let s = strings(shell.lang);
-    if shell.recovered.is_empty() {
+    if shell.recovered.is_empty() || shell.recovery_dismissed {
         return;
     }
+    // Escape and the title-bar close dismiss the prompt without touching the
+    // snapshot: only the two explicit choices restore or discard buffers.
     let (mut restore, mut discard) = (false, false);
-    overlay_dialog(
+    let mut dismiss = ctx.input(|input| input.key_pressed(Key::Escape));
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "recovery",
         s.recovery_title,
-        "",
+        s.close,
         tokens.layout.sidebar_width * 2.0,
         |ui| {
             dialog_copy(ui, tokens, s.recovery_body);
@@ -1087,7 +1118,9 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
                     }
                 });
             dialog_footer(ui, tokens, |ui| {
-                if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked() {
+                let restore_button = style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO);
+                focus_scope_prefer(ui.ctx(), restore_button.id);
+                if restore_button.clicked() {
                     restore = true;
                 }
                 if style::secondary_button(ui, tokens, s.discard, egui::Vec2::ZERO).clicked() {
@@ -1096,7 +1129,11 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
             });
         },
     );
+    if shown.is_some_and(|(_, closed)| closed) {
+        dismiss = true;
+    }
     if restore {
+        shell.recovery_dismissed = false;
         for entry in std::mem::take(&mut shell.recovered) {
             shell.restore(entry, ctx);
         }
@@ -1108,6 +1145,7 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
         shell.recovered_files.clear();
         shell.recovered_legacy = false;
     } else if discard {
+        shell.recovery_dismissed = false;
         shell.recovered.clear();
         super::tabs::clear_recovered(
             &super::recovery_root(),
@@ -1116,11 +1154,13 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
         );
         shell.recovered_files.clear();
         shell.recovered_legacy = false;
+    } else if dismiss {
+        shell.recovery_dismissed = true;
     }
 }
 
 /// Small bold label above a settings control.
-fn settings_label(ui: &mut Ui, tokens: &Tokens, label: &str) {
+fn settings_label(ui: &mut Ui, tokens: &Tokens, label: &str) -> egui::Response {
     ui.add(egui::Label::new(
         RichText::new(label)
             .font(FontId::new(
@@ -1128,7 +1168,7 @@ fn settings_label(ui: &mut Ui, tokens: &Tokens, label: &str) {
                 FontFamily::Name(fonts::BOLD.into()),
             ))
             .color(style::color(tokens.colors.text)),
-    ));
+    ))
 }
 
 /// A settings row with its switch pushed to the trailing edge.
@@ -1252,6 +1292,7 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
     response.widget_info(move || {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, &label_owned)
     });
+    focus_scope_register(ui.ctx(), response.id);
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -1266,13 +1307,13 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
         egui::Rounding::same(track.y / 2.0),
         style::color(color),
     );
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            track_rect.expand(1.5),
-            egui::Rounding::same(track.y / 2.0 + 1.5),
-            egui::Stroke::new(1.5_f32, style::color(tokens.colors.accent)),
-        );
-    }
+    style::focus_ring(
+        ui,
+        &response,
+        track_rect,
+        egui::Rounding::same(track.y / 2.0),
+        tokens,
+    );
     let radius = (track.y - control.space_xs) / 2.0;
     let travel = track.x / 2.0 - track.y / 2.0;
     let x = rect.center().x + egui::lerp(-travel..=travel, on_t);
@@ -1338,13 +1379,14 @@ impl Shell {
                 dialog_copy(ui, tokens, autosave_line);
                 dialog_copy(ui, tokens, &backup_line);
                 if let Some(error) = history_error.as_deref() {
-                    ui.add(
+                    let error_label = ui.add(
                         egui::Label::new(
                             RichText::new(format!("{}: {error}", s.history_error))
                                 .color(style::color(tokens.colors.error_text)),
                         )
                         .wrap(),
                     );
+                    announce(ui, &error_label, true);
                 }
                 dialog_footer(ui, tokens, |ui| {
                     if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {

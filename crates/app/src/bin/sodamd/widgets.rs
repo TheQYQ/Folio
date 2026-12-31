@@ -18,6 +18,211 @@ pub(crate) struct Chip {
     pub(crate) close: Option<Response>,
 }
 
+/// Keyboard focus order and opener of the modal foreground surface.
+#[derive(Clone, Default)]
+struct FocusScope {
+    owner: Option<egui::Id>,
+    order: Vec<egui::Id>,
+    preferred: Option<egui::Id>,
+    opener: Option<egui::Id>,
+    registering: bool,
+}
+
+fn focus_scope_key() -> egui::Id {
+    egui::Id::new("sodamd-focus-scope")
+}
+
+fn with_focus_scope<R>(ctx: &egui::Context, f: impl FnOnce(&mut FocusScope) -> R) -> R {
+    ctx.data_mut(|data| f(data.get_temp_mut_or_default::<FocusScope>(focus_scope_key())))
+}
+
+/// Starts (or restarts) the focus order of a foreground surface. The widget
+/// that owned focus before the surface opened is remembered for restoration.
+pub(crate) fn focus_scope_begin(ctx: &egui::Context, key: egui::Id) {
+    let focused = ctx.memory(|memory| memory.focused());
+    with_focus_scope(ctx, |scope| {
+        if scope.owner != Some(key) {
+            scope.owner = Some(key);
+            scope.opener = focused;
+        }
+        scope.order.clear();
+        scope.preferred = None;
+        scope.registering = true;
+    });
+}
+
+/// Adds one focusable widget to the foreground surface's tab order.
+pub(crate) fn focus_scope_register(ctx: &egui::Context, id: egui::Id) {
+    with_focus_scope(ctx, |scope| {
+        if scope.registering && !scope.order.contains(&id) {
+            scope.order.push(id);
+        }
+    });
+}
+
+/// Picks the widget that receives the initial focus in the foreground scope.
+pub(crate) fn focus_scope_prefer(ctx: &egui::Context, id: egui::Id) {
+    with_focus_scope(ctx, |scope| {
+        if scope.registering && scope.order.contains(&id) {
+            scope.preferred = Some(id);
+        }
+    });
+}
+
+/// Whether `id` belongs to the foreground surface's current tab order.
+#[cfg(test)]
+pub(crate) fn focus_scope_contains(ctx: &egui::Context, id: egui::Id) -> bool {
+    with_focus_scope(ctx, |scope| scope.order.contains(&id))
+}
+
+/// Finishes the foreground surface's frame and moves focus into it when it
+/// would otherwise stay on the background or escape the order.
+pub(crate) fn focus_scope_end(ctx: &egui::Context) {
+    let focused = ctx.memory(|memory| memory.focused());
+    let mut target = None;
+    with_focus_scope(ctx, |scope| {
+        scope.registering = false;
+        if scope.order.is_empty() {
+            return;
+        }
+        if focused.is_none_or(|id| !scope.order.contains(&id)) {
+            target = scope
+                .preferred
+                .filter(|id| scope.order.contains(id))
+                .or_else(|| scope.order.first().copied());
+        }
+    });
+    if let Some(id) = target {
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+}
+
+/// Keeps keyboard focus and Tab inside the open foreground scope before
+/// egui's own navigation runs. Call only while a foreground surface is open.
+pub(crate) fn trap_foreground_focus(
+    ctx: &egui::Context,
+    key: egui::Id,
+    events: &mut Vec<egui::Event>,
+) {
+    let focused = ctx.memory(|memory| memory.focused());
+    let state = with_focus_scope(ctx, |scope| {
+        (scope.owner == Some(key)).then(|| (scope.order.clone(), scope.preferred))
+    });
+    let order = state
+        .as_ref()
+        .map(|(order, preferred)| {
+            let order = order
+                .iter()
+                .copied()
+                .filter(|id| ctx.read_response(*id).is_some())
+                .collect::<Vec<_>>();
+            (order, *preferred)
+        })
+        .unwrap_or_default();
+    if order.0.is_empty() {
+        // The surface just opened, before its widgets registered: release any
+        // background focus and swallow Tab so native navigation cannot move.
+        if focused.is_some() {
+            ctx.memory_mut(|memory| memory.stop_text_input());
+        }
+        events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        return;
+    }
+    let (order, preferred) = order;
+    let mut shift = false;
+    let mut tabbed = false;
+    events.retain(|event| match event {
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            pressed: true,
+            modifiers,
+            ..
+        } => {
+            shift = modifiers.shift;
+            tabbed = true;
+            false
+        }
+        _ => true,
+    });
+    let current = order.iter().position(|id| Some(*id) == focused);
+    if let Some(id) = focused.filter(|id| order.contains(id)) {
+        ctx.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+    }
+    let initial = preferred
+        .filter(|id| order.contains(id))
+        .unwrap_or(order[0]);
+    let target = if tabbed {
+        match current {
+            Some(current) => {
+                let step = if shift { order.len() - 1 } else { 1 };
+                Some(order[(current + step) % order.len()])
+            }
+            None => Some(initial),
+        }
+    } else if current.is_none() {
+        Some(initial)
+    } else {
+        None
+    };
+    if let Some(id) = target {
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+}
+
+/// Leaves the foreground scope and returns the opener that should receive
+/// focus back. `None` means no scope was open.
+pub(crate) fn focus_scope_release(ctx: &egui::Context) -> Option<Option<egui::Id>> {
+    with_focus_scope(ctx, |scope| {
+        scope.owner.take()?;
+        scope.order.clear();
+        scope.preferred = None;
+        scope.registering = false;
+        Some(scope.opener.take())
+    })
+}
+
+/// Gives an existing AccessKit node a programmatic name.
+pub(crate) fn set_accessible_name(ctx: &egui::Context, id: egui::Id, label: &str) {
+    let label = label.to_owned();
+    ctx.accesskit_node_builder(id, |builder| builder.set_name(label));
+}
+
+/// Marks a label response as a live status region (or an alert when
+/// `assertive`) so screen readers announce changes without moving focus.
+pub(crate) fn announce(ui: &Ui, response: &Response, assertive: bool) {
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(if assertive {
+            egui::accesskit::Role::Alert
+        } else {
+            egui::accesskit::Role::Status
+        });
+        builder.set_live(if assertive {
+            egui::accesskit::Live::Assertive
+        } else {
+            egui::accesskit::Live::Polite
+        });
+    });
+}
+
 /// A hairline that separates groups inside a horizontal toolbar.
 pub(crate) fn vertical_rule(ui: &mut Ui, tokens: &Tokens) {
     let height = tokens.typography.ui + tokens.control.space_sm;
@@ -47,6 +252,11 @@ pub(crate) fn search_result_row(
         Sense::click(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let accessible = format!("{name}:{} {snippet}", line + 1);
+    response.widget_info(move || {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &accessible)
+    });
+    focus_scope_register(ui.ctx(), response.id);
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -109,6 +319,13 @@ pub(crate) fn search_result_row(
         snippet,
         style::color(colors.text_secondary),
     );
+    style::focus_ring(
+        ui,
+        &response,
+        rect,
+        Rounding::same(control.radius_small),
+        tokens,
+    );
     response
 }
 
@@ -131,6 +348,7 @@ pub(crate) fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: b
             &label_owned,
         )
     });
+    focus_scope_register(ui.ctx(), response.id);
     let selected_t = style::motion(ui.ctx(), response.id.with("selected"), selected, tokens);
     let hover_t = style::motion(
         ui.ctx(),
@@ -178,6 +396,13 @@ pub(crate) fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: b
         font,
         color,
     );
+    style::focus_ring(
+        ui,
+        &response,
+        rect,
+        Rounding::same(control.radius_small),
+        tokens,
+    );
     response
 }
 
@@ -198,7 +423,16 @@ pub(crate) fn modal_backdrop(ctx: &egui::Context, tokens: &Tokens, id: &str) -> 
         .interactable(true)
         .constrain(false)
         .show(ctx, |ui| {
-            let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
+            // The scrim closes floating panels on click but is never a tab stop
+            // or an AccessKit node of its own.
+            let (rect, response) = ui.allocate_exact_size(
+                screen.size(),
+                Sense {
+                    click: true,
+                    drag: false,
+                    focusable: false,
+                },
+            );
             ui.painter()
                 .rect_filled(rect, Rounding::ZERO, style::color(tokens.colors.scrim));
             response
@@ -242,7 +476,7 @@ pub(crate) fn overlay_header(ui: &mut Ui, tokens: &Tokens, title: &str, close_hi
         overlay_title(ui, tokens, title);
         if !close_hint.is_empty() {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = icon_button(ui, tokens, icons::close)
+                close = icon_button(ui, tokens, icons::close, close_hint)
                     .on_hover_text(close_hint)
                     .clicked();
             });
@@ -373,7 +607,26 @@ pub(crate) fn text_input(
             Stroke::new(control.focus_ring_width, style::color(colors.focus_ring)),
         );
     }
-    response.expect("the input is always drawn")
+    let field = response.expect("the input is always drawn");
+    focus_scope_register(ui.ctx(), field.id);
+    if !hint.is_empty() {
+        set_accessible_name(ui.ctx(), field.id, hint);
+    }
+    field
+}
+
+/// A `text_input` with an explicit programmatic name, so assistive technology
+/// never has to fall back to the placeholder hint.
+pub(crate) fn labeled_text_input(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: &mut String,
+    options: TextInputOptions<'_>,
+    label: &str,
+) -> Response {
+    let field = text_input(ui, tokens, text, options);
+    set_accessible_name(ui.ctx(), field.id, label);
+    field
 }
 
 /// One side of a segmented control. The selected segment gets an elevated
@@ -402,6 +655,7 @@ pub(crate) fn choice_button(
             &label_owned,
         )
     });
+    focus_scope_register(ui.ctx(), response.id);
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -426,13 +680,7 @@ pub(crate) fn choice_button(
         ui.painter()
             .rect_filled(rect, rounding, style::fade(colors.border, hover_t));
     }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            rounding,
-            Stroke::new(1.5_f32, style::color(colors.accent)),
-        );
-    }
+    style::focus_ring(ui, &response, rect, rounding, tokens);
     let family = if selected {
         FontFamily::Name(fonts::BOLD.into())
     } else {
@@ -585,16 +833,23 @@ pub(crate) fn version_row(
     ));
     let mut clicked = false;
     child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        clicked = ui
-            .add(
-                egui::Button::new(
-                    RichText::new(restore)
-                        .font(FontId::proportional(typography.ui))
-                        .color(style::color(colors.accent_text)),
-                )
-                .frame(false),
+        let button = ui.add(
+            egui::Button::new(
+                RichText::new(restore)
+                    .font(FontId::proportional(typography.ui))
+                    .color(style::color(colors.accent_text)),
             )
-            .clicked();
+            .frame(false),
+        );
+        style::focus_ring(
+            ui,
+            &button,
+            button.rect,
+            Rounding::same(control.radius_small),
+            tokens,
+        );
+        focus_scope_register(ui.ctx(), button.id);
+        clicked = button.clicked();
     });
     clicked
 }
@@ -766,6 +1021,7 @@ fn paint_tab_close(
     close_response: &Response,
     tab_hovered: bool,
     selected: bool,
+    tab_focused: bool,
     tokens: &Tokens,
 ) {
     let colors = &tokens.colors;
@@ -778,12 +1034,14 @@ fn paint_tab_close(
             close_rect.center(),
             style::color(colors.accent_text),
         );
-    } else if tab_hovered || selected {
-        let icon_color = style::color(if tab_hovered {
-            colors.text_secondary
-        } else {
-            colors.text_muted
-        });
+    } else if tab_hovered || selected || tab_focused || close_response.has_focus() {
+        let icon_color = style::color(
+            if tab_hovered || tab_focused || close_response.has_focus() {
+                colors.text_secondary
+            } else {
+                colors.text_muted
+            },
+        );
         icons::close(painter, close_rect.center(), icon_color);
     }
 }
@@ -834,8 +1092,13 @@ fn describe_document_tab(
     close_label: &str,
     selected: bool,
     enabled: bool,
+    dirty_label: Option<&str>,
 ) {
-    let tab_label_owned = label.to_owned();
+    let tab_label_owned = if let Some(dirty_label) = dirty_label.filter(|label| !label.is_empty()) {
+        format!("{label}, {dirty_label}")
+    } else {
+        label.to_owned()
+    };
     let close_a11y = format!("{close_label}: {label}");
     response.widget_info(move || {
         egui::WidgetInfo::selected(
@@ -858,6 +1121,7 @@ pub(crate) fn document_tab(
     close_label: &str,
     selected: bool,
     dirty: bool,
+    dirty_label: &str,
     tokens: &Tokens,
 ) -> Chip {
     let (control, typography) = (&tokens.control, &tokens.typography);
@@ -876,6 +1140,7 @@ pub(crate) fn document_tab(
         Sense::click_and_drag(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    focus_scope_register(ui.ctx(), response.id);
     if !ui.is_rect_visible(rect) {
         return Chip {
             response,
@@ -894,6 +1159,11 @@ pub(crate) fn document_tab(
         metrics.max_text,
     );
     let tab_rect = rect.shrink2(egui::vec2(control.space_xs * 0.5, control.space_xs));
+    let close_rect = metrics.close_rect(text_width, tab_rect);
+    let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
+    let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    focus_scope_register(ui.ctx(), close_response.id);
+    let tab_focused = response.has_focus() || close_response.has_focus();
     let painter = ui.painter();
     paint_tab_background(
         painter,
@@ -913,9 +1183,6 @@ pub(crate) fn document_tab(
     if dirty {
         paint_tab_dirty_dot(painter, text_pos.x + text_width, rect.center().y, tokens);
     }
-    let close_rect = metrics.close_rect(text_width, tab_rect);
-    let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
-    let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let enabled = ui.is_enabled();
     describe_document_tab(
         &response,
@@ -924,6 +1191,14 @@ pub(crate) fn document_tab(
         close_label,
         selected,
         enabled,
+        dirty.then_some(dirty_label),
+    );
+    style::focus_ring(
+        ui,
+        &response,
+        tab_rect,
+        Rounding::same(control.radius_small),
+        tokens,
     );
     paint_tab_close(
         ui,
@@ -931,6 +1206,14 @@ pub(crate) fn document_tab(
         &close_response,
         tab_hovered,
         selected,
+        tab_focused,
+        tokens,
+    );
+    style::focus_ring(
+        ui,
+        &close_response,
+        close_rect,
+        Rounding::same(control.radius_small),
         tokens,
     );
     let response = if elided {
@@ -949,10 +1232,17 @@ pub(crate) fn icon_button(
     ui: &mut Ui,
     tokens: &Tokens,
     icon: fn(&Painter, Pos2, Color32),
+    label: &str,
 ) -> Response {
     let control = &tokens.control;
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
+    let enabled = ui.is_enabled();
+    let label_owned = label.to_owned();
+    response.widget_info(move || {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label_owned)
+    });
+    focus_scope_register(ui.ctx(), response.id);
     let hover_t = style::motion(ui.ctx(), response.id, response.hovered(), tokens);
     if hover_t > 0.0 {
         let inset = if tokens.colors.bg.luminance() < 0.5 {
@@ -965,20 +1255,38 @@ pub(crate) fn icon_button(
     }
     let color = style::blend(tokens.colors.text_secondary, tokens.colors.text, hover_t);
     icon(ui.painter(), rect.center(), color);
+    style::focus_ring(
+        ui,
+        &response,
+        rect,
+        Rounding::same(control.radius_small),
+        tokens,
+    );
     response
 }
 
 /// The window controls of a frameless window. They sit at the end of the
 /// menu bar, so the window keeps the row the system title bar used to take.
-pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
+pub(crate) fn window_buttons(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    maximized: bool,
+    s: &crate::i18n::Strings,
+) {
     let colors = &tokens.colors;
     let width = tokens.layout.window_button_width;
     let height = ui.available_height();
+    let enabled = ui.is_enabled();
     // The marks carry the ink of the interface's own letters.
     let ink = style::color(colors.text);
 
     // The row runs right to left, so the close button is allocated first.
     let (rect, close) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let close_label = s.window_close.to_owned();
+    close.widget_info(move || {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &close_label)
+    });
+    focus_scope_register(ui.ctx(), close.id);
     let over_close = style::motion(ui.ctx(), close.id.with("hover"), close.hovered(), tokens);
     if over_close > 0.0 {
         ui.painter()
@@ -989,11 +1297,22 @@ pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
         rect.center(),
         style::blend(colors.text, colors.on_accent, over_close),
     );
+    style::focus_ring(ui, &close, rect, Rounding::ZERO, tokens);
     if close.clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
     }
 
     let (rect, toggle) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let toggle_label = if maximized {
+        s.window_restore
+    } else {
+        s.window_maximize
+    }
+    .to_owned();
+    toggle.widget_info(move || {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &toggle_label)
+    });
+    focus_scope_register(ui.ctx(), toggle.id);
     let over_toggle = style::motion(ui.ctx(), toggle.id.with("hover"), toggle.hovered(), tokens);
     if over_toggle > 0.0 {
         ui.painter().rect_filled(
@@ -1010,12 +1329,18 @@ pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
     } else {
         icons::maximize(ui.painter(), rect.center(), ink);
     }
+    style::focus_ring(ui, &toggle, rect, Rounding::ZERO, tokens);
     if toggle.clicked() {
         ui.ctx()
             .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
 
     let (rect, minimize) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let minimize_label = s.window_minimize.to_owned();
+    minimize.widget_info(move || {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &minimize_label)
+    });
+    focus_scope_register(ui.ctx(), minimize.id);
     let over_minimize = style::motion(
         ui.ctx(),
         minimize.id.with("hover"),
@@ -1030,6 +1355,7 @@ pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
         );
     }
     icons::minimize(ui.painter(), rect.center(), ink);
+    style::focus_ring(ui, &minimize, rect, Rounding::ZERO, tokens);
     if minimize.clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
     }
@@ -1048,6 +1374,31 @@ pub(crate) fn tree_row(
         Sense::click(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    focus_scope_register(ui.ctx(), response.id);
+    let expanded = entry.expanded;
+    let is_dir = entry.dir;
+    let level = entry.depth + 1;
+    ui.ctx().accesskit_node_builder(response.id, move |node| {
+        if is_dir {
+            node.set_expanded(expanded);
+        }
+        node.set_level(level);
+    });
+    let name = entry
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let enabled = ui.is_enabled();
+    let name_owned = name.clone().into_owned();
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            enabled,
+            selected,
+            &name_owned,
+        )
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -1075,21 +1426,6 @@ pub(crate) fn tree_row(
         ink,
         tokens,
     );
-    let name = entry
-        .path
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_default();
-    let enabled = ui.is_enabled();
-    let name_owned = name.clone().into_owned();
-    response.widget_info(move || {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            enabled,
-            selected,
-            &name_owned,
-        )
-    });
     let text_color = style::color(ink);
     let family = if selected {
         FontFamily::Name(fonts::BOLD.into())
@@ -1108,6 +1444,13 @@ pub(crate) fn tree_row(
         egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
         galley,
         text_color,
+    );
+    style::focus_ring(
+        ui,
+        &response,
+        rect,
+        Rounding::same(control.radius_small),
+        tokens,
     );
     if elided {
         response.on_hover_text(name.into_owned())
@@ -1166,6 +1509,11 @@ pub(crate) fn outline_row(
         Sense::click(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    focus_scope_register(ui.ctx(), response.id);
+    let level = heading.level.max(1);
+    ui.ctx().accesskit_node_builder(response.id, move |node| {
+        node.set_level(usize::from(level));
+    });
     let enabled = ui.is_enabled();
     let title_owned = heading.title.clone();
     response.widget_info(move || {
@@ -1189,7 +1537,6 @@ pub(crate) fn outline_row(
     let active_t = style::motion(ui.ctx(), response.id.with("active"), active, tokens);
     let painter = ui.painter();
     row_surface(painter, rect, active_t, hover_t, tokens);
-    let level = heading.level.max(1);
     // Each level steps further in, so the shape of the document reads.
     let indent = control.space_lg
         + control.space_xs
@@ -1226,6 +1573,13 @@ pub(crate) fn outline_row(
         egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
         galley,
         color,
+    );
+    style::focus_ring(
+        ui,
+        &response,
+        rect,
+        Rounding::same(control.radius_small),
+        tokens,
     );
     if elided {
         response.on_hover_text(heading.title.clone())

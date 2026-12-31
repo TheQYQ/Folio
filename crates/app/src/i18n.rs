@@ -351,6 +351,19 @@ pub struct Strings {
     pub status_toggle_eol_hint: &'static str,
     /// Tooltip for the clickable zoom percentage badge in the status bar.
     pub status_reset_zoom_hint: &'static str,
+    /// Accessible name of the find bar's previous-match button.
+    pub prev_match: &'static str,
+    /// Accessible name of the find bar's next-match button.
+    pub next_match: &'static str,
+    /// Appended to an open tab's name while it has unsaved edits.
+    pub tab_unsaved: &'static str,
+    /// Accessible names of the frameless window's caption buttons.
+    pub window_minimize: &'static str,
+    pub window_maximize: &'static str,
+    pub window_restore: &'static str,
+    pub window_close: &'static str,
+    /// Keyboard help: how to move from the editor into the surrounding chrome.
+    pub shortcut_leave_editor: &'static str,
 
     // ── Editor empty state ────────────────────────────────────────────
     pub empty_state_title: &'static str,
@@ -872,6 +885,14 @@ pub static EN: Strings = Strings {
     no_space_count_suffix: "without spaces",
     status_toggle_eol_hint: "Click to switch line ending (LF / CRLF)",
     status_reset_zoom_hint: "Click to reset zoom (Ctrl+0)",
+    prev_match: "Previous match",
+    next_match: "Next match",
+    tab_unsaved: "unsaved",
+    window_minimize: "Minimize",
+    window_maximize: "Maximize",
+    window_restore: "Restore",
+    window_close: "Close window",
+    shortcut_leave_editor: "Leave the editor (press Esc, then Tab)",
 
     empty_state_title: "No document open",
 };
@@ -1121,6 +1142,14 @@ pub static ZH: Strings = Strings {
     no_space_count_suffix: "不含空格",
     status_toggle_eol_hint: "点击切换换行符（LF / CRLF）",
     status_reset_zoom_hint: "点击重置缩放（Ctrl+0）",
+    prev_match: "上一个匹配",
+    next_match: "下一个匹配",
+    tab_unsaved: "未保存",
+    window_minimize: "最小化",
+    window_maximize: "最大化",
+    window_restore: "还原",
+    window_close: "关闭窗口",
+    shortcut_leave_editor: "离开编辑器（先按 Esc，再按 Tab）",
 
     empty_state_title: "没有打开的文档",
 };

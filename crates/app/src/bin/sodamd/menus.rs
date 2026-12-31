@@ -928,19 +928,28 @@ fn selection_toolbar_buttons(
 impl Shell {
     pub(crate) fn menu_bar(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
-        ui.menu_button(s.menu_file, |ui| {
+        let tokens = self.tokens();
+        menubar_menu_button(ui, &tokens, s.menu_file, |ui| {
             menu_frame(ui, |ui| self.file_menu_items(ui))
         });
-        ui.menu_button(s.menu_edit, |ui| menu_frame(ui, |ui| self.edit_menu(ui)));
-        ui.menu_button(s.menu_paragraph, |ui| {
+        menubar_menu_button(ui, &tokens, s.menu_edit, |ui| {
+            menu_frame(ui, |ui| self.edit_menu(ui))
+        });
+        menubar_menu_button(ui, &tokens, s.menu_paragraph, |ui| {
             menu_frame(ui, |ui| self.paragraph_menu(ui))
         });
-        ui.menu_button(s.menu_format, |ui| {
+        menubar_menu_button(ui, &tokens, s.menu_format, |ui| {
             menu_frame(ui, |ui| self.format_menu(ui))
         });
-        ui.menu_button(s.menu_view, |ui| menu_frame(ui, |ui| self.view_menu(ui)));
-        ui.menu_button(s.theme, |ui| menu_frame(ui, |ui| self.theme_menu(ui)));
-        ui.menu_button(s.menu_help, |ui| menu_frame(ui, |ui| self.help_menu(ui)));
+        menubar_menu_button(ui, &tokens, s.menu_view, |ui| {
+            menu_frame(ui, |ui| self.view_menu(ui))
+        });
+        menubar_menu_button(ui, &tokens, s.theme, |ui| {
+            menu_frame(ui, |ui| self.theme_menu(ui))
+        });
+        menubar_menu_button(ui, &tokens, s.menu_help, |ui| {
+            menu_frame(ui, |ui| self.help_menu(ui))
+        });
     }
 
     fn file_menu_items(&mut self, ui: &mut Ui) {
@@ -1849,6 +1858,23 @@ impl Shell {
     }
 }
 
+/// A top-level menu button; `egui::Button` does not draw keyboard focus itself.
+fn menubar_menu_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    label: &str,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let response = ui.menu_button(label, add_contents).response;
+    style::focus_ring(
+        ui,
+        &response,
+        response.rect,
+        egui::Rounding::same(tokens.control.radius_small),
+        tokens,
+    );
+}
+
 /// One compact button of the floating selection toolbar. A stable id lets
 /// tests (and egui's animation state) address each button by its glyph.
 fn toolbar_button(
@@ -1870,6 +1896,7 @@ fn toolbar_button(
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label)
     });
+    super::widgets::focus_scope_register(ui.ctx(), id);
     if ui.is_rect_visible(rect) {
         let hover_t = style::motion(ui.ctx(), id.with("hover"), response.hovered(), tokens);
         let active_t = style::motion(ui.ctx(), id.with("active"), active, tokens);
@@ -1894,6 +1921,13 @@ fn toolbar_button(
             style::blend(colors.text, colors.accent_text, active_t),
         );
     }
+    style::focus_ring(
+        ui,
+        &response,
+        rect,
+        egui::Rounding::same(control.radius_small),
+        tokens,
+    );
     response.on_hover_text(label).clicked()
 }
 
