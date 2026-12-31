@@ -1511,12 +1511,32 @@ fn list_prefix(rest: &str) -> Option<LinePrefix> {
     if thematic_break(body) {
         return None;
     }
+    let (marker, may_interrupt) = list_marker(body)?;
+    let mut content = indent_len + marker.len() - 1;
+    while matches!(rest.as_bytes().get(content), Some(b' ' | b'\t')) {
+        content += 1;
+    }
+    let task_end = task_box_end(rest, content);
+    if let Some(end) = task_end {
+        content = end;
+    }
+    let interrupts = may_interrupt && !rest[content..].trim().is_empty();
+    let next = next_list_prefix(indent, &marker, task_end.is_some());
+    Some(LinePrefix {
+        content,
+        next,
+        interrupts,
+        quotes: 0,
+    })
+}
+
+fn list_marker(body: &str) -> Option<(String, bool)> {
     let bytes = body.as_bytes();
-    let (marker, may_interrupt) = if let Some(&byte @ (b'-' | b'+' | b'*')) = bytes.first() {
+    if let Some(&byte @ (b'-' | b'+' | b'*')) = bytes.first() {
         if bytes.len() > 1 && !matches!(bytes[1], b' ' | b'\t') {
             return None;
         }
-        (format!("{} ", byte as char), true)
+        Some((format!("{} ", byte as char), true))
     } else {
         let digits = bytes
             .iter()
@@ -1543,41 +1563,31 @@ fn list_prefix(rest: &str) -> Option<LinePrefix> {
         } else {
             0
         };
-        (
+        Some((
             format!("{:0width$}{} ", next, delim as char, width = width),
             number == 1,
-        )
-    };
-    let mut content = indent_len + marker.len() - 1;
-    while matches!(rest.as_bytes().get(content), Some(b' ' | b'\t')) {
-        content += 1;
+        ))
     }
+}
+
+fn task_box_end(rest: &str, content: usize) -> Option<usize> {
     let tail = &rest[content..];
-    let mut task = false;
     if matches!(tail.get(..3), Some("[ ]" | "[x]" | "[X]")) {
-        match rest.as_bytes().get(content + 3) {
-            None => {
-                task = true;
-                content += 3;
-            }
-            Some(byte) if byte.is_ascii_whitespace() => {
-                task = true;
-                content += 4;
-            }
-            _ => {}
-        }
+        return match rest.as_bytes().get(content + 3) {
+            None => Some(content + 3),
+            Some(byte) if byte.is_ascii_whitespace() => Some(content + 4),
+            _ => None,
+        };
     }
-    let interrupts = may_interrupt && !rest[content..].trim().is_empty();
+    None
+}
+
+fn next_list_prefix(indent: &str, marker: &str, task: bool) -> String {
     let mut next = format!("{indent}{marker}");
     if task {
         next.push_str("[ ] ");
     }
-    Some(LinePrefix {
-        content,
-        next,
-        interrupts,
-        quotes: 0,
-    })
+    next
 }
 
 /// Whether a line is a thematic break (`---`, `* * *`, ...), which takes

@@ -1480,6 +1480,14 @@ impl SegmentFrame {
 
 // The editor passes its current view context straight through; grouping these
 // values into another struct would only duplicate the state owned by the page.
+struct SegmentPass {
+    spans: Arc<CachedSpans>,
+    cache: VirtualCache,
+    render_caches: SegmentRenderCaches,
+    revision: u64,
+    selection_before: Range<usize>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn segmented_view(
     ui: &mut Ui,
@@ -1494,18 +1502,16 @@ fn segmented_view(
     mut grid: EditorState,
 ) {
     let id = edit_id(tab.id);
-    let spans = document_spans(ui.ctx(), id, tab, false);
+    let SegmentPass {
+        spans,
+        mut cache,
+        mut render_caches,
+        revision,
+        selection_before,
+    } = prepare_segment_pass(ui, tab, tokens, font_size, width, page, &scan, &mut grid);
     let tables = scan.tables.as_slice();
     let items = scan.items.as_slice();
-    let revision = tab.revision;
-    let pass = ui.ctx().cumulative_pass_nr();
     let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
-    let document_spans = spans;
-    let mut cache = ui
-        .data(|data| data.get_temp::<VirtualCache>(virtual_cache_id(id)))
-        .unwrap_or_default();
-    cache.prepare(&tab.text, items, tables, tokens, font_size, width, revision);
-    apply_segmented_jump(ui, tab, page, tables, &mut cache, &mut grid, revision, pass);
     let clip = ui.clip_rect();
     let margin = (clip.height() * 0.5).max(120.0);
     let mut frame = SegmentFrame {
@@ -1517,52 +1523,26 @@ fn segmented_view(
         caret_char: None,
         drag_geoms: Vec::new(),
     };
-    let selection_before = grid.selection.clone().unwrap_or(0..0);
-    let render_key = id.with("segment-render-caches");
-    let mut render_caches = ui
-        .data(|data| data.get_temp::<SegmentRenderCaches>(render_key))
-        .unwrap_or_default();
-    if render_caches.revision != revision {
-        render_caches = SegmentRenderCaches {
-            revision,
-            ..SegmentRenderCaches::default()
-        };
-    }
-
-    for (index, item) in items.iter().enumerate() {
-        let top = ui.cursor().top();
-        let entry = &cache.entries[index];
-        let estimate = entry.height.unwrap_or(entry.estimate);
-        if !segment_item_active(ui, id, item, &grid, page, clip, margin, top, entry) {
-            ui.add_space(estimate.max(1.0));
-            continue;
-        }
-        draw_virtual_item(
-            ui,
-            VirtualItemContext {
-                tab,
-                id,
-                tokens,
-                font_size,
-                width,
-                page,
-                grid: &mut grid,
-                images,
-                tex,
-                spans: &document_spans.spans,
-                links: &document_spans.links,
-                tables,
-                replacements: &mut replacements,
-                render_caches: &mut render_caches,
-            },
-            item,
-            &mut frame,
-        );
-        let measured = (ui.cursor().top() - top).max(1.0);
-        cache.entries[index].height = Some(measured);
-        frame.note_visible(clip, top, measured, &item.range);
-    }
-
+    draw_segment_items(
+        ui,
+        tab,
+        tokens,
+        font_size,
+        width,
+        page,
+        images,
+        tex,
+        &spans,
+        tables,
+        items,
+        &mut grid,
+        &mut replacements,
+        &mut cache,
+        &mut render_caches,
+        clip,
+        margin,
+        &mut frame,
+    );
     finish_segmented_pass(
         ui,
         tab,
@@ -1576,6 +1556,105 @@ fn segmented_view(
         &mut grid,
         frame,
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_segment_pass(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    page: &Page,
+    scan: &DocumentScan,
+    grid: &mut EditorState,
+) -> SegmentPass {
+    let id = edit_id(tab.id);
+    let spans = document_spans(ui.ctx(), id, tab, false);
+    let tables = scan.tables.as_slice();
+    let items = scan.items.as_slice();
+    let revision = tab.revision;
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut cache = ui
+        .data(|data| data.get_temp::<VirtualCache>(virtual_cache_id(id)))
+        .unwrap_or_default();
+    cache.prepare(&tab.text, items, tables, tokens, font_size, width, revision);
+    apply_segmented_jump(ui, tab, page, tables, &mut cache, grid, revision, pass);
+    let selection_before = grid.selection.clone().unwrap_or(0..0);
+    let render_key = id.with("segment-render-caches");
+    let mut render_caches = ui
+        .data(|data| data.get_temp::<SegmentRenderCaches>(render_key))
+        .unwrap_or_default();
+    if render_caches.revision != revision {
+        render_caches = SegmentRenderCaches {
+            revision,
+            ..SegmentRenderCaches::default()
+        };
+    }
+    SegmentPass {
+        spans,
+        cache,
+        render_caches,
+        revision,
+        selection_before,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_segment_items(
+    ui: &mut Ui,
+    tab: &Tab,
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    page: &Page,
+    images: &mut Images,
+    tex: &mut TexService,
+    spans: &CachedSpans,
+    tables: &[table_model::TableBlock],
+    items: &[VirtualItem],
+    grid: &mut EditorState,
+    replacements: &mut Vec<(Range<usize>, String)>,
+    cache: &mut VirtualCache,
+    render_caches: &mut SegmentRenderCaches,
+    clip: Rect,
+    margin: f32,
+    frame: &mut SegmentFrame,
+) {
+    let id = edit_id(tab.id);
+    for (index, item) in items.iter().enumerate() {
+        let top = ui.cursor().top();
+        let entry = &cache.entries[index];
+        let estimate = entry.height.unwrap_or(entry.estimate);
+        if !segment_item_active(ui, id, item, grid, page, clip, margin, top, entry) {
+            ui.add_space(estimate.max(1.0));
+            continue;
+        }
+        draw_virtual_item(
+            ui,
+            VirtualItemContext {
+                tab,
+                id,
+                tokens,
+                font_size,
+                width,
+                page,
+                grid: &mut *grid,
+                images: &mut *images,
+                tex: &mut *tex,
+                spans: spans.spans.as_slice(),
+                links: spans.links.as_slice(),
+                tables,
+                replacements: &mut *replacements,
+                render_caches: &mut *render_caches,
+            },
+            item,
+            &mut *frame,
+        );
+        let measured = (ui.cursor().top() - top).max(1.0);
+        cache.entries[index].height = Some(measured);
+        frame.note_visible(clip, top, measured, &item.range);
+    }
 }
 
 /// Whether an off-screen item must still be drawn: it owns focus, a pending

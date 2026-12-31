@@ -3932,6 +3932,24 @@ impl Shell {
     /// The strip above the document pane: open documents, then the new-tab
     /// button, so a lone document does not strand it at the far right edge.
     fn tab_row(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let strip = self.tab_strip(ui, tokens);
+        if let Some(index) = strip.drag_start {
+            self.dragging_tab = Some(index);
+        }
+        self.handle_tab_drag(ui, &strip.rects);
+        self.apply_tab_menu(strip.menu);
+        if let Some(index) = strip.closing {
+            self.close_tab(index);
+        }
+        if let Some(index) = strip.activated {
+            self.activate(index);
+        }
+        if strip.new {
+            self.new_file();
+        }
+    }
+
+    fn tab_strip(&self, ui: &mut Ui, tokens: &Tokens) -> TabStrip {
         let s = strings(self.lang);
         let control = &tokens.control;
         let row = ui.max_rect();
@@ -3952,12 +3970,14 @@ impl Shell {
         let active = self.active;
         let has_saved = self.tabs.iter().any(|tab| !tab.is_dirty());
         let has_others = self.tabs.len() > 1;
-        let mut activated = None;
-        let mut closing = None;
-        let mut new = false;
-        let mut tab_menu = None;
-        let mut tab_rects = Vec::with_capacity(self.tabs.len());
-        let mut drag_start = None;
+        let mut state = TabStrip {
+            rects: Vec::with_capacity(self.tabs.len()),
+            drag_start: None,
+            activated: None,
+            closing: None,
+            new: false,
+            menu: None,
+        };
         ScrollArea::horizontal()
             .auto_shrink([false; 2])
             .show(&mut strip, |ui| {
@@ -3976,49 +3996,36 @@ impl Shell {
                         } else {
                             tab_chip.response
                         };
-                        tab_rects.push(response.rect);
+                        state.rects.push(response.rect);
                         if response.drag_started_by(egui::PointerButton::Primary) {
-                            drag_start = Some(index);
+                            state.drag_start = Some(index);
                         }
                         let tab_id = tab.id;
                         let tab_path = tab.path.clone();
                         response.context_menu(|ui| {
-                            tab_menu = tab_context_menu(
+                            state.menu = tab_context_menu(
                                 ui, s, index, tab_id, tab_path, has_others, has_saved,
                             );
                         });
                         if tab_chip.close.is_some_and(|close| close.clicked()) {
-                            closing = Some(index);
+                            state.closing = Some(index);
                         } else if response.middle_clicked() {
                             // Middle click closes a tab, like every tabbed app.
-                            closing = Some(index);
+                            state.closing = Some(index);
                         } else if response.clicked() {
-                            activated = Some(index);
+                            state.activated = Some(index);
                         }
                         // The active tab stays in view however many are open.
                         if Some(index) == active && !ui.clip_rect().contains_rect(response.rect) {
                             response.scroll_to_me(Some(Align::Center));
                         }
                     }
-                    new = icon_button(ui, tokens, icons::plus)
+                    state.new = icon_button(ui, tokens, icons::plus)
                         .on_hover_text(s.item_new_file)
                         .clicked();
                 });
             });
-        if let Some(index) = drag_start {
-            self.dragging_tab = Some(index);
-        }
-        self.handle_tab_drag(ui, &tab_rects);
-        self.apply_tab_menu(tab_menu);
-        if let Some(index) = closing {
-            self.close_tab(index);
-        }
-        if let Some(index) = activated {
-            self.activate(index);
-        }
-        if new {
-            self.new_file();
-        }
+        state
     }
 
     /// Reorders the tab strip while a tab is held and dragged over another.
@@ -5867,6 +5874,16 @@ enum TabMenu {
     CloseOthers(u64),
     CloseSaved,
     Reveal(PathBuf),
+}
+
+/// The tab-strip controls collected during one UI pass.
+struct TabStrip {
+    rects: Vec<Rect>,
+    drag_start: Option<usize>,
+    activated: Option<usize>,
+    closing: Option<usize>,
+    new: bool,
+    menu: Option<TabMenu>,
 }
 
 /// Draws one tab's context menu and returns the command it chose.

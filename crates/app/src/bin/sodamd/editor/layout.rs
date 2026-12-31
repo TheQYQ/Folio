@@ -761,25 +761,42 @@ fn prefix_end(text: &str, spans: &[Span], line_start: usize, line_end: usize) ->
 /// The egui format of one styled stretch.
 fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     let t = &tokens.typography;
-    let c = &tokens.colors;
     // Spans are laid out at `font_size`, not at the token default, so every
     // size derived from the type scale is scaled by the same factor.
     let scale = font_size / t.body;
     let heading = markdown
         .heading
         .map(|level| heading_size(tokens, font_size, level));
-    let code_size = t.code * scale;
+    let code_size = tokens.typography.code * scale;
 
-    let mut format = TextFormat {
+    let mut format = base_text_format(tokens, font_size);
+    apply_font_style(&mut format, tokens, markdown, heading, code_size);
+    apply_text_color(&mut format, tokens, markdown, scale);
+    apply_marker_style(&mut format, tokens, markdown);
+    format
+}
+
+fn base_text_format(tokens: &Tokens, font_size: f32) -> TextFormat {
+    let t = &tokens.typography;
+    let c = &tokens.colors;
+    TextFormat {
         font_id: FontId::new(font_size, FontFamily::Proportional),
         color: style::color(c.text),
         line_height: Some(font_size * t.line_height_body),
         ..Default::default()
-    };
+    }
+}
 
+fn apply_font_style(
+    format: &mut TextFormat,
+    tokens: &Tokens,
+    markdown: Style,
+    heading: Option<f32>,
+    code_size: f32,
+) {
+    let t = &tokens.typography;
     // Precedence: code wins the family, background and line height over a
     // heading or strong; a heading still decides inline code's size.
-    // Color: a link beats a block quote, which beats body text.
     if let Some(size) = heading {
         format.font_id = FontId::new(size, FontFamily::Name(BOLD.into()));
         format.line_height = Some(size * t.line_height_heading);
@@ -804,6 +821,14 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     if markdown.front_matter {
         format.font_id = FontId::new(code_size, FontFamily::Monospace);
         format.line_height = Some(code_size * t.line_height_code);
+    }
+}
+
+fn apply_text_color(format: &mut TextFormat, tokens: &Tokens, markdown: Style, scale: f32) {
+    let t = &tokens.typography;
+    let c = &tokens.colors;
+    // Color: a link beats a block quote, which beats body text.
+    if markdown.front_matter {
         format.color = style::color(c.text_secondary);
     }
     if let Some(token) = markdown.code_token {
@@ -831,6 +856,11 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     if markdown.thematic_break {
         format.color = style::color(c.text_tertiary);
     }
+}
+
+fn apply_marker_style(format: &mut TextFormat, tokens: &Tokens, markdown: Style) {
+    let t = &tokens.typography;
+    let c = &tokens.colors;
     // A list's `-` is shown as its bullet, even when it is also a delimiter
     // of the construct around it (a quote's `> - item`).
     if markdown.marker && !markdown.list_marker {
@@ -858,7 +888,6 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     if markdown.strikethrough {
         format.strikethrough = Stroke::new(1.0_f32, format.color);
     }
-    format
 }
 
 /// The size of a heading of `level`, scaled from the body size like every

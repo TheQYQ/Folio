@@ -1145,12 +1145,7 @@ fn blackboard_style(_style: GlyphStyle) -> GlyphStyle {
 /// Applies a text-style transform to every symbol, including nested nodes.
 fn restyle(node: MathNode, transform: fn(GlyphStyle) -> GlyphStyle) -> MathNode {
     match node {
-        MathNode::Row(children) => MathNode::Row(
-            children
-                .into_iter()
-                .map(|child| restyle(child, transform))
-                .collect(),
-        ),
+        MathNode::Row(children) => MathNode::Row(restyle_children(children, transform)),
         MathNode::Symbol {
             text,
             style,
@@ -1161,46 +1156,38 @@ fn restyle(node: MathNode, transform: fn(GlyphStyle) -> GlyphStyle) -> MathNode 
             spaced,
         },
         MathNode::Fraction(numerator, denominator) => MathNode::Fraction(
-            Box::new(restyle(*numerator, transform)),
-            Box::new(restyle(*denominator, transform)),
+            restyle_box(*numerator, transform),
+            restyle_box(*denominator, transform),
         ),
-        MathNode::Sqrt(arg) => MathNode::Sqrt(Box::new(restyle(*arg, transform))),
+        MathNode::Sqrt(arg) => MathNode::Sqrt(restyle_box(*arg, transform)),
         MathNode::SqrtIndex { arg, index } => MathNode::SqrtIndex {
-            arg: Box::new(restyle(*arg, transform)),
-            index: Box::new(restyle(*index, transform)),
+            arg: restyle_box(*arg, transform),
+            index: restyle_box(*index, transform),
         },
-        MathNode::Script { base, sup, sub } => MathNode::Script {
-            base: Box::new(restyle(*base, transform)),
-            sup: sup.map(|node| Box::new(restyle(*node, transform))),
-            sub: sub.map(|node| Box::new(restyle(*node, transform))),
-        },
+        MathNode::Script { base, sup, sub } => restyle_script(*base, sup, sub, transform),
         MathNode::Overline { body, under } => MathNode::Overline {
-            body: Box::new(restyle(*body, transform)),
+            body: restyle_box(*body, transform),
             under,
         },
         MathNode::Accent { body, glyph } => MathNode::Accent {
-            body: Box::new(restyle(*body, transform)),
+            body: restyle_box(*body, transform),
             glyph,
         },
         MathNode::Binom { top, bottom } => MathNode::Binom {
-            top: Box::new(restyle(*top, transform)),
-            bottom: Box::new(restyle(*bottom, transform)),
+            top: restyle_box(*top, transform),
+            bottom: restyle_box(*bottom, transform),
         },
         MathNode::Stack {
             base,
             annotation,
             above,
-        } => MathNode::Stack {
-            base: Box::new(restyle(*base, transform)),
-            annotation: Box::new(restyle(*annotation, transform)),
-            above,
-        },
+        } => restyle_stack(*base, *annotation, above, transform),
         MathNode::Phantom {
             body,
             keep_width,
             keep_height,
         } => MathNode::Phantom {
-            body: Box::new(restyle(*body, transform)),
+            body: restyle_box(*body, transform),
             keep_width,
             keep_height,
         },
@@ -1209,7 +1196,7 @@ fn restyle(node: MathNode, transform: fn(GlyphStyle) -> GlyphStyle) -> MathNode 
             keep_ascent,
             keep_descent,
         } => MathNode::Smash {
-            body: Box::new(restyle(*body, transform)),
+            body: restyle_box(*body, transform),
             keep_ascent,
             keep_descent,
         },
@@ -1219,18 +1206,67 @@ fn restyle(node: MathNode, transform: fn(GlyphStyle) -> GlyphStyle) -> MathNode 
             row_gaps,
         } => MathNode::Environment {
             kind,
-            rows: rows
-                .into_iter()
-                .map(|row| {
-                    row.into_iter()
-                        .map(|node| restyle(node, transform))
-                        .collect()
-                })
-                .collect(),
+            rows: restyle_rows(rows, transform),
             row_gaps,
         },
         MathNode::Space(em) => MathNode::Space(em),
         MathNode::Operator(name) => MathNode::Operator(name),
+    }
+}
+
+fn restyle_children(
+    children: Vec<MathNode>,
+    transform: fn(GlyphStyle) -> GlyphStyle,
+) -> Vec<MathNode> {
+    children
+        .into_iter()
+        .map(|child| restyle(child, transform))
+        .collect()
+}
+
+fn restyle_rows(
+    rows: Vec<Vec<MathNode>>,
+    transform: fn(GlyphStyle) -> GlyphStyle,
+) -> Vec<Vec<MathNode>> {
+    rows.into_iter()
+        .map(|row| restyle_children(row, transform))
+        .collect()
+}
+
+fn restyle_box(node: MathNode, transform: fn(GlyphStyle) -> GlyphStyle) -> Box<MathNode> {
+    Box::new(restyle(node, transform))
+}
+
+fn restyle_optional(
+    node: Option<Box<MathNode>>,
+    transform: fn(GlyphStyle) -> GlyphStyle,
+) -> Option<Box<MathNode>> {
+    node.map(|node| restyle_box(*node, transform))
+}
+
+fn restyle_script(
+    base: MathNode,
+    sup: Option<Box<MathNode>>,
+    sub: Option<Box<MathNode>>,
+    transform: fn(GlyphStyle) -> GlyphStyle,
+) -> MathNode {
+    MathNode::Script {
+        base: restyle_box(base, transform),
+        sup: restyle_optional(sup, transform),
+        sub: restyle_optional(sub, transform),
+    }
+}
+
+fn restyle_stack(
+    base: MathNode,
+    annotation: MathNode,
+    above: bool,
+    transform: fn(GlyphStyle) -> GlyphStyle,
+) -> MathNode {
+    MathNode::Stack {
+        base: restyle_box(base, transform),
+        annotation: restyle_box(annotation, transform),
+        above,
     }
 }
 
