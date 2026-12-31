@@ -4166,8 +4166,8 @@ impl Shell {
 
     // ── Sidebar ───────────────────────────────────────────────────────
 
-    /// The sidebar's own view switches, styled as a compact segmented control
-    /// aligned flush with the document tab row height and bottom hairline.
+    /// The sidebar's view switches share the document tabs' text-and-underline
+    /// language and align flush with the row's bottom hairline.
     fn sidebar_tabs(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
         let (control, colors, layout) = (&tokens.control, &tokens.colors, &tokens.layout);

@@ -628,15 +628,22 @@ pub(crate) fn labeled_text_input(
     field
 }
 
-/// One side of a segmented control. The selected segment gets an elevated
-/// surface pill with a hairline border and bold text; unselected stays quiet.
-pub(crate) fn choice_button(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SegmentStyle {
+    Pill,
+    TextTab,
+}
+
+/// One side of a segmented control. Pill controls use an elevated selected
+/// surface; text tabs use a single underline and keep the chrome continuous.
+fn choice_button(
     ui: &mut Ui,
     tokens: &Tokens,
     label: &str,
     selected: bool,
     width: f32,
     height: f32,
+    style: SegmentStyle,
 ) -> Response {
     let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
     let (rect, response) = ui.allocate_exact_size(
@@ -667,16 +674,37 @@ pub(crate) fn choice_button(
         tokens,
     );
     let pressed = enabled && response.is_pointer_button_down_on();
-    if selected_t > 0.0 {
-        ui.painter()
-            .rect_filled(rect, rounding, style::fade(colors.overlay, selected_t));
-        ui.painter().rect_stroke(
-            rect,
-            rounding,
-            Stroke::new(control.border_width, style::fade(colors.border, selected_t)),
-        );
-    } else if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, true) {
-        ui.painter().rect_filled(rect, rounding, fill);
+    match style {
+        SegmentStyle::Pill => {
+            if selected_t > 0.0 {
+                ui.painter()
+                    .rect_filled(rect, rounding, style::fade(colors.overlay, selected_t));
+                ui.painter().rect_stroke(
+                    rect,
+                    rounding,
+                    Stroke::new(control.border_width, style::fade(colors.border, selected_t)),
+                );
+            } else if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, true) {
+                ui.painter().rect_filled(rect, rounding, fill);
+            }
+        }
+        SegmentStyle::TextTab => {
+            if selected_t > 0.0 {
+                let indicator_w = 24.0_f32.min((rect.width() - 16.0).max(12.0));
+                let indicator = Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.bottom() - 1.5),
+                    egui::vec2(indicator_w, 2.0),
+                );
+                ui.painter().rect_filled(
+                    indicator,
+                    Rounding::same(1.0),
+                    style::fade(colors.accent, selected_t),
+                );
+            } else if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, true) {
+                let hover_rect = rect.shrink2(egui::vec2(0.0, control.space_xs));
+                ui.painter().rect_filled(hover_rect, rounding, fill);
+            }
+        }
     }
     style::focus_ring(ui, &response, rect, rounding, tokens);
     let family = if selected {
@@ -702,14 +730,19 @@ fn segmented_inner(
     selected: usize,
     margin: f32,
     height: f32,
+    style: SegmentStyle,
 ) -> Option<usize> {
     let control = &tokens.control;
     let gap = control.space_xs;
     let width = ui.available_width() - 2.0 * margin;
     let mut clicked = None;
-    egui::Frame::none()
-        .fill(style::inset(tokens))
-        .rounding(Rounding::same(control.radius_medium))
+    let mut frame = egui::Frame::none();
+    if style == SegmentStyle::Pill {
+        frame = frame
+            .fill(style::inset(tokens))
+            .rounding(Rounding::same(control.radius_medium));
+    }
+    frame
         .inner_margin(egui::Margin::same(margin))
         .show(ui, |ui| {
             ui.set_width(width);
@@ -719,7 +752,9 @@ fn segmented_inner(
                 let each = (width - gap * (count - 1.0)) / count;
                 ui.set_width(width);
                 for (index, label) in labels.iter().enumerate() {
-                    if choice_button(ui, tokens, label, index == selected, each, height).clicked() {
+                    if choice_button(ui, tokens, label, index == selected, each, height, style)
+                        .clicked()
+                    {
                         clicked = Some(index);
                     }
                 }
@@ -743,10 +778,11 @@ pub(crate) fn segmented(
         selected,
         tokens.control.space_xs,
         tokens.control.button_height,
+        SegmentStyle::Pill,
     )
 }
 
-/// Compact segmented control for the sidebar header (`Files` / `Outline`).
+/// Flat text tabs for the sidebar header (`Files` / `Outline`).
 pub(crate) fn segmented_compact(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -758,8 +794,9 @@ pub(crate) fn segmented_compact(
         tokens,
         labels,
         selected,
-        2.0,
-        tokens.control.button_height_small - 2.0,
+        0.0,
+        tokens.layout.tab_height,
+        SegmentStyle::TextTab,
     )
 }
 
@@ -973,8 +1010,6 @@ impl TabMetrics {
 }
 
 struct TabPaintState {
-    selected: bool,
-    hovered: bool,
     pressed: bool,
     hover_t: f32,
     active_t: f32,
@@ -985,22 +1020,9 @@ fn paint_tab_background(painter: &Painter, tab_rect: Rect, state: TabPaintState,
     let colors = &tokens.colors;
     let rounding = Rounding::same(control.radius_small);
     if state.active_t > 0.0 {
-        painter.rect_filled(
-            tab_rect,
-            rounding,
-            style::fade(colors.overlay, state.active_t),
-        );
-        painter.rect_stroke(
-            tab_rect,
-            rounding,
-            Stroke::new(
-                control.border_width,
-                style::fade(colors.border, state.active_t),
-            ),
-        );
         let indicator_w = 24.0_f32.min((tab_rect.width() - 20.0).max(12.0));
         let indicator = Rect::from_center_size(
-            egui::pos2(tab_rect.center().x, tab_rect.bottom() - 2.0),
+            egui::pos2(tab_rect.center().x, tab_rect.bottom() - 1.5),
             egui::vec2(indicator_w, 2.0),
         );
         painter.rect_filled(
@@ -1010,9 +1032,9 @@ fn paint_tab_background(painter: &Painter, tab_rect: Rect, state: TabPaintState,
         );
     } else if let Some(fill) = style::interactive_fill(tokens, state.hover_t, state.pressed, false)
     {
-        painter.rect_filled(tab_rect, rounding, fill);
+        let hover_rect = tab_rect.shrink2(egui::vec2(0.0, control.space_xs));
+        painter.rect_filled(hover_rect, rounding, fill);
     }
-    let _ = (state.selected, state.hovered);
 }
 
 fn paint_tab_close(
@@ -1131,8 +1153,8 @@ fn describe_document_tab(
     });
 }
 
-/// An open document tab on a quiet rounded pill, with a centered short brand
-/// indicator when active and a close button that strengthens on hover.
+/// An open document tab on the continuous chrome surface, with a short brand
+/// underline when active and a close button that strengthens on hover.
 pub(crate) fn document_tab(
     ui: &mut Ui,
     label: &str,
@@ -1176,7 +1198,7 @@ pub(crate) fn document_tab(
         text_color,
         metrics.max_text,
     );
-    let tab_rect = rect.shrink2(egui::vec2(control.space_xs * 0.5, control.space_xs));
+    let tab_rect = rect.shrink2(egui::vec2(control.space_xs * 0.5, 0.0));
     let close_rect = metrics.close_rect(text_width, tab_rect);
     let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
     let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1187,8 +1209,6 @@ pub(crate) fn document_tab(
         painter,
         tab_rect,
         TabPaintState {
-            selected,
-            hovered: tab_hovered,
             pressed: response.is_pointer_button_down_on(),
             hover_t,
             active_t,

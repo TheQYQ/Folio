@@ -716,7 +716,7 @@ impl Control {
         radius_small: 6.0,
         radius_medium: 8.0,
         radius_large: 10.0,
-        radius_paper: 12.0,
+        radius_paper: 8.0,
         border_width: 1.0,
         focus_ring_width: 1.5,
         caret_width: 2.0,
@@ -1230,6 +1230,10 @@ mod token_tests {
         }
         let c = t.control;
         assert!(c.radius_xs < c.radius_small && c.radius_small < c.radius_medium);
-        assert!(c.radius_medium < c.radius_large && c.radius_large <= c.radius_paper);
+        assert!(
+            c.radius_medium < c.radius_large
+                && c.radius_medium <= c.radius_paper
+                && c.radius_paper <= c.radius_large
+        );
     }
 }

@@ -435,13 +435,13 @@ pub fn shadow(tokens: &Tokens) -> egui::Shadow {
 pub fn paper_shadow(tokens: &Tokens) -> egui::Shadow {
     let dark = tokens.colors.bg.luminance() < 0.5;
     let tint = if dark {
-        Rgba8::hex_alpha(0x000000, 56)
+        Rgba8::hex_alpha(0x000000, 40)
     } else {
-        Rgba8::hex_alpha(0x1F2328, 10)
+        Rgba8::hex_alpha(0x1F2328, 8)
     };
     egui::Shadow {
         offset: egui::vec2(0.0, 1.0),
-        blur: if dark { 12.0 } else { 6.0 },
+        blur: if dark { 8.0 } else { 4.0 },
         spread: 0.0,
         color: color(tint),
     }
