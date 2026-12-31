@@ -47,6 +47,14 @@ pub fn motion(ctx: &egui::Context, id: egui::Id, active: bool, tokens: &Tokens) 
     )
 }
 
+fn resolve_button_min(tokens: &Tokens, min_size: egui::Vec2) -> egui::Vec2 {
+    if min_size == egui::Vec2::ZERO {
+        egui::vec2(tokens.control.space_xl * 3.0, tokens.control.button_height)
+    } else {
+        min_size
+    }
+}
+
 /// The one action a dialog or page is about. It carries the brand accent, so
 /// the app's colour is where the user acts, not only where something is
 /// selected; the darker `error` keeps the alert meaning to itself.
@@ -70,7 +78,9 @@ pub fn primary_button(
         state.bg_stroke = Stroke::NONE;
         state.fg_stroke = Stroke::new(1.0_f32, color(c.on_accent));
     }
-    let response = ui.add(egui::Button::new(text).min_size(min_size));
+    let response = ui
+        .add(egui::Button::new(text).min_size(resolve_button_min(tokens, min_size)))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     *ui.visuals_mut() = plain;
     response
 }
@@ -83,20 +93,22 @@ pub fn danger_button(
     min_size: egui::Vec2,
 ) -> Response {
     let c = &tokens.colors;
-    let base = color(c.error_text);
+    let black = Rgba8::hex(0x000000);
     let plain = ui.visuals().clone();
     let widgets = &mut ui.visuals_mut().widgets;
     for (state, fill) in [
-        (&mut widgets.inactive, base),
-        (&mut widgets.hovered, base.linear_multiply(0.9)),
-        (&mut widgets.active, base.linear_multiply(0.8)),
+        (&mut widgets.inactive, color(c.error)),
+        (&mut widgets.hovered, color(c.error.mix(black, 0.10))),
+        (&mut widgets.active, color(c.error.mix(black, 0.20))),
     ] {
         state.weak_bg_fill = fill;
         state.bg_fill = fill;
         state.bg_stroke = Stroke::NONE;
         state.fg_stroke = Stroke::new(1.0_f32, color(c.on_accent));
     }
-    let response = ui.add(egui::Button::new(text).min_size(min_size));
+    let response = ui
+        .add(egui::Button::new(text).min_size(resolve_button_min(tokens, min_size)))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     *ui.visuals_mut() = plain;
     response
 }
@@ -116,7 +128,7 @@ pub fn ghost_button(
     for (state, fill) in [
         (&mut widgets.inactive, None),
         (&mut widgets.hovered, Some(inset(tokens))),
-        (&mut widgets.active, Some(color(c.border_strong))),
+        (&mut widgets.active, Some(color(press_fill(tokens, true)))),
     ] {
         let fill = fill.unwrap_or(Color32::TRANSPARENT);
         state.weak_bg_fill = fill;
@@ -124,7 +136,9 @@ pub fn ghost_button(
         state.bg_stroke = Stroke::NONE;
         state.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     }
-    let response = ui.add(egui::Button::new(text).min_size(min_size));
+    let response = ui
+        .add(egui::Button::new(text).min_size(resolve_button_min(tokens, min_size)))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     *ui.visuals_mut() = plain;
     response
 }
@@ -145,17 +159,23 @@ pub fn secondary_button(
         (&mut widgets.inactive, color(c.overlay), color(c.border)),
         (
             &mut widgets.hovered,
-            color(c.surface_alt),
+            color(hover_fill(tokens, true)),
             color(c.border_strong),
         ),
-        (&mut widgets.active, color(c.border), color(c.border_strong)),
+        (
+            &mut widgets.active,
+            color(press_fill(tokens, true)),
+            color(c.border_strong),
+        ),
     ] {
         state.weak_bg_fill = fill;
         state.bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0_f32, stroke);
         state.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     }
-    let response = ui.add(egui::Button::new(text).min_size(min_size));
+    let response = ui
+        .add(egui::Button::new(text).min_size(resolve_button_min(tokens, min_size)))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     *ui.visuals_mut() = plain;
     response
 }
@@ -164,12 +184,47 @@ pub fn secondary_button(
 /// the dark palette `surface_alt` and `overlay` are almost the same, so the
 /// next neutral step (`border`) keeps wells readable without adding a token.
 pub fn inset(tokens: &Tokens) -> Color32 {
+    color(hover_fill(tokens, true))
+}
+
+/// Hover backdrop color for a control on either a floating overlay or chrome.
+pub fn hover_fill(tokens: &Tokens, on_overlay: bool) -> Rgba8 {
     let c = &tokens.colors;
-    color(if c.bg.luminance() < 0.5 {
+    if on_overlay && c.bg.luminance() < 0.5 {
         c.border
     } else {
         c.surface_alt
-    })
+    }
+}
+
+/// Pressed backdrop color for a control on either a floating overlay or chrome.
+pub fn press_fill(tokens: &Tokens, on_overlay: bool) -> Rgba8 {
+    let c = &tokens.colors;
+    if c.bg.luminance() < 0.5 {
+        if on_overlay {
+            c.border_strong
+        } else {
+            c.border
+        }
+    } else {
+        c.border.mix(c.border_strong, 0.45)
+    }
+}
+
+/// Unified hover/press backdrop fill for custom interactive rows and buttons.
+pub fn interactive_fill(
+    tokens: &Tokens,
+    hover_t: f32,
+    pressed: bool,
+    on_overlay: bool,
+) -> Option<Color32> {
+    if pressed {
+        Some(color(press_fill(tokens, on_overlay)))
+    } else if hover_t > 0.0 {
+        Some(fade(hover_fill(tokens, on_overlay), hover_t))
+    } else {
+        None
+    }
 }
 
 /// Mode that turns off idle repaints and transitions for a CPU renderer.
@@ -252,7 +307,7 @@ fn apply_spacing(style: &mut Style, tokens: &Tokens, motion: Motion) {
     style.spacing.button_padding = egui::vec2(k.space_md, k.space_xs);
     // Also the minimum height of buttons, menu entries and inputs.
     style.spacing.interact_size = egui::vec2(k.hit_min, k.menu_item_height);
-    style.spacing.menu_margin = Margin::same(6.0);
+    style.spacing.menu_margin = Margin::same(k.space_xs);
     style.spacing.window_margin = Margin::same(k.space_lg);
     // Area fade-in and built-in widget animations share the motion token.
     // A software renderer skips them: a transition there costs whole frames.
@@ -293,7 +348,9 @@ fn apply_visuals(style: &mut Style, tokens: &Tokens, motion: Motion) {
     v.selection.stroke = Stroke::NONE;
     v.window_shadow = shadow(tokens);
     v.popup_shadow = shadow(tokens);
-    v.text_cursor.stroke = Stroke::new(k.caret_width, color(c.text));
+    v.text_cursor.stroke = Stroke::new(k.caret_width, color(c.accent));
+    v.text_cursor.on_duration = 0.55;
+    v.text_cursor.off_duration = 0.45;
     // A blinking caret schedules a repaint every half second even at idle;
     // a CPU rasterizer cannot afford that, so the caret stays solid.
     v.text_cursor.blink = !motion.reduced;
@@ -317,13 +374,15 @@ fn apply_widgets(style: &mut Style, tokens: &Tokens) {
     w.inactive.bg_stroke = Stroke::NONE;
     w.inactive.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.inactive.rounding = control_rounding;
-    w.hovered.weak_bg_fill = color(c.surface_alt);
-    w.hovered.bg_fill = color(c.surface_alt);
+    let hovered = color(hover_fill(tokens, true));
+    let active = color(press_fill(tokens, true));
+    w.hovered.weak_bg_fill = hovered;
+    w.hovered.bg_fill = hovered;
     w.hovered.bg_stroke = Stroke::NONE;
     w.hovered.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.hovered.rounding = control_rounding;
-    w.active.weak_bg_fill = color(c.border);
-    w.active.bg_fill = color(c.border);
+    w.active.weak_bg_fill = active;
+    w.active.bg_fill = active;
     w.active.bg_stroke = Stroke::NONE;
     w.active.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.active.rounding = control_rounding;
@@ -372,6 +431,21 @@ pub fn overlay_frame(tokens: &Tokens, padding: f32) -> Frame {
         .shadow(shadow(tokens))
 }
 
+/// Floating popup frame for menus, context menus and the slash picker,
+/// matching `visuals.menu_rounding`.
+pub fn menu_frame(tokens: &Tokens) -> Frame {
+    let control = &tokens.control;
+    Frame::none()
+        .fill(color(tokens.colors.overlay))
+        .stroke(Stroke::new(
+            control.border_width,
+            color(tokens.colors.border),
+        ))
+        .rounding(Rounding::same(control.radius_medium))
+        .inner_margin(Margin::same(control.space_xs))
+        .shadow(shadow(tokens))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,6 +456,10 @@ mod tests {
         let normal = style_with(&tokens, Motion::default());
         assert!(normal.visuals.text_cursor.blink);
         assert_eq!(normal.animation_time, tokens.motion.normal);
+        assert_eq!(
+            normal.visuals.text_cursor.stroke.color,
+            color(tokens.colors.accent)
+        );
 
         let reduced = style_with(&tokens, Motion::REDUCED);
         assert!(!reduced.visuals.text_cursor.blink);
@@ -390,6 +468,17 @@ mod tests {
         assert_eq!(
             reduced.visuals.text_cursor.stroke,
             normal.visuals.text_cursor.stroke
+        );
+
+        let dark = Tokens::dark();
+        let dark_style = style_with(&dark, Motion::default());
+        assert_ne!(
+            dark_style.visuals.widgets.hovered.weak_bg_fill,
+            color(dark.colors.overlay)
+        );
+        assert_ne!(
+            dark_style.visuals.widgets.active.weak_bg_fill,
+            dark_style.visuals.widgets.hovered.weak_bg_fill
         );
     }
 }

@@ -568,6 +568,18 @@ fn show_source_text_edit(
     } else {
         &mut tab.text
     };
+    // Reserve a paint slot behind the text so rounded selection bands sit
+    // beneath glyphs without mutating the shared galley or lagging one frame.
+    let sel_slot = ui.painter().add(egui::Shape::Noop);
+    let saved_cursor = ui.visuals().text_cursor.clone();
+    let saved_blink = saved_cursor.blink;
+    let saved_sel = ui.visuals().selection.bg_fill;
+    {
+        let visuals = ui.visuals_mut();
+        visuals.text_cursor.stroke = Stroke::NONE;
+        visuals.text_cursor.blink = false;
+        visuals.selection.bg_fill = Color32::TRANSPARENT;
+    }
     let view = TextEdit::multiline(text)
         .id(id)
         .font(FontId::new(font_size, FontFamily::Proportional))
@@ -578,6 +590,23 @@ fn show_source_text_edit(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    {
+        let visuals = ui.visuals_mut();
+        visuals.text_cursor = saved_cursor;
+        visuals.selection.bg_fill = saved_sel;
+    }
+    if view.response.has_focus()
+        && let Some(cr) = view.cursor_range
+    {
+        let range = cr.as_sorted_char_range();
+        if !range.is_empty() {
+            let (shapes, _) = selection_shapes(&view.galley, view.galley_pos, range, tokens);
+            if !shapes.is_empty() {
+                ui.painter().set(sel_slot, egui::Shape::Vec(shapes));
+            }
+        }
+    }
+    paint_document_caret(ui, &view, tokens, font_size, saved_blink, page.readonly);
     let changed = !page.readonly && view.response.changed();
     (view, changed)
 }
@@ -895,16 +924,40 @@ fn adjust_range_for_rewrite(
     adjust(range.start)..adjust(range.end)
 }
 
-/// Paints a document-level selection slice over one segment galley.
-fn paint_selection(
-    ui: &Ui,
+/// Tight vertical span around a galley row's visible glyphs so selections
+/// and the caret hug the letters instead of filling leading whitespace.
+fn row_text_y_bounds(row: &eframe::epaint::text::Row) -> (f32, f32) {
+    let mut y_top = f32::INFINITY;
+    let mut y_bot = f32::NEG_INFINITY;
+    for glyph in &row.glyphs {
+        if glyph.font_height > 0.0 {
+            let top = glyph.pos.y - glyph.font_ascent;
+            y_top = y_top.min(top);
+            y_bot = y_bot.max(top + glyph.font_height);
+        }
+    }
+    if y_top.is_finite() && y_bot.is_finite() {
+        let top = (y_top - 2.0).max(row.rect.top());
+        let bottom = (y_bot + 2.0).min(row.rect.bottom());
+        if top < bottom {
+            return (top, bottom);
+        }
+    }
+    let pad = (row.rect.height() * 0.075).max(0.0);
+    (row.rect.top() + pad, row.rect.bottom() - pad)
+}
+
+/// Builds rounded selection backdrop shapes for one segment galley.
+/// Single-line selections hug the glyph box; multi-line selections join
+/// cleanly across rows with outer rounded corners.
+fn selection_shapes(
     galley: &Galley,
     galley_pos: Pos2,
     range: Range<usize>,
     tokens: &Tokens,
-) -> Option<Rect> {
+) -> (Vec<egui::Shape>, Option<Rect>) {
     if range.start >= range.end || galley.rows.is_empty() {
-        return None;
+        return (Vec::new(), None);
     }
     let start = galley.pos_from_ccursor(CCursor::new(range.start));
     let end = galley.pos_from_ccursor(CCursor::new(range.end));
@@ -919,46 +972,143 @@ fn paint_selection(
     let first = row_at(start.top());
     let last = row_at(end.top());
     let offset = galley_pos.to_vec2();
-    let mut rects = Vec::new();
+    let r = tokens.control.radius_xs * 0.5;
+    let fill = style::color(tokens.colors.selection);
+    let newline_extra = |row: &eframe::epaint::text::Row| {
+        if row.ends_with_newline {
+            (row.height() * 0.35).max(6.0)
+        } else {
+            0.0
+        }
+    };
+    let mut shapes = Vec::new();
+    let mut bounds: Option<Rect> = None;
+    let mut push_rect = |rect: Rect, rounding: egui::Rounding| {
+        let rect = rect.translate(offset);
+        shapes.push(egui::Shape::rect_filled(rect, rounding, fill));
+        bounds = Some(bounds.map_or(rect, |old| old.union(rect)));
+    };
     if first == last {
         let row = &galley.rows[first];
         let left = start_x.min(end_x);
         let right = start_x.max(end_x);
         if right > left {
-            rects.push(Rect::from_min_max(
-                Pos2::new(left, row.rect.top()),
-                Pos2::new(right, row.rect.bottom()),
-            ));
+            let (top, bottom) = row_text_y_bounds(row);
+            push_rect(
+                Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)),
+                egui::Rounding::same(r),
+            );
         }
     } else {
-        if let Some(row) = galley.rows.get(first)
-            && row.rect.right() > start_x
-        {
-            rects.push(Rect::from_min_max(
-                Pos2::new(start_x, row.rect.top()),
-                Pos2::new(row.rect.right(), row.rect.bottom()),
-            ));
+        if let Some(row) = galley.rows.get(first) {
+            let right = row.rect.right() + newline_extra(row);
+            if right > start_x {
+                let (top, _) = row_text_y_bounds(row);
+                push_rect(
+                    Rect::from_min_max(
+                        Pos2::new(start_x, top),
+                        Pos2::new(right, row.rect.bottom()),
+                    ),
+                    egui::Rounding {
+                        nw: r,
+                        ne: r,
+                        sw: 0.0,
+                        se: 0.0,
+                    },
+                );
+            }
         }
         for row in galley.rows.iter().take(last).skip(first + 1) {
-            rects.push(row.rect);
+            let right = row.rect.right() + newline_extra(row);
+            let right = right.max(row.rect.left() + 6.0);
+            push_rect(
+                Rect::from_min_max(
+                    Pos2::new(row.rect.left(), row.rect.top()),
+                    Pos2::new(right, row.rect.bottom()),
+                ),
+                egui::Rounding::ZERO,
+            );
         }
         if let Some(row) = galley.rows.get(last)
             && end_x > row.rect.left()
         {
-            rects.push(Rect::from_min_max(
-                Pos2::new(row.rect.left(), row.rect.top()),
-                Pos2::new(end_x, row.rect.bottom()),
-            ));
+            let (_, bottom) = row_text_y_bounds(row);
+            push_rect(
+                Rect::from_min_max(
+                    Pos2::new(row.rect.left(), row.rect.top()),
+                    Pos2::new(end_x, bottom),
+                ),
+                egui::Rounding {
+                    nw: 0.0,
+                    ne: 0.0,
+                    sw: r,
+                    se: r,
+                },
+            );
         }
     }
-    let mut bounds: Option<Rect> = None;
-    for rect in rects {
-        let rect = rect.translate(offset);
-        ui.painter()
-            .rect_filled(rect, 0.0, style::color(tokens.colors.selection));
-        bounds = Some(bounds.map_or(rect, |old| old.union(rect)));
+    (shapes, bounds)
+}
+
+/// Draws a rounded, accent-colored document caret sized to the row's glyphs.
+/// Hides when text is selected, when read-only, or when the window lacks focus.
+fn paint_document_caret(
+    ui: &Ui,
+    output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    tokens: &Tokens,
+    font_size: f32,
+    blink_enabled: bool,
+    readonly: bool,
+) {
+    if readonly || !output.response.has_focus() || !ui.ctx().input(|i| i.focused) {
+        return;
     }
-    bounds
+    let Some(cr) = output.cursor_range else {
+        return;
+    };
+    if !cr.is_empty() {
+        return;
+    }
+    let key = egui::Id::new("sodamd-doc-caret-blink");
+    let now = ui.ctx().input(|i| i.time);
+    let cursor_idx = cr.primary.ccursor.index;
+    let last_active = ui.ctx().data_mut(|d| {
+        let prev = d.get_temp::<(egui::Id, usize, f64)>(key);
+        let reset = output.response.changed()
+            || prev.is_none_or(|(id, idx, _)| id != output.response.id || idx != cursor_idx);
+        let t = if reset { now } else { prev.unwrap().2 };
+        d.insert_temp(key, (output.response.id, cursor_idx, t));
+        t
+    });
+    if blink_enabled {
+        let tc = &ui.visuals().text_cursor;
+        let total = (tc.on_duration + tc.off_duration).max(0.1);
+        let in_cycle = ((now - last_active).max(0.0) % total as f64) as f32;
+        if in_cycle >= tc.on_duration {
+            ui.ctx().request_repaint_after_secs(total - in_cycle);
+            return;
+        }
+        ui.ctx()
+            .request_repaint_after_secs(tc.on_duration - in_cycle);
+    }
+    let x = output.galley.pos_from_ccursor(cr.primary.ccursor).left() + output.galley_pos.x;
+    let (top, bottom) = if let Some(row) = output.galley.rows.get(cr.primary.rcursor.row) {
+        if row.glyphs.is_empty() {
+            let h = (font_size * 1.25).min(row.rect.height().max(font_size));
+            let cy = output.galley_pos.y + row.rect.center().y;
+            (cy - h * 0.5, cy + h * 0.5)
+        } else {
+            let (t, b) = row_text_y_bounds(row);
+            (output.galley_pos.y + t, output.galley_pos.y + b)
+        }
+    } else {
+        (output.galley_pos.y, output.galley_pos.y + font_size * 1.25)
+    };
+    let w = tokens.control.caret_width;
+    let rect = Rect::from_min_max(Pos2::new(x - w * 0.5, top), Pos2::new(x + w * 0.5, bottom));
+    let color = style::color(tokens.colors.accent.readable_on(tokens.colors.bg, 3.0));
+    ui.painter()
+        .rect_filled(rect, egui::Rounding::same(w * 0.5), color);
 }
 
 /// Caret and clipped selection rectangles of a focused `TextEdit`, and the
@@ -2383,7 +2533,11 @@ fn show_segment_text_edit(
     font_size: f32,
     grid: &mut EditorState,
     page: &Page,
-) -> eframe::egui::widgets::text_edit::TextEditOutput {
+) -> (
+    eframe::egui::widgets::text_edit::TextEditOutput,
+    eframe::egui::layers::ShapeIdx,
+    bool,
+) {
     let original = setup.original;
     let local_spans = setup.local_spans.as_slice();
     let reveal = &setup.reveal;
@@ -2413,7 +2567,17 @@ fn show_segment_text_edit(
         local
     };
     table_grid::track_widget(grid, widget_id);
-    TextEdit::multiline(text)
+    let sel_slot = ui.painter().add(egui::Shape::Noop);
+    let saved_cursor = ui.visuals().text_cursor.clone();
+    let saved_blink = saved_cursor.blink;
+    let saved_sel = ui.visuals().selection.bg_fill;
+    {
+        let visuals = ui.visuals_mut();
+        visuals.text_cursor.stroke = Stroke::NONE;
+        visuals.text_cursor.blink = false;
+        visuals.selection.bg_fill = Color32::TRANSPARENT;
+    }
+    let output = TextEdit::multiline(text)
         .id(widget_id)
         .font(FontId::new(font_size, FontFamily::Proportional))
         .desired_width(f32::INFINITY)
@@ -2422,7 +2586,13 @@ fn show_segment_text_edit(
         .margin(Margin::ZERO)
         .lock_focus(true)
         .layouter(&mut layouter)
-        .show(ui)
+        .show(ui);
+    {
+        let visuals = ui.visuals_mut();
+        visuals.text_cursor = saved_cursor;
+        visuals.selection.bg_fill = saved_sel;
+    }
+    (output, sel_slot, saved_blink)
 }
 
 /// The scroll target and its screen-space rect for a jump into this segment.
@@ -2452,7 +2622,7 @@ fn segment_editor(
     let mut setup = prepare_segment(ui, ctx, global, index);
     let focus = ctx.page.focus;
     paint_segment_layout(ui, &setup, ctx.tokens, ctx.font_size, ctx.width, focus);
-    let output = show_segment_text_edit(
+    let (output, sel_slot, blink_enabled) = show_segment_text_edit(
         ui,
         &mut setup,
         ctx.tokens,
@@ -2514,6 +2684,10 @@ fn segment_editor(
         ui,
         ctx.grid,
         &output,
+        sel_slot,
+        blink_enabled,
+        ctx.font_size,
+        ctx.page.readonly,
         setup.global_start,
         &setup.local,
         ctx.tokens,
@@ -2809,6 +2983,10 @@ fn segment_cursor_updates(
     ui: &Ui,
     grid: &mut EditorState,
     output: &eframe::egui::widgets::text_edit::TextEditOutput,
+    sel_slot: eframe::egui::layers::ShapeIdx,
+    blink_enabled: bool,
+    font_size: f32,
+    readonly: bool,
     global_start: usize,
     local: &str,
     tokens: &Tokens,
@@ -2837,20 +3015,39 @@ fn segment_cursor_updates(
     if let Some(local_cursor) = cursor_index {
         *caret_char = Some(global_start + local_cursor);
     }
-    if grid.cross_selection
-        && let Some(selected) = grid.selection.clone()
-    {
-        let local_len = local.chars().count();
-        let start = selected.start.saturating_sub(global_start).min(local_len);
-        let end = selected.end.saturating_sub(global_start).min(local_len);
-        if start < end
-            && selected.end > global_start
-            && selected.start < global_start + local_len
-            && let Some(rect) =
-                paint_selection(ui, &output.galley, output.galley_pos, start..end, tokens)
-        {
-            *selection_rect = Some(selection_rect.map_or(rect, |old| old.union(rect)));
+    if grid.cross_selection {
+        if let Some(selected) = grid.selection.clone() {
+            let local_len = local.chars().count();
+            let start = selected.start.saturating_sub(global_start).min(local_len);
+            let end = selected.end.saturating_sub(global_start).min(local_len);
+            if start < end
+                && selected.end > global_start
+                && selected.start < global_start + local_len
+            {
+                let (shapes, bounds) =
+                    selection_shapes(&output.galley, output.galley_pos, start..end, tokens);
+                if !shapes.is_empty() {
+                    ui.painter().set(sel_slot, egui::Shape::Vec(shapes));
+                }
+                if let Some(rect) = bounds {
+                    *selection_rect = Some(selection_rect.map_or(rect, |old| old.union(rect)));
+                }
+            }
         }
+    } else {
+        if output.response.has_focus()
+            && let Some(cr) = output.cursor_range
+        {
+            let range = cr.as_sorted_char_range();
+            if !range.is_empty() {
+                let (shapes, _) =
+                    selection_shapes(&output.galley, output.galley_pos, range, tokens);
+                if !shapes.is_empty() {
+                    ui.painter().set(sel_slot, egui::Shape::Vec(shapes));
+                }
+            }
+        }
+        paint_document_caret(ui, output, tokens, font_size, blink_enabled, readonly);
     }
     if output.response.has_focus() {
         grid.active_segment = Some(index);
@@ -4979,6 +5176,61 @@ after";
         // Boundary retry is one character only, and a relative link there must
         // not let the openable link before it take over.
         assert!(link_to_open(2, at).is_none());
+    }
+
+    #[test]
+    fn selection_shapes_hug_single_row_and_join_multiline_rows() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        super::style::install(&ctx);
+        let tokens = Tokens::light();
+        let mut single_shapes = Vec::new();
+        let mut single_bounds = None;
+        let mut multi_shapes = Vec::new();
+        let mut multi_row_rect = Rect::NOTHING;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let galley = ctx.fonts(|fonts| {
+                fonts.layout_no_wrap(
+                    "hello world".to_owned(),
+                    egui::FontId::proportional(16.0),
+                    egui::Color32::BLACK,
+                )
+            });
+            let (shapes, bounds) =
+                super::selection_shapes(&galley, egui::Pos2::ZERO, 2..7, &tokens);
+            single_shapes = shapes;
+            single_bounds = bounds;
+            if let Some(row) = galley.rows.first() {
+                multi_row_rect = row.rect;
+            }
+            let multi = ctx.fonts(|fonts| {
+                fonts.layout(
+                    "first line\n\nthird line".to_owned(),
+                    egui::FontId::proportional(16.0),
+                    egui::Color32::BLACK,
+                    400.0,
+                )
+            });
+            let (shapes, _) = super::selection_shapes(&multi, egui::Pos2::ZERO, 3..18, &tokens);
+            multi_shapes = shapes;
+        });
+        assert_eq!(single_shapes.len(), 1);
+        let bounds = single_bounds.expect("single-line selection bounds");
+        assert!(bounds.top() >= multi_row_rect.top());
+        assert!(bounds.bottom() <= multi_row_rect.bottom());
+        assert_eq!(multi_shapes.len(), 3);
+        let egui::Shape::Rect(first) = &multi_shapes[0] else {
+            panic!("expected rect shape");
+        };
+        let egui::Shape::Rect(mid) = &multi_shapes[1] else {
+            panic!("expected rect shape");
+        };
+        let egui::Shape::Rect(last) = &multi_shapes[2] else {
+            panic!("expected rect shape");
+        };
+        assert!(first.rounding.nw > 0.0 && first.rounding.sw == 0.0);
+        assert_eq!(mid.rounding, egui::Rounding::ZERO);
+        assert!(last.rounding.nw == 0.0 && last.rounding.sw > 0.0);
     }
 
     #[test]

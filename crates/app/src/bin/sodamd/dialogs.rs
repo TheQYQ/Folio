@@ -444,6 +444,34 @@ impl SettingsDraft {
     }
 }
 
+/// Horizontal divider between logical sections inside a dialog.
+fn section_divider(ui: &mut Ui, tokens: &Tokens) {
+    let control = &tokens.control;
+    ui.add_space(control.space_md);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), control.border_width),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(
+        rect,
+        egui::Rounding::ZERO,
+        style::color(tokens.colors.border),
+    );
+    ui.add_space(control.space_md);
+}
+
+/// Framed inset container shared by multi-line inputs and file lists in dialogs.
+fn inset_panel_frame(tokens: &Tokens, margin: f32) -> egui::Frame {
+    egui::Frame::none()
+        .fill(style::inset(tokens))
+        .stroke(egui::Stroke::new(
+            tokens.control.border_width,
+            style::color(tokens.colors.border),
+        ))
+        .rounding(egui::Rounding::same(tokens.control.radius_small))
+        .inner_margin(egui::Margin::same(margin))
+}
+
 /// The scrollable settings body; edits `draft` in place.
 fn settings_body(
     ui: &mut Ui,
@@ -453,13 +481,13 @@ fn settings_body(
     draft: &mut SettingsDraft,
 ) {
     appearance_rows(ui, tokens, s, draft);
-    ui.add_space(tokens.control.space_lg);
+    section_divider(ui, tokens);
     editor_metric_rows(ui, tokens, s, draft);
-    ui.add_space(tokens.control.space_lg);
+    section_divider(ui, tokens);
     switch_row(ui, tokens, s.show_sidebar, &mut draft.sidebar);
-    ui.add_space(tokens.control.space_lg);
+    ui.add_space(tokens.control.space_sm);
     switch_row(ui, tokens, s.autosave, &mut draft.autosave);
-    ui.add_space(tokens.control.space_lg);
+    section_divider(ui, tokens);
     latex_section_rows(ui, tokens, s, tex_status, draft);
 }
 
@@ -479,7 +507,7 @@ fn appearance_rows(
     ) {
         draft.lang = if index == 0 { Lang::Zh } else { Lang::En };
     }
-    ui.add_space(tokens.control.space_lg);
+    ui.add_space(tokens.control.space_md);
     settings_label(ui, tokens, s.theme);
     if let Some(index) = segmented(ui, tokens, &[s.light, s.dark], usize::from(draft.dark)) {
         draft.dark = index == 1;
@@ -502,7 +530,7 @@ fn editor_metric_rows(
         1.0,
         0,
     );
-    ui.add_space(tokens.control.space_lg);
+    ui.add_space(tokens.control.space_sm);
     stepper_row(
         ui,
         tokens,
@@ -512,7 +540,7 @@ fn editor_metric_rows(
         0.05,
         2,
     );
-    ui.add_space(tokens.control.space_lg);
+    ui.add_space(tokens.control.space_sm);
     stepper_row(
         ui,
         tokens,
@@ -534,7 +562,6 @@ fn latex_section_rows(
     draft: &mut SettingsDraft,
 ) {
     settings_label(ui, tokens, s.latex_section);
-    ui.add_space(tokens.control.space_sm);
     latex_tool_rows(ui, tokens, s, tex_status, draft);
     ui.add_space(tokens.control.space_sm);
     latex_document_rows(ui, tokens, s, draft);
@@ -561,8 +588,12 @@ fn latex_tool_rows(
     ui.add_space(tokens.control.space_sm);
     settings_label(ui, tokens, s.latex_bin_dir);
     ui.horizontal(|ui| {
-        let button_width = tokens.control.space_xl * 3.4;
-        let field_width = (ui.available_width() - button_width - tokens.control.space_sm).max(80.0);
+        let button_width = tokens.control.space_xl * 3.0;
+        let field_width = (ui.available_width()
+            - button_width
+            - ui.spacing().item_spacing.x
+            - 2.0 * tokens.control.space_md)
+            .max(80.0);
         text_input(
             ui,
             tokens,
@@ -591,15 +622,30 @@ fn latex_document_rows(
     draft: &mut SettingsDraft,
 ) {
     settings_label(ui, tokens, s.latex_preamble);
-    ui.add(
-        egui::TextEdit::multiline(&mut draft.latex_preamble)
-            .id_salt("settings latex preamble")
-            .desired_width(f32::INFINITY)
-            .desired_rows(4)
-            .hint_text(s.latex_preamble_hint)
-            .font(FontId::monospace(tokens.typography.caption))
-            .text_color(style::color(tokens.colors.text)),
-    );
+    let mut focused = false;
+    let output = inset_panel_frame(tokens, tokens.control.space_sm).show(ui, |ui| {
+        let edit = ui.add(
+            egui::TextEdit::multiline(&mut draft.latex_preamble)
+                .id_salt("settings latex preamble")
+                .frame(false)
+                .desired_width(f32::INFINITY)
+                .desired_rows(4)
+                .hint_text(s.latex_preamble_hint)
+                .font(FontId::monospace(tokens.typography.caption))
+                .text_color(style::color(tokens.colors.text)),
+        );
+        focused = edit.has_focus();
+    });
+    if focused {
+        ui.painter().rect_stroke(
+            output.response.rect,
+            egui::Rounding::same(tokens.control.radius_small),
+            egui::Stroke::new(
+                tokens.control.focus_ring_width,
+                style::color(tokens.colors.focus_ring),
+            ),
+        );
+    }
     ui.add_space(tokens.control.space_sm);
     settings_label(ui, tokens, s.latex_document_engine);
     let engine_index = match draft.latex_engine.as_str() {
@@ -953,7 +999,18 @@ fn tree_delete(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: 
         s.cancel,
         tokens.layout.sidebar_width * 1.6,
         |ui| {
-            dialog_copy(ui, tokens, &name);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(name.as_str())
+                        .font(FontId::new(
+                            tokens.typography.body,
+                            FontFamily::Name(fonts::BOLD.into()),
+                        ))
+                        .color(style::color(tokens.colors.text)),
+                )
+                .truncate(),
+            )
+            .on_hover_text(name.clone());
             ui.add_space(tokens.control.space_xs);
             dialog_copy(ui, tokens, s.delete_body);
             dialog_footer(ui, tokens, |ui| {
@@ -995,27 +1052,29 @@ fn asset_cleanup(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
             let body = s.asset_cleanup_body(plan.orphans.len());
             dialog_copy(ui, tokens, &body);
             ui.add_space(tokens.control.space_sm);
-            egui::ScrollArea::vertical()
-                .id_salt("unused images")
-                .max_height(tokens.layout.sidebar_width * 0.9)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
-                    for path in &plan.orphans {
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(name)
-                                    .font(FontId::monospace(tokens.typography.caption))
-                                    .color(style::color(tokens.colors.text_secondary)),
-                            )
-                            .truncate(),
-                        );
-                    }
-                });
+            inset_panel_frame(tokens, tokens.control.space_sm).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("unused images")
+                    .max_height(tokens.layout.sidebar_width * 0.9)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                        for path in &plan.orphans {
+                            let name = path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .font(FontId::monospace(tokens.typography.caption))
+                                        .color(style::color(tokens.colors.text_secondary)),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    });
+            });
             ui.add_space(tokens.control.space_sm);
             dialog_copy(ui, tokens, s.asset_cleanup_hint);
             dialog_footer(ui, tokens, |ui| {
@@ -1066,26 +1125,28 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
         |ui| {
             dialog_copy(ui, tokens, s.recovery_body);
             ui.add_space(tokens.control.space_sm);
-            egui::ScrollArea::vertical()
-                .id_salt("recovered files")
-                .max_height(tokens.layout.sidebar_width * 0.9)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
-                    for entry in &shell.recovered {
-                        let name = entry.path.as_ref().map_or_else(
-                            || entry.name.clone(),
-                            |path| path.to_string_lossy().into_owned(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(name)
-                                    .font(FontId::monospace(tokens.typography.caption))
-                                    .color(style::color(tokens.colors.text_secondary)),
-                            )
-                            .truncate(),
-                        );
-                    }
-                });
+            inset_panel_frame(tokens, tokens.control.space_sm).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("recovered files")
+                    .max_height(tokens.layout.sidebar_width * 0.9)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                        for entry in &shell.recovered {
+                            let name = entry.path.as_ref().map_or_else(
+                                || entry.name.clone(),
+                                |path| path.to_string_lossy().into_owned(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .font(FontId::monospace(tokens.typography.caption))
+                                        .color(style::color(tokens.colors.text_secondary)),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    });
+            });
             dialog_footer(ui, tokens, |ui| {
                 if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked() {
                     restore = true;
@@ -1216,9 +1277,13 @@ fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[ShortcutRow<'_>
         .num_columns(2)
         .spacing([tokens.control.space_xl, tokens.control.space_xs])
         .show(ui, |ui| {
-            for row in rows {
+            for (index, row) in rows.iter().enumerate() {
                 match row {
                     ShortcutRow::Section(label) => {
+                        if index > 0 {
+                            ui.label("");
+                            ui.end_row();
+                        }
                         ui.label(RichText::new(*label).font(bold.clone()));
                     }
                     ShortcutRow::Action(label, keys) => {
@@ -1257,10 +1322,25 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
     }
     let track_rect = egui::Rect::from_center_size(rect.center(), track);
     let on_t = style::motion(ui.ctx(), response.id, on, tokens);
-    let color = tokens
-        .colors
-        .border_strong
-        .mix(tokens.colors.accent_fill, on_t);
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let off_color = if hovered {
+        tokens
+            .colors
+            .border_strong
+            .mix(tokens.colors.text_muted, 0.35)
+    } else {
+        tokens.colors.border_strong
+    };
+    let on_color = if hovered {
+        tokens.colors.accent_fill_hover
+    } else {
+        tokens.colors.accent_fill
+    };
+    let mut color = off_color.mix(on_color, on_t);
+    if pressed {
+        color = color.mix(sodamd_theme::Rgba8::hex(0x000000), 0.12);
+    }
     ui.painter().rect_filled(
         track_rect,
         egui::Rounding::same(track.y / 2.0),

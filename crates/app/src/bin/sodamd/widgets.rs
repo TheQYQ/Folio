@@ -51,17 +51,11 @@ pub(crate) fn search_result_row(
         return response;
     }
     let hover_t = style::motion(ui.ctx(), response.id, response.hovered(), tokens);
-    if hover_t > 0.0 {
-        let inset = if colors.bg.luminance() < 0.5 {
-            colors.border
-        } else {
-            colors.surface_alt
-        };
-        ui.painter().rect_filled(
-            rect,
-            Rounding::same(control.radius_small),
-            style::fade(inset, hover_t),
-        );
+    if let Some(fill) =
+        style::interactive_fill(tokens, hover_t, response.is_pointer_button_down_on(), true)
+    {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(control.radius_small), fill);
     }
     let inner_width = rect.width() - 2.0 * control.space_md;
     let name_color = style::blend(colors.text, colors.accent_text, hover_t);
@@ -138,12 +132,14 @@ pub(crate) fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: b
         response.hovered() && !selected,
         tokens,
     );
+    let pressed = response.is_pointer_button_down_on();
     if selected_t > 0.0 {
-        ui.painter().rect_filled(
-            rect,
-            control.radius_small,
-            style::fade(colors.accent_soft, selected_t),
-        );
+        let fill = if pressed {
+            style::color(colors.accent_soft_hover)
+        } else {
+            style::fade(colors.accent_soft, selected_t)
+        };
+        ui.painter().rect_filled(rect, control.radius_small, fill);
         let left = rect.left();
         let bar_rect = egui::Rect::from_min_size(
             egui::pos2(left, rect.top() + control.space_sm),
@@ -157,13 +153,8 @@ pub(crate) fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: b
             Rounding::same(control.border_width),
             style::fade(colors.accent, selected_t),
         );
-    }
-    if hover_t > 0.0 {
-        ui.painter().rect_filled(
-            rect,
-            control.radius_small,
-            style::fade(colors.accent_soft_hover, hover_t),
-        );
+    } else if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, true) {
+        ui.painter().rect_filled(rect, control.radius_small, fill);
     }
     let color = style::blend(colors.text, colors.accent_text, selected_t);
     let font = if selected {
@@ -238,16 +229,24 @@ pub(crate) fn overlay_title(ui: &mut Ui, tokens: &Tokens, title: &str) {
 /// Returns whether that button was clicked.
 pub(crate) fn overlay_header(ui: &mut Ui, tokens: &Tokens, title: &str, close_hint: &str) -> bool {
     let mut close = false;
-    ui.horizontal(|ui| {
-        overlay_title(ui, tokens, title);
-        if !close_hint.is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = icon_button(ui, tokens, icons::close)
-                    .on_hover_text(close_hint)
-                    .clicked();
-            });
-        }
-    });
+    let row_h = tokens
+        .control
+        .hit_min
+        .max(tokens.typography.h4 * tokens.typography.line_height_heading);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), row_h),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            overlay_title(ui, tokens, title);
+            if !close_hint.is_empty() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = icon_button(ui, tokens, icons::close)
+                        .on_hover_text(close_hint)
+                        .clicked();
+                });
+            }
+        },
+    );
     close
 }
 
@@ -413,6 +412,7 @@ pub(crate) fn choice_button(
         response.hovered() && !selected,
         tokens,
     );
+    let pressed = enabled && response.is_pointer_button_down_on();
     if selected_t > 0.0 {
         ui.painter()
             .rect_filled(rect, rounding, style::fade(colors.overlay, selected_t));
@@ -421,10 +421,8 @@ pub(crate) fn choice_button(
             rounding,
             Stroke::new(control.border_width, style::fade(colors.border, selected_t)),
         );
-    }
-    if hover_t > 0.0 {
-        ui.painter()
-            .rect_filled(rect, rounding, style::fade(colors.border, hover_t));
+    } else if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, true) {
+        ui.painter().rect_filled(rect, rounding, fill);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -458,7 +456,7 @@ fn segmented_inner(
     height: f32,
 ) -> Option<usize> {
     let control = &tokens.control;
-    let gap = 3.0;
+    let gap = control.space_xs;
     let width = ui.available_width() - 2.0 * margin;
     let mut clicked = None;
     egui::Frame::none()
@@ -512,7 +510,7 @@ pub(crate) fn segmented_compact(
         tokens,
         labels,
         selected,
-        3.0,
+        2.0,
         tokens.control.button_height_small - 2.0,
     )
 }
@@ -527,7 +525,7 @@ pub(crate) fn kbd(ui: &mut Ui, tokens: &Tokens, label: &str) {
     );
     let padding = egui::vec2(control.space_xs + 1.0, control.space_xs / 2.0);
     let (rect, _) = ui.allocate_exact_size(galley.size() + 2.0 * padding, Sense::hover());
-    let rounding = Rounding::same(control.radius_small);
+    let rounding = Rounding::same(control.radius_xs);
     let painter = ui.painter();
     painter.rect_filled(rect, rounding, style::inset(tokens));
     painter.rect_stroke(
@@ -559,12 +557,10 @@ pub(crate) fn version_row(
         ),
         Sense::hover(),
     );
-    if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            Rounding::same(control.radius_small),
-            style::inset(tokens),
-        );
+    let hover_t = style::motion(ui.ctx(), response.id, response.hovered(), tokens);
+    if let Some(fill) = style::interactive_fill(tokens, hover_t, false, true) {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(control.radius_small), fill);
     }
     let inner = rect.shrink2(egui::vec2(control.space_md, 0.0));
     let mut child = ui.new_child(
@@ -636,17 +632,19 @@ pub(crate) fn row_surface(
     rect: Rect,
     active_t: f32,
     hover_t: f32,
+    pressed: bool,
     tokens: &Tokens,
 ) {
     let control = &tokens.control;
     let pill = rect.shrink2(egui::vec2(control.space_sm, 1.0));
     let rounding = Rounding::same(control.radius_small);
     if active_t > 0.0 {
-        painter.rect_filled(
-            pill,
-            rounding,
-            style::fade(tokens.colors.accent_soft, active_t),
-        );
+        let fill = if pressed {
+            style::color(tokens.colors.accent_soft_hover)
+        } else {
+            style::fade(tokens.colors.accent_soft, active_t)
+        };
+        painter.rect_filled(pill, rounding, fill);
         let bar = Rect::from_min_max(
             egui::pos2(pill.left() + 3.0, pill.top() + 6.0),
             egui::pos2(pill.left() + 5.0, pill.bottom() - 6.0),
@@ -656,13 +654,8 @@ pub(crate) fn row_surface(
             Rounding::same(1.0),
             style::fade(tokens.colors.accent, active_t),
         );
-    }
-    if hover_t > 0.0 {
-        painter.rect_filled(
-            pill,
-            rounding,
-            style::fade(tokens.colors.surface_alt, hover_t),
-        );
+    } else if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, false) {
+        painter.rect_filled(pill, rounding, fill);
     }
 }
 
@@ -724,27 +717,31 @@ impl TabMetrics {
     }
 }
 
-fn paint_tab_background(
-    painter: &Painter,
-    tab_rect: Rect,
+struct TabPaintState {
     selected: bool,
-    tab_hovered: bool,
+    hovered: bool,
+    pressed: bool,
     hover_t: f32,
     active_t: f32,
-    tokens: &Tokens,
-) {
+}
+
+fn paint_tab_background(painter: &Painter, tab_rect: Rect, state: TabPaintState, tokens: &Tokens) {
     let control = &tokens.control;
     let colors = &tokens.colors;
     let rounding = Rounding::same(control.radius_small);
-    if hover_t > 0.0 {
-        painter.rect_filled(tab_rect, rounding, style::fade(colors.surface_alt, hover_t));
-    }
-    if active_t > 0.0 {
-        painter.rect_filled(tab_rect, rounding, style::fade(colors.overlay, active_t));
+    if state.active_t > 0.0 {
+        painter.rect_filled(
+            tab_rect,
+            rounding,
+            style::fade(colors.overlay, state.active_t),
+        );
         painter.rect_stroke(
             tab_rect,
             rounding,
-            Stroke::new(control.border_width, style::fade(colors.border, active_t)),
+            Stroke::new(
+                control.border_width,
+                style::fade(colors.border, state.active_t),
+            ),
         );
         let indicator_w = 24.0_f32.min((tab_rect.width() - 20.0).max(12.0));
         let indicator = Rect::from_center_size(
@@ -754,10 +751,13 @@ fn paint_tab_background(
         painter.rect_filled(
             indicator,
             Rounding::same(1.0),
-            style::fade(colors.accent, active_t),
+            style::fade(colors.accent, state.active_t),
         );
+    } else if let Some(fill) = style::interactive_fill(tokens, state.hover_t, state.pressed, false)
+    {
+        painter.rect_filled(tab_rect, rounding, fill);
     }
-    let _ = (selected, tab_hovered);
+    let _ = (state.selected, state.hovered);
 }
 
 fn paint_tab_close(
@@ -770,14 +770,32 @@ fn paint_tab_close(
 ) {
     let colors = &tokens.colors;
     let painter = ui.painter();
-    if close_response.hovered() {
+    let close_hovered = close_response.hovered();
+    let close_pressed = close_response.is_pointer_button_down_on();
+    let close_t = style::motion(
+        ui.ctx(),
+        close_response.id.with("hover"),
+        close_hovered,
+        tokens,
+    );
+    if close_pressed || close_t > 0.0 {
         let hit = Rect::from_center_size(close_rect.center(), egui::vec2(20.0, 20.0));
-        painter.rect_filled(hit, Rounding::same(4.0), style::color(colors.accent_soft));
-        icons::close(
-            painter,
-            close_rect.center(),
-            style::color(colors.accent_text),
+        let fill = if close_pressed {
+            style::color(colors.accent_soft_hover)
+        } else {
+            style::fade(colors.accent_soft, close_t)
+        };
+        painter.rect_filled(hit, Rounding::same(tokens.control.radius_xs), fill);
+        let icon_color = style::blend(
+            if tab_hovered {
+                colors.text_secondary
+            } else {
+                colors.text_muted
+            },
+            colors.accent_text,
+            if close_pressed { 1.0 } else { close_t },
         );
+        icons::close(painter, close_rect.center(), icon_color);
     } else if tab_hovered || selected {
         let icon_color = style::color(if tab_hovered {
             colors.text_secondary
@@ -898,10 +916,13 @@ pub(crate) fn document_tab(
     paint_tab_background(
         painter,
         tab_rect,
-        selected,
-        tab_hovered,
-        hover_t,
-        active_t,
+        TabPaintState {
+            selected,
+            hovered: tab_hovered,
+            pressed: response.is_pointer_button_down_on(),
+            hover_t,
+            active_t,
+        },
         tokens,
     );
     let text_pos = egui::pos2(
@@ -953,17 +974,17 @@ pub(crate) fn icon_button(
     let control = &tokens.control;
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover_t = style::motion(ui.ctx(), response.id, response.hovered(), tokens);
-    if hover_t > 0.0 {
-        let inset = if tokens.colors.bg.luminance() < 0.5 {
-            tokens.colors.border
-        } else {
-            tokens.colors.surface_alt
-        };
-        ui.painter()
-            .rect_filled(rect, control.radius_small, style::fade(inset, hover_t));
+    let pressed = response.is_pointer_button_down_on();
+    if let Some(fill) = style::interactive_fill(tokens, hover_t, pressed, true) {
+        ui.painter().rect_filled(rect, control.radius_small, fill);
     }
-    let color = style::blend(tokens.colors.text_secondary, tokens.colors.text, hover_t);
+    let color = style::blend(
+        tokens.colors.text_secondary,
+        tokens.colors.text,
+        if pressed { 1.0 } else { hover_t },
+    );
     icon(ui.painter(), rect.center(), color);
     response
 }
@@ -980,14 +1001,25 @@ pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
     // The row runs right to left, so the close button is allocated first.
     let (rect, close) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     let over_close = style::motion(ui.ctx(), close.id.with("hover"), close.hovered(), tokens);
-    if over_close > 0.0 {
+    let close_pressed = close.is_pointer_button_down_on();
+    if close_pressed {
+        ui.painter().rect_filled(
+            rect,
+            Rounding::ZERO,
+            style::color(colors.error.mix(Rgba8::hex(0x000000), 0.18)),
+        );
+    } else if over_close > 0.0 {
         ui.painter()
             .rect_filled(rect, Rounding::ZERO, style::fade(colors.error, over_close));
     }
     icons::close_window(
         ui.painter(),
         rect.center(),
-        style::blend(colors.text, colors.on_accent, over_close),
+        style::blend(
+            colors.text,
+            colors.on_accent,
+            if close_pressed { 1.0 } else { over_close },
+        ),
     );
     if close.clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -995,16 +1027,18 @@ pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
 
     let (rect, toggle) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     let over_toggle = style::motion(ui.ctx(), toggle.id.with("hover"), toggle.hovered(), tokens);
-    if over_toggle > 0.0 {
-        ui.painter().rect_filled(
-            rect,
-            Rounding::ZERO,
-            style::fade(colors.surface_alt, over_toggle),
-        );
+    let toggle_pressed = toggle.is_pointer_button_down_on();
+    if let Some(fill) = style::interactive_fill(tokens, over_toggle, toggle_pressed, false) {
+        ui.painter().rect_filled(rect, Rounding::ZERO, fill);
     }
-    let surface = colors
-        .surface
-        .mix(colors.surface_alt, over_toggle.clamp(0.0, 1.0));
+    let surface = if toggle_pressed {
+        style::press_fill(tokens, false)
+    } else {
+        colors.surface.mix(
+            style::hover_fill(tokens, false),
+            over_toggle.clamp(0.0, 1.0),
+        )
+    };
     if maximized {
         icons::restore(ui.painter(), rect.center(), ink, style::color(surface));
     } else {
@@ -1022,12 +1056,13 @@ pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
         minimize.hovered(),
         tokens,
     );
-    if over_minimize > 0.0 {
-        ui.painter().rect_filled(
-            rect,
-            Rounding::ZERO,
-            style::fade(colors.surface_alt, over_minimize),
-        );
+    if let Some(fill) = style::interactive_fill(
+        tokens,
+        over_minimize,
+        minimize.is_pointer_button_down_on(),
+        false,
+    ) {
+        ui.painter().rect_filled(rect, Rounding::ZERO, fill);
     }
     icons::minimize(ui.painter(), rect.center(), ink);
     if minimize.clicked() {
@@ -1060,8 +1095,16 @@ pub(crate) fn tree_row(
     );
     let active_t = style::motion(ui.ctx(), response.id.with("active"), selected, tokens);
     let painter = ui.painter();
-    row_surface(painter, rect, active_t, hover_t, tokens);
-    let base_x = rect.left() + control.space_lg + entry.depth as f32 * control.space_md;
+    row_surface(
+        painter,
+        rect,
+        active_t,
+        hover_t,
+        response.is_pointer_button_down_on(),
+        tokens,
+    );
+    let base_x =
+        rect.left() + control.space_lg + control.space_xs + entry.depth as f32 * control.space_md;
     let ink = colors
         .text_secondary
         .mix(colors.text, hover_t)
@@ -1188,7 +1231,14 @@ pub(crate) fn outline_row(
     );
     let active_t = style::motion(ui.ctx(), response.id.with("active"), active, tokens);
     let painter = ui.painter();
-    row_surface(painter, rect, active_t, hover_t, tokens);
+    row_surface(
+        painter,
+        rect,
+        active_t,
+        hover_t,
+        response.is_pointer_button_down_on(),
+        tokens,
+    );
     let level = heading.level.max(1);
     // Each level steps further in, so the shape of the document reads.
     let indent = control.space_lg
