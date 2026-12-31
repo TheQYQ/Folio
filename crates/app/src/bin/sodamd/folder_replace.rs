@@ -1,8 +1,7 @@
 //! Folder-wide search with a replacement preview, selective apply and undo.
 //!
 //! Search, preview and replacement all go through `sodamd_fs::replace`, so
-//! the matching rules (Unicode lowercase, literal, non-overlapping) are the
-//! same in every step. The search result carries each file's fingerprint;
+//! the configured matching/replacement options are the same in every step. The search result carries each file's fingerprint;
 //! preview and apply refuse to touch a file whose bytes changed after the
 //! search that produced the selection.
 
@@ -16,8 +15,9 @@ use std::thread;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Color32, FontFamily, FontId, Key, Rect, Response, RichText, Rounding, Sense, Stroke, Ui,
+    WidgetInfo, WidgetType,
 };
-use sodamd_fs::replace::{self, BackupEntry, MatchPreview, ReplaceError};
+use sodamd_fs::replace::{self, BackupOperation, MatchPreview, ReplaceError, ReplaceOptions};
 use sodamd_theme::Tokens;
 
 use super::widgets::{
@@ -79,12 +79,16 @@ pub(crate) enum ProblemKind {
     Backup,
     Io,
     Selection,
+    Pattern,
 }
 
 impl ProblemKind {
     /// Failed files are shown in the error colour; skipped ones in warning.
     fn failed(self) -> bool {
-        matches!(self, Self::Backup | Self::Io | Self::Selection)
+        matches!(
+            self,
+            Self::Backup | Self::Io | Self::Selection | Self::Pattern
+        )
     }
 }
 
@@ -121,7 +125,9 @@ pub(crate) struct FolderSearch {
     pub(crate) problems: Vec<FileProblem>,
     pub(crate) busy: Busy,
     pub(crate) job: u64,
-    pub(crate) backups: Vec<BackupEntry>,
+    pub(crate) options: ReplaceOptions,
+    pub(crate) searched_options: Option<ReplaceOptions>,
+    pub(crate) operations: Vec<BackupOperation>,
     pub(crate) backups_dir: Option<PathBuf>,
     pub(crate) refresh_paths: Vec<PathBuf>,
 }
@@ -151,7 +157,9 @@ impl Default for FolderSearch {
             problems: Vec::new(),
             busy: Busy::Idle,
             job: 0,
-            backups: Vec::new(),
+            options: ReplaceOptions::default(),
+            searched_options: None,
+            operations: Vec::new(),
             backups_dir: None,
             refresh_paths: Vec::new(),
         }
@@ -170,7 +178,7 @@ pub(crate) struct PreviewOutcome {
 pub(crate) struct ReplaceOutcome {
     pub(crate) job: u64,
     pub(crate) replaced: Vec<(PathBuf, usize)>,
-    pub(crate) backups: Vec<BackupEntry>,
+    pub(crate) operations: Vec<BackupOperation>,
     pub(crate) replaced_hits: usize,
     pub(crate) skipped: usize,
     pub(crate) failed: usize,
@@ -182,7 +190,8 @@ pub(crate) struct ReplaceOutcome {
 pub(crate) struct UndoOutcome {
     pub(crate) job: u64,
     pub(crate) restored_paths: Vec<PathBuf>,
-    pub(crate) remaining_backups: Vec<BackupEntry>,
+    pub(crate) operations: Vec<BackupOperation>,
+    pub(crate) backup_dir: PathBuf,
     pub(crate) restored: usize,
     pub(crate) skipped: usize,
     pub(crate) failed: usize,
@@ -208,12 +217,20 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn backup_root() -> PathBuf {
+/// Stable per-folder backup directory; keeping it independent of the process
+/// id lets undo history survive restarts while fingerprints still guard files.
+pub(crate) fn backup_root(folder: Option<&Path>) -> PathBuf {
+    use std::hash::{Hash, Hasher};
     let base = sodamd_config::config_path()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_else(std::env::temp_dir);
+    let key = folder.map_or_else(String::new, |path| {
+        path.to_string_lossy().replace('\\', "/")
+    });
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
     base.join("replace-backups")
-        .join(format!("session-{}", std::process::id()))
+        .join(format!("{:016x}", hasher.finish()))
 }
 
 fn classify_replace_error(error: ReplaceError) -> (ProblemKind, Option<String>, bool) {
@@ -222,6 +239,7 @@ fn classify_replace_error(error: ReplaceError) -> (ProblemKind, Option<String>, 
         ReplaceError::Unencodable => (ProblemKind::Unencodable, None, false),
         ReplaceError::UnsafeEncoding => (ProblemKind::Encoding, None, false),
         ReplaceError::InvalidSelection => (ProblemKind::Selection, None, true),
+        ReplaceError::InvalidPattern(message) => (ProblemKind::Pattern, Some(message), true),
         ReplaceError::Backup(error) => (ProblemKind::Backup, Some(error.to_string()), true),
         ReplaceError::Io(error) => (ProblemKind::Io, Some(error.to_string()), true),
     }
@@ -238,6 +256,8 @@ struct ReplaceJob {
     fingerprints: Vec<(PathBuf, u128)>,
     dirty: Vec<PathBuf>,
     backup_dir: PathBuf,
+    options: ReplaceOptions,
+    operation_id: String,
 }
 
 fn run_replace(request: ReplaceJob) -> ReplaceOutcome {
@@ -250,11 +270,13 @@ fn run_replace(request: ReplaceJob) -> ReplaceOutcome {
         fingerprints,
         dirty,
         backup_dir,
+        options,
+        operation_id,
     } = request;
     let mut outcome = ReplaceOutcome {
         job,
         replaced: Vec::new(),
-        backups: Vec::new(),
+        operations: Vec::new(),
         replaced_hits: 0,
         skipped: 0,
         failed: 0,
@@ -303,7 +325,7 @@ fn run_replace(request: ReplaceJob) -> ReplaceOutcome {
             });
             continue;
         };
-        match replace::scan_file(&path, &query, usize::MAX) {
+        match replace::scan_file(&path, &query, &replacement, &options, usize::MAX) {
             Ok(Some(scan)) => {
                 if scan.fingerprint != expected {
                     outcome.skipped += 1;
@@ -337,18 +359,21 @@ fn run_replace(request: ReplaceJob) -> ReplaceOutcome {
                 }
                 match replace::apply_file(
                     &path,
-                    &query,
-                    &replacement,
-                    expected,
-                    &local,
-                    &backup_dir,
+                    replace::ReplaceRequest {
+                        query: &query,
+                        replacement: &replacement,
+                        options: &options,
+                        expected,
+                        selected: &local,
+                        backup_dir: &backup_dir,
+                        operation_id: Some(&operation_id),
+                    },
                 ) {
                     Ok(entry) => {
                         outcome.replaced_hits += entry.replaced_matches;
                         outcome
                             .replaced
                             .push((entry.path.clone(), entry.replaced_matches));
-                        outcome.backups.push(entry);
                     }
                     Err(error) => {
                         let (kind, detail, failed) = classify_replace_error(error);
@@ -376,33 +401,41 @@ fn run_replace(request: ReplaceJob) -> ReplaceOutcome {
                 });
             }
             Err(error) => {
-                outcome.failed += 1;
+                let (kind, detail, failed) = classify_replace_error(error);
+                if failed {
+                    outcome.failed += 1;
+                } else {
+                    outcome.skipped += 1;
+                }
                 outcome.problems.push(FileProblem {
                     path,
-                    kind: ProblemKind::Io,
-                    detail: Some(error.to_string()),
+                    kind,
+                    detail,
                     hits: chosen,
                 });
             }
         }
     }
+    outcome.operations = replace::load_operations(&backup_dir);
     outcome
 }
 
-/// Restores backups from the latest replacement, keeping entries whose file
-/// changed since so they can be retried without overwriting newer edits.
-fn run_undo(job: u64, entries: Vec<BackupEntry>) -> UndoOutcome {
+/// Restores one replacement operation, keeping entries whose file changed
+/// since so they can be retried without overwriting newer edits.
+fn run_undo(job: u64, operation: BackupOperation, backup_dir: PathBuf) -> UndoOutcome {
     let mut outcome = UndoOutcome {
         job,
         restored_paths: Vec::new(),
-        remaining_backups: Vec::new(),
+        operations: Vec::new(),
+        backup_dir: backup_dir.clone(),
         restored: 0,
         skipped: 0,
         failed: 0,
         problems: Vec::new(),
     };
-    for entry in entries {
-        match replace::undo_entry(&entry) {
+    let mut remaining = Vec::new();
+    for entry in &operation.entries {
+        match replace::undo_entry(entry) {
             Ok(()) => {
                 outcome.restored += 1;
                 outcome.restored_paths.push(entry.path.clone());
@@ -415,7 +448,7 @@ fn run_undo(job: u64, entries: Vec<BackupEntry>) -> UndoOutcome {
                     detail: None,
                     hits: entry.replaced_matches,
                 });
-                outcome.remaining_backups.push(entry);
+                remaining.push(entry.clone());
             }
             Err(error) => {
                 outcome.failed += 1;
@@ -426,10 +459,24 @@ fn run_undo(job: u64, entries: Vec<BackupEntry>) -> UndoOutcome {
                     detail,
                     hits: entry.replaced_matches,
                 });
-                outcome.remaining_backups.push(entry);
+                remaining.push(entry.clone());
             }
         }
     }
+    let updated = BackupOperation {
+        id: operation.id,
+        entries: remaining,
+    };
+    if let Err(error) = replace::update_operation(&backup_dir, &updated) {
+        outcome.failed += 1;
+        outcome.problems.push(FileProblem {
+            path: backup_dir.clone(),
+            kind: ProblemKind::Io,
+            detail: Some(error.to_string()),
+            hits: 0,
+        });
+    }
+    outcome.operations = replace::load_operations(&backup_dir);
     outcome
 }
 
@@ -550,6 +597,82 @@ fn checkbox(ui: &mut Ui, tokens: &Tokens, checked: bool) -> Response {
     response
 }
 
+/// Marks a response as a polite live region so screen readers announce status
+/// and error updates without moving focus.
+fn live_response(ui: &Ui, response: Response) -> Response {
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_live(egui::accesskit::Live::Polite);
+    });
+    response
+}
+
+/// Custom checkbox with an accessible name and checked state. Returns true when
+/// the box or its label was clicked.
+fn toggle_option(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    value: &mut bool,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    let checked = *value;
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        let box_response = checkbox(ui, tokens, checked);
+        let name = label.to_owned();
+        box_response.widget_info(move || {
+            WidgetInfo::selected(WidgetType::Checkbox, true, checked, name.clone())
+        });
+        if enabled && box_response.clicked() {
+            clicked = true;
+        }
+        let text = RichText::new(label)
+            .font(FontId::proportional(tokens.typography.caption))
+            .color(style::color(if enabled {
+                tokens.colors.text
+            } else {
+                tokens.colors.text_tertiary
+            }));
+        let label_response = ui.add(egui::Label::new(text).sense(if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        }));
+        if enabled && label_response.clicked() {
+            clicked = true;
+        }
+    });
+    if clicked {
+        *value = !checked;
+    }
+    clicked
+}
+
+fn option_controls(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &Strings,
+    options: &mut ReplaceOptions,
+    enabled: bool,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens.control.space_md;
+        for (value, label) in [
+            (&mut options.regex, s.replace_opt_regex),
+            (&mut options.match_case, s.replace_opt_match_case),
+            (&mut options.whole_word, s.replace_opt_whole_word),
+            (&mut options.preserve_case, s.replace_opt_preserve_case),
+            (&mut options.nfc, s.replace_opt_nfc),
+        ] {
+            if toggle_option(ui, tokens, value, label, enabled) {
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 fn centered_copy(ui: &mut Ui, tokens: &Tokens, text: &str) {
     ui.add_space(tokens.control.space_xl);
     ui.vertical_centered(|ui| {
@@ -623,15 +746,19 @@ fn draw_feedback(
         } else {
             s.undoing
         };
-        ui.label(
-            RichText::new(label)
-                .font(FontId::proportional(typography.caption))
-                .color(style::color(colors.accent_text)),
+        let response = ui.add(
+            egui::Label::new(
+                RichText::new(label)
+                    .font(FontId::proportional(typography.caption))
+                    .color(style::color(colors.accent_text)),
+            )
+            .wrap(),
         );
+        live_response(ui, response);
     }
     if let Some(status) = &search.status {
         ui.add_space(control.space_sm);
-        ui.add(
+        let response = ui.add(
             egui::Label::new(
                 RichText::new(status.as_str())
                     .font(FontId::proportional(typography.ui))
@@ -639,6 +766,19 @@ fn draw_feedback(
             )
             .wrap(),
         );
+        live_response(ui, response);
+    }
+    if !search.operations.is_empty() {
+        ui.add_space(control.space_xs);
+        let response = ui.add(
+            egui::Label::new(
+                RichText::new(s.replace_undo_steps_left(search.operations.len()))
+                    .font(FontId::proportional(typography.caption))
+                    .color(style::color(colors.text_tertiary)),
+            )
+            .wrap(),
+        );
+        live_response(ui, response);
     }
     if !search.problems.is_empty() {
         ui.add_space(control.space_xs);
@@ -660,13 +800,17 @@ fn draw_feedback(
                     None => s.replace_failed_io.to_owned(),
                 },
                 ProblemKind::Selection => s.replace_failed_selection.to_owned(),
+                ProblemKind::Pattern => match &problem.detail {
+                    Some(detail) => s.replace_pattern_error(detail),
+                    None => s.replace_pattern_error(""),
+                },
             };
             let color = if problem.kind.failed() {
                 colors.error_text
             } else {
                 colors.warning_text
             };
-            ui.add(
+            let response = ui.add(
                 egui::Label::new(
                     RichText::new(format!("{name}: {reason}"))
                         .font(FontId::proportional(typography.caption))
@@ -674,6 +818,7 @@ fn draw_feedback(
                 )
                 .wrap(),
             );
+            live_response(ui, response);
         }
         if search.problems.len() > shown {
             ui.label(
@@ -746,7 +891,6 @@ fn match_preview_panel(
         return;
     };
 
-    let replacement = search.replacement.clone();
     let idle = search.busy == Busy::Idle;
     ui.label(
         RichText::new(s.replace_selected_count(search.selected.len(), search.hits.len()))
@@ -764,8 +908,18 @@ fn match_preview_panel(
                     continue;
                 };
                 let checked = search.selected.contains(&global);
+                let location = format!("{}:{}", display_path(&path, folder), matched.line + 1);
+                let select_label = format!("{} {location}", s.replace_select);
                 ui.horizontal(|ui| {
                     let box_response = checkbox(ui, tokens, checked);
+                    box_response.widget_info(move || {
+                        WidgetInfo::selected(
+                            WidgetType::Checkbox,
+                            true,
+                            checked,
+                            select_label.clone(),
+                        )
+                    });
                     if box_response.clicked() && idle {
                         if checked {
                             search.selected.remove(&global);
@@ -774,13 +928,9 @@ fn match_preview_panel(
                         }
                     }
                     ui.label(
-                        RichText::new(format!(
-                            "{}:{}",
-                            display_path(&path, folder),
-                            matched.line + 1
-                        ))
-                        .font(FontId::proportional(typography.caption))
-                        .color(style::color(colors.text_tertiary)),
+                        RichText::new(&location)
+                            .font(FontId::proportional(typography.caption))
+                            .color(style::color(colors.text_tertiary)),
                     );
                 });
                 ui.indent(("replace preview line", global), |ui| {
@@ -794,8 +944,8 @@ fn match_preview_panel(
                         ))
                         .wrap(),
                     );
-                    let after = matched.after(&replacement);
-                    let new_end = matched.rel_start + replacement.len();
+                    let after = matched.after();
+                    let new_end = matched.rel_start + matched.replacement.len();
                     ui.add(
                         egui::Label::new(highlighted_job(
                             tokens,
@@ -848,12 +998,21 @@ fn replace_panel(
                     .filter(|index| search.selected.contains(index))
                     .count();
                 let all_chosen = chosen == indices.len();
+                let select_label = format!("{} {}", s.replace_select, display_path(path, folder));
                 let current = search
                     .selected_file
                     .as_deref()
                     .is_some_and(|selected| same_path(selected, path));
                 ui.horizontal(|ui| {
                     let box_response = checkbox(ui, tokens, all_chosen);
+                    box_response.widget_info(move || {
+                        WidgetInfo::selected(
+                            WidgetType::Checkbox,
+                            true,
+                            all_chosen,
+                            select_label.clone(),
+                        )
+                    });
                     if box_response.clicked() && search.busy == Busy::Idle {
                         for index in indices {
                             if all_chosen {
@@ -914,7 +1073,16 @@ fn replace_dialog(
 ) -> ReplaceDialogOutcome {
     let mut outcome = ReplaceDialogOutcome::default();
     let trimmed = search.query.trim().to_owned();
-    let results_current = !search.searching && search.searched.as_deref() == Some(trimmed.as_str());
+    let results_current = !search.searching
+        && search.searched.as_deref() == Some(trimmed.as_str())
+        && search.searched_options == Some(search.options);
+    let pattern_error = if trimmed.is_empty() {
+        None
+    } else {
+        replace::validate_pattern(&trimmed, &search.options)
+            .err()
+            .map(|error| error.to_string())
+    };
     let shown = overlay_dialog(
         ctx,
         tokens,
@@ -988,6 +1156,42 @@ fn replace_dialog(
                 replacement_field.request_focus();
             }
             ui.add_space(control.space_sm);
+            let options_changed = option_controls(
+                ui,
+                tokens,
+                s,
+                &mut search.options,
+                search.busy == Busy::Idle,
+            );
+            if options_changed {
+                search.searched = None;
+                search.searched_options = None;
+                search.hits.clear();
+                search.fingerprints.clear();
+                search.truncated = false;
+                search.selected.clear();
+                search.selected_file = None;
+                search.preview = None;
+                search.preview_cancel.store(true, Ordering::Relaxed);
+                search.preview_job = search.preview_job.wrapping_add(1);
+                if !trimmed.is_empty() && search.busy == Busy::Idle {
+                    outcome.run_search = true;
+                }
+            }
+            if let Some(detail) = &pattern_error {
+                let detail = detail.strip_prefix("invalid pattern: ").unwrap_or(detail);
+                ui.add_space(control.space_xs);
+                let response = ui.add(
+                    egui::Label::new(
+                        RichText::new(s.replace_pattern_error(detail))
+                            .font(FontId::proportional(typography.caption))
+                            .color(style::color(colors.error_text)),
+                    )
+                    .wrap(),
+                );
+                live_response(ui, response);
+            }
+            ui.add_space(control.space_sm);
             if let Some(index) = segmented(
                 ui,
                 tokens,
@@ -1044,8 +1248,10 @@ fn replace_dialog(
                         outcome.replace_all = true;
                     }
                 }
-                if !search.backups.is_empty()
-                    && style::secondary_button(ui, tokens, s.replace_undo, egui::Vec2::ZERO)
+                let undo_label = s.replace_undo_count(search.operations.len());
+                if !search.operations.is_empty()
+                    && style::secondary_button(ui, tokens, &undo_label, egui::Vec2::ZERO)
+                        .on_hover_text(s.replace_undo)
                         .clicked()
                     && idle
                 {
@@ -1064,12 +1270,23 @@ fn replace_dialog(
 }
 
 impl Shell {
+    /// Loads persisted undo operations the first time the dialog/search needs
+    /// them for the current folder.
+    pub(crate) fn ensure_operations_loaded(&mut self) {
+        if self.search.backups_dir.is_none() && self.search.busy == Busy::Idle {
+            let dir = backup_root(self.folder.as_deref());
+            self.search.operations = replace::load_operations(&dir);
+            self.search.backups_dir = Some(dir);
+        }
+    }
+
     /// Cancels any running search/preview and drops results from the old folder.
     pub(crate) fn reset_folder_search(&mut self) {
         self.search.cancel.store(true, Ordering::Relaxed);
         self.search.generation = self.search.generation.wrapping_add(1);
         self.search.searching = false;
         self.search.searched = None;
+        self.search.searched_options = None;
         self.search.hits.clear();
         self.search.fingerprints.clear();
         self.search.truncated = false;
@@ -1079,7 +1296,7 @@ impl Shell {
         self.search.preview_cancel.store(true, Ordering::Relaxed);
         self.search.preview_job = self.search.preview_job.wrapping_add(1);
         if self.search.busy == Busy::Idle {
-            self.search.backups.clear();
+            self.search.operations.clear();
             self.search.backups_dir = None;
             self.search.status = None;
             self.search.problems.clear();
@@ -1088,12 +1305,14 @@ impl Shell {
 
     /// Searches every Markdown/text file in the folder from a worker thread.
     pub(crate) fn run_search(&mut self) {
+        self.ensure_operations_loaded();
         self.search.cancel.store(true, Ordering::Relaxed);
         self.search.generation = self.search.generation.wrapping_add(1);
         self.search.hits.clear();
         self.search.fingerprints.clear();
         self.search.truncated = false;
         self.search.searched = None;
+        self.search.searched_options = None;
         self.search.searching = false;
         self.search.selected.clear();
         self.search.selected_file = None;
@@ -1107,6 +1326,13 @@ impl Shell {
         if trimmed.is_empty() {
             return;
         }
+        let options = self.search.options;
+        if replace::validate_pattern(&trimmed, &options).is_err() {
+            self.search.status = None;
+            self.search.problems.clear();
+            return;
+        }
+        let replacement = self.search.replacement.clone();
         let generation = self.search.generation;
         let cancel = Arc::new(AtomicBool::new(false));
         self.search.cancel = Arc::clone(&cancel);
@@ -1133,7 +1359,9 @@ impl Shell {
                         continue;
                     }
                     let remaining = SEARCH_HITS - hits.len();
-                    let Ok(Some(scan)) = replace::scan_file(&path, &trimmed, remaining) else {
+                    let Ok(Some(scan)) =
+                        replace::scan_file(&path, &trimmed, &replacement, &options, remaining)
+                    else {
                         continue;
                     };
                     if scan.matches.is_empty() {
@@ -1154,6 +1382,7 @@ impl Shell {
                     BackgroundResult::FolderReplaceSearch {
                         generation,
                         query: trimmed,
+                        options,
                         hits,
                         fingerprints,
                         truncated,
@@ -1171,15 +1400,17 @@ impl Shell {
         &mut self,
         generation: u64,
         query: String,
+        options: ReplaceOptions,
         hits: Vec<FolderHit>,
         fingerprints: Vec<(PathBuf, u128)>,
         truncated: bool,
     ) {
-        if generation != self.search.generation {
+        if generation != self.search.generation || options != self.search.options {
             return;
         }
         self.search.searching = false;
         self.search.searched = Some(query);
+        self.search.searched_options = Some(options);
         self.search.truncated = truncated;
         self.search.selected = (0..hits.len()).collect();
         self.search.hits = hits;
@@ -1211,6 +1442,12 @@ impl Shell {
         if self.search.mode != ReplaceMode::Replace || self.search.busy != Busy::Idle {
             return;
         }
+        let Some(options) = self.search.searched_options else {
+            return;
+        };
+        if options != self.search.options {
+            return;
+        }
         let Some(query) = self.search.searched.clone() else {
             return;
         };
@@ -1235,6 +1472,7 @@ impl Shell {
             return;
         };
         let job = self.search.preview_job;
+        let replacement = self.search.replacement.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         self.search.preview_cancel = Arc::clone(&cancel);
         self.search.preview = Some(FolderPreview {
@@ -1248,7 +1486,8 @@ impl Shell {
         let spawned = thread::Builder::new()
             .name("sodamd-folder-preview".into())
             .spawn(move || {
-                let outcome = match replace::scan_file(&file, &query, limit) {
+                let outcome = match replace::scan_file(&file, &query, &replacement, &options, limit)
+                {
                     Ok(Some(scan)) if scan.fingerprint == expected => PreviewOutcome {
                         job,
                         file,
@@ -1306,9 +1545,16 @@ impl Shell {
         if self.search.busy != Busy::Idle || self.search.searching {
             return;
         }
+        self.ensure_operations_loaded();
         let Some(query) = self.search.searched.clone() else {
             return;
         };
+        let Some(options) = self.search.searched_options else {
+            return;
+        };
+        if options != self.search.options || replace::validate_pattern(&query, &options).is_err() {
+            return;
+        }
         if query != self.search.query.trim() || self.search.hits.is_empty() {
             return;
         }
@@ -1337,7 +1583,12 @@ impl Shell {
         self.search.busy = Busy::Replacing;
         self.search.status = None;
         self.search.problems.clear();
-        let backup_dir = backup_root();
+        let backup_dir = self
+            .search
+            .backups_dir
+            .clone()
+            .unwrap_or_else(|| backup_root(self.folder.as_deref()));
+        let operation_id = replace::new_operation_id();
         let hits = self.search.hits.clone();
         let fingerprints = self.search.fingerprints.clone();
         let replacement = self.search.replacement.clone();
@@ -1355,6 +1606,8 @@ impl Shell {
                     fingerprints,
                     dirty,
                     backup_dir,
+                    options,
+                    operation_id,
                 });
                 send_result(&tx, &wake, BackgroundResult::FolderReplaceApplied(outcome));
             });
@@ -1366,21 +1619,28 @@ impl Shell {
 
     /// Restores the backups written by the latest replacement.
     pub(crate) fn start_undo(&mut self) {
-        if self.search.busy != Busy::Idle || self.search.backups.is_empty() {
+        if self.search.busy != Busy::Idle || self.search.operations.is_empty() {
             return;
         }
+        let Some(operation) = self.search.operations.last().cloned() else {
+            return;
+        };
+        let backup_dir = self
+            .search
+            .backups_dir
+            .clone()
+            .unwrap_or_else(|| backup_root(self.folder.as_deref()));
         let job = self.search.job.wrapping_add(1);
         self.search.job = job;
         self.search.busy = Busy::Undoing;
         self.search.status = None;
         self.search.problems.clear();
-        let entries = self.search.backups.clone();
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let spawned = thread::Builder::new()
             .name("sodamd-folder-undo".into())
             .spawn(move || {
-                let outcome = run_undo(job, entries);
+                let outcome = run_undo(job, operation, backup_dir);
                 send_result(&tx, &wake, BackgroundResult::FolderReplaceUndone(outcome));
             });
         if let Err(error) = spawned {
@@ -1407,7 +1667,7 @@ impl Shell {
             )
         });
         self.search.problems = outcome.problems;
-        self.search.backups = outcome.backups;
+        self.search.operations = outcome.operations;
         self.search.backups_dir = Some(outcome.backup_dir);
         for (path, _) in outcome.replaced {
             self.search.refresh_paths.push(path);
@@ -1421,12 +1681,14 @@ impl Shell {
             return;
         }
         self.search.busy = Busy::Idle;
-        self.search.backups = outcome.remaining_backups;
+        self.search.operations = outcome.operations;
+        self.search.backups_dir = Some(outcome.backup_dir);
         self.search.problems = outcome.problems;
-        self.search.status = Some(strings(self.lang).replace_undo_done(
-            outcome.restored,
-            outcome.skipped,
-            outcome.failed,
+        let s = strings(self.lang);
+        self.search.status = Some(format!(
+            "{} {}",
+            s.replace_undo_done(outcome.restored, outcome.skipped, outcome.failed),
+            s.replace_undo_steps_left(self.search.operations.len())
         ));
         for path in outcome.restored_paths {
             self.search.refresh_paths.push(path);
@@ -1462,6 +1724,7 @@ impl Shell {
         if !self.search.open {
             return;
         }
+        self.ensure_operations_loaded();
         let s = strings(self.lang);
         let folder = self.folder.clone();
         let focus = std::mem::take(&mut self.search.focus);
