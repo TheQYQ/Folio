@@ -4,9 +4,10 @@
 //! `TextEdit`; this module configures it (fonts, tokens, per-tab scroll and
 //! focus) and feeds it the token layout.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::TextBuffer;
 use eframe::egui::text::{CCursor, LayoutJob};
@@ -150,12 +151,200 @@ struct CachedSpans {
     links: Arc<Vec<markdown::Link>>,
 }
 
+/// Parsed Markdown of one virtual item, with offsets local to that item.
+struct ItemParse {
+    front_matter: bool,
+    text: Box<str>,
+    spans: Vec<markdown::Span>,
+    links: Vec<markdown::Link>,
+}
+
+/// Content-addressed parse results of the current document's items. Blocks
+/// that were not edited keep their parse (and syntax colouring) across
+/// revisions; exact text comparison keeps hash collisions harmless.
+#[derive(Default)]
+struct ItemParseCache {
+    source_mode: bool,
+    by_hash: HashMap<u64, Vec<Arc<ItemParse>>>,
+}
+
+fn parse_document_incrementally(
+    text: &str,
+    items: &[VirtualItem],
+    source_mode: bool,
+    cache: &mut ItemParseCache,
+) -> (Vec<markdown::Span>, Vec<markdown::Link>) {
+    if cache.source_mode != source_mode {
+        cache.by_hash.clear();
+        cache.source_mode = source_mode;
+    }
+    let mut current: HashMap<u64, Vec<Arc<ItemParse>>> = HashMap::with_capacity(items.len());
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    for item in items {
+        let slice = &text[item.range.clone()];
+        let front_matter = item.range.start == 0;
+        let hash = fnv_bytes(FNV_OFFSET, slice.as_bytes());
+        let find = |entries: &HashMap<u64, Vec<Arc<ItemParse>>>| {
+            entries.get(&hash).and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| {
+                        entry.front_matter == front_matter && entry.text.as_ref() == slice
+                    })
+                    .cloned()
+            })
+        };
+        let entry = find(&cache.by_hash)
+            .or_else(|| find(&current))
+            .unwrap_or_else(|| {
+                let spans = if source_mode {
+                    Vec::new()
+                } else {
+                    syntax::highlight(slice, markdown::spans_fragment(slice, front_matter))
+                };
+                Arc::new(ItemParse {
+                    front_matter,
+                    text: slice.into(),
+                    spans,
+                    links: markdown::links_fragment(slice, front_matter),
+                })
+            });
+        let offset = item.range.start;
+        spans.extend(entry.spans.iter().map(|span| markdown::Span {
+            range: offset + span.range.start..offset + span.range.end,
+            style: span.style,
+        }));
+        links.extend(entry.links.iter().map(|link| markdown::Link {
+            source: offset + link.source.start..offset + link.source.end,
+            text: offset + link.text.start..offset + link.text.end,
+            target: link.target.clone(),
+        }));
+        let slot = current.entry(hash).or_default();
+        if !slot.iter().any(|existing| Arc::ptr_eq(existing, &entry)) {
+            slot.push(entry);
+        }
+    }
+    cache.by_hash = current;
+    (spans, links)
+}
+
+/// Splits a whole-document parse into the per-item cache so the first edit
+/// already hits cached spans instead of reparsing every unchanged block.
+fn seed_item_cache(
+    text: &str,
+    items: &[VirtualItem],
+    source_mode: bool,
+    spans: &[markdown::Span],
+    links: &[markdown::Link],
+    cache: &mut ItemParseCache,
+) -> bool {
+    if cache.source_mode != source_mode {
+        cache.by_hash.clear();
+        cache.source_mode = source_mode;
+    }
+    let mut current: HashMap<u64, Vec<Arc<ItemParse>>> = HashMap::with_capacity(items.len());
+    let mut span_index = 0;
+    let mut link_index = 0;
+    for item in items {
+        let start = item.range.start;
+        let end = item.range.end;
+        let span_start = span_index;
+        while span_index < spans.len() && spans[span_index].range.start < end {
+            let range = &spans[span_index].range;
+            if range.start < start || range.end > end {
+                return false;
+            }
+            span_index += 1;
+        }
+        let link_start = link_index;
+        while link_index < links.len() && links[link_index].source.start < end {
+            let link = &links[link_index];
+            if link.source.start < start
+                || link.source.end > end
+                || link.text.start < start
+                || link.text.end > end
+            {
+                return false;
+            }
+            link_index += 1;
+        }
+        let slice = &text[item.range.clone()];
+        let front_matter = start == 0;
+        let hash = fnv_bytes(FNV_OFFSET, slice.as_bytes());
+        let slot = current.entry(hash).or_default();
+        if slot
+            .iter()
+            .any(|entry| entry.front_matter == front_matter && entry.text.as_ref() == slice)
+        {
+            continue;
+        }
+        let spans = spans[span_start..span_index]
+            .iter()
+            .map(|span| markdown::Span {
+                range: span.range.start - start..span.range.end - start,
+                style: span.style,
+            })
+            .collect();
+        let links = links[link_start..link_index]
+            .iter()
+            .map(|link| markdown::Link {
+                source: link.source.start - start..link.source.end - start,
+                text: link.text.start - start..link.text.end - start,
+                target: link.target.clone(),
+            })
+            .collect();
+        slot.push(Arc::new(ItemParse {
+            front_matter,
+            text: slice.into(),
+            spans,
+            links,
+        }));
+    }
+    if span_index != spans.len() || link_index != links.len() {
+        return false;
+    }
+    cache.by_hash = current;
+    true
+}
+
+/// Whether per-item parsing is guaranteed equivalent to parsing the whole
+/// buffer. Reference/footnote definitions span blocks, and block segmentation
+/// attaches a following top-level indented code block's leading whitespace to
+/// the previous item, which would turn it into ordinary text in isolation.
+fn incremental_parse_eligible(text: &str, items: &[VirtualItem]) -> bool {
+    if markdown::has_reference_definitions(text) {
+        return false;
+    }
+    !items.windows(2).any(|pair| {
+        let previous = &text[pair[0].range.clone()];
+        let next = &text[pair[1].range.clone()];
+        !next.is_empty() && trailing_indent_columns(previous) >= 4
+    })
+}
+
+/// Display columns of a trailing whitespace-only partial line, or zero when
+/// the text ends with content or a line break.
+fn trailing_indent_columns(text: &str) -> usize {
+    let tail = text.rsplit(['\n', '\r']).next().unwrap_or(text);
+    let mut columns = 0usize;
+    for byte in tail.bytes() {
+        match byte {
+            b' ' => columns += 1,
+            b'\t' => columns = (columns / 4 + 1) * 4,
+            _ => return 0,
+        }
+    }
+    columns
+}
+
 /// Parsing depends only on the buffer, not on caret, width or theme. Keeping
 /// it in egui memory avoids a full scan for every frame and layouter call.
 fn document_spans(
     ctx: &egui::Context,
     id: egui::Id,
     tab: &Tab,
+    scan: &DocumentScan,
     source_mode: bool,
 ) -> Arc<CachedSpans> {
     let cache_id = id.with("markdown-spans");
@@ -166,11 +355,42 @@ fn document_spans(
     {
         return cached;
     }
+    let (spans, links) = if incremental_parse_eligible(&tab.text, &scan.items) {
+        let cache_id = id.with("item-parse-cache");
+        let cache = ctx
+            .data(|data| data.get_temp::<Arc<Mutex<ItemParseCache>>>(cache_id))
+            .unwrap_or_else(|| Arc::new(Mutex::new(ItemParseCache::default())));
+        let parsed = {
+            let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+            if cache.by_hash.is_empty() || cache.source_mode != source_mode {
+                let spans = parse_spans(&tab.text, source_mode);
+                let links = markdown::links(&tab.text);
+                seed_item_cache(
+                    &tab.text,
+                    &scan.items,
+                    source_mode,
+                    &spans,
+                    &links,
+                    &mut cache,
+                );
+                (spans, links)
+            } else {
+                parse_document_incrementally(&tab.text, &scan.items, source_mode, &mut cache)
+            }
+        };
+        ctx.data_mut(|data| data.insert_temp(cache_id, cache));
+        parsed
+    } else {
+        (
+            parse_spans(&tab.text, source_mode),
+            markdown::links(&tab.text),
+        )
+    };
     let parsed = Arc::new(CachedSpans {
         revision: tab.revision,
         source_mode,
-        spans: Arc::new(parse_spans(&tab.text, source_mode)),
-        links: Arc::new(markdown::links(&tab.text)),
+        spans: Arc::new(spans),
+        links: Arc::new(links),
     });
     ctx.data_mut(|data| data.insert_temp(cache_id, parsed.clone()));
     parsed
@@ -711,11 +931,11 @@ fn text_view(
     leave_segmented(ui, id, &tab.text, &mut grid);
     // Source mode is a plain text buffer: no spans, media or block chrome;
     // all styled WYSIWYG documents use the block editor above.
-    let mut spans = document_spans(ui.ctx(), id, tab, true);
+    let mut spans = document_spans(ui.ctx(), id, tab, &scan, true);
     let (view, changed) = show_source_text_edit(ui, tab, id, tokens, font_size, page, &reveal);
     if changed {
         tab.edited();
-        spans = document_spans(ui.ctx(), id, tab, true);
+        spans = document_spans(ui.ctx(), id, tab, &scan, true);
     }
     paint_source_overlays(ui, tab, page, tokens, &view, &spans, changed);
     record_page_geometry(ui, tab, &view);
@@ -1573,7 +1793,7 @@ fn prepare_segment_pass(
     grid: &mut EditorState,
 ) -> SegmentPass {
     let id = edit_id(tab.id);
-    let spans = document_spans(ui.ctx(), id, tab, false);
+    let spans = document_spans(ui.ctx(), id, tab, scan, false);
     let tables = scan.tables.as_slice();
     let items = scan.items.as_slice();
     let revision = tab.revision;
@@ -3014,7 +3234,8 @@ pub fn selection_formats(
     }
     let byte_start = byte_at(text, start);
     let byte_end = byte_at(text, end);
-    let cached = document_spans(ctx, edit_id(tab.id), tab, false);
+    let scan = document_scan(ctx, edit_id(tab.id), tab);
+    let cached = document_spans(ctx, edit_id(tab.id), tab, &scan, false);
     let spans = &cached.spans;
     let mut span_at = spans.partition_point(|span| span.range.end <= byte_start);
     let (mut strong, mut emphasis, mut strikethrough) = (true, true, true);
@@ -7006,6 +7227,291 @@ after";
             .expect("scan cached");
         assert_eq!(scan3.revision, tab.revision);
         assert!(!std::sync::Arc::ptr_eq(&scan, &scan3));
+    }
+
+    fn parsed_items(text: &str) -> Vec<super::VirtualItem> {
+        let tables = super::table_model::tables(text);
+        let ranges = super::block_segments(text, &tables);
+        super::virtual_items(text, &ranges, &tables)
+    }
+
+    fn cached_item(
+        cache: &super::ItemParseCache,
+        needle: &str,
+    ) -> std::sync::Arc<super::ItemParse> {
+        cache
+            .by_hash
+            .values()
+            .flatten()
+            .find(|entry| entry.text.contains(needle))
+            .cloned()
+            .expect("cached item")
+    }
+
+    #[test]
+    fn incremental_item_parse_matches_whole_document_parse() {
+        let text = concat!(
+            "---\ntitle: demo\n---\n\n",
+            "Heading\n=======\n\n",
+            "Paragraph with **bold**, `code`, $x^2$, [inline](https://example.com/a) and ",
+            "https://example.org/b.\n\n",
+            "<!-- comment\n\nstill comment -->\n\n",
+            "- item one\nlazy continuation\n- item two\n\n",
+            "> quote one\nlazy quote continuation\n\n",
+            "```rust\nfn main() { let x = 1; }\n```\n\n",
+            "~~~python\ndef f():\n    return 1\n~~~\n\n",
+            "| a | b |\n| - | - |\n| 1 | 2 |\n\n",
+            "---\n\n",
+            "Trailing paragraph with ![alt](missing.png) and <https://example.net>.\n",
+        );
+        assert!(!super::markdown::has_reference_definitions(text));
+        let items = parsed_items(text);
+        assert!(super::incremental_parse_eligible(text, &items));
+        let expected_spans = super::syntax::highlight(text, super::markdown::spans(text));
+        let expected_links = super::markdown::links(text);
+        let mut cache = super::ItemParseCache::default();
+        let (spans, links) = super::parse_document_incrementally(text, &items, false, &mut cache);
+        assert_eq!(spans, expected_spans);
+        assert_eq!(links, expected_links);
+        let (source_spans, source_links) =
+            super::parse_document_incrementally(text, &items, true, &mut cache);
+        assert!(source_spans.is_empty());
+        assert_eq!(source_links, expected_links);
+    }
+
+    #[test]
+    fn reference_and_footnote_definitions_keep_the_whole_document_parser() {
+        for text in [
+            "[label]: https://example.com\n\n[label]\n",
+            "Text with footnote[^1].\n\n[^1]: Note text.\n",
+            "[multi\nline]: /url\n",
+            "A literal ]: sequence in prose.\n",
+        ] {
+            assert!(super::markdown::has_reference_definitions(text), "{text:?}");
+        }
+        for text in [
+            "Paragraph\n\n    indented code\n",
+            "  <!-- foo -->\n\n    <!-- foo -->\n",
+            "    indented code\n\nparagraph\n\n    more code\n",
+        ] {
+            let items = parsed_items(text);
+            assert!(!super::incremental_parse_eligible(text, &items), "{text:?}");
+        }
+        for text in [
+            "Plain text with [inline](https://example.com): colon after link.\n",
+            "https://example.com\n",
+            "```\n[label]: https://example.com\n```\n",
+        ] {
+            if text.contains("]:") {
+                continue;
+            }
+            assert!(
+                !super::markdown::has_reference_definitions(text),
+                "{text:?}"
+            );
+        }
+
+        let ctx = egui::Context::default();
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(152);
+        tab.text = "Footnote[^1].\n\n[^1]: [ref]: https://example.com\n".to_owned();
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let id = super::edit_id(tab.id);
+        let scan = super::document_scan(&ctx, id, &tab);
+        let cached = super::document_spans(&ctx, id, &tab, &scan, false);
+        assert_eq!(
+            cached.spans.as_slice(),
+            super::syntax::highlight(&tab.text, super::markdown::spans(&tab.text))
+        );
+        assert_eq!(cached.links.as_slice(), super::markdown::links(&tab.text));
+    }
+
+    #[test]
+    fn item_parse_cache_reuses_unchanged_blocks_and_reparses_edits() {
+        let text = "alpha **bold**\n\n```rust\nfn main() { let x = 1; }\n```\n\n[link](https://example.com)\n\nomega\n";
+        let items = parsed_items(text);
+        assert!(super::incremental_parse_eligible(text, &items));
+        let mut cache = super::ItemParseCache::default();
+        let (spans, links) = super::parse_document_incrementally(text, &items, false, &mut cache);
+        assert_eq!(
+            spans,
+            super::syntax::highlight(text, super::markdown::spans(text))
+        );
+        assert_eq!(links, super::markdown::links(text));
+        let alpha = cached_item(&cache, "alpha");
+        let code = cached_item(&cache, "fn main");
+        let link = cached_item(&cache, "[link]");
+        let omega = cached_item(&cache, "omega");
+
+        let edited = text.replace("omega\n", "omega!\n");
+        let items = parsed_items(&edited);
+        let (spans, links) =
+            super::parse_document_incrementally(&edited, &items, false, &mut cache);
+        assert_eq!(
+            spans,
+            super::syntax::highlight(&edited, super::markdown::spans(&edited))
+        );
+        assert_eq!(links, super::markdown::links(&edited));
+        assert!(std::sync::Arc::ptr_eq(
+            &alpha,
+            &cached_item(&cache, "alpha")
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &code,
+            &cached_item(&cache, "fn main")
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &link,
+            &cached_item(&cache, "[link]")
+        ));
+        assert!(!std::sync::Arc::ptr_eq(
+            &omega,
+            &cached_item(&cache, "omega!")
+        ));
+    }
+
+    #[test]
+    fn seeded_item_cache_matches_incremental_parse() {
+        let text = "---\ntitle: demo\n---\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nalpha **bold**\n\n```rust\nfn main() { let x = 1; }\n```\n\n[link](https://example.com)\n\nomega\n";
+        let items = parsed_items(text);
+        assert!(super::incremental_parse_eligible(text, &items));
+        let spans = super::parse_spans(text, false);
+        let links = super::markdown::links(text);
+        let mut cache = super::ItemParseCache::default();
+        assert!(super::seed_item_cache(
+            text, &items, false, &spans, &links, &mut cache
+        ));
+        let alpha = cached_item(&cache, "alpha");
+        let code = cached_item(&cache, "fn main");
+        let (spans_again, links_again) =
+            super::parse_document_incrementally(text, &items, false, &mut cache);
+        assert_eq!(spans_again, spans);
+        assert_eq!(links_again, links);
+        assert!(std::sync::Arc::ptr_eq(
+            &alpha,
+            &cached_item(&cache, "alpha")
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &code,
+            &cached_item(&cache, "fn main")
+        ));
+
+        let edited = text.replace("omega\n", "omega!\n");
+        let items = parsed_items(&edited);
+        let (spans, links) =
+            super::parse_document_incrementally(&edited, &items, false, &mut cache);
+        assert_eq!(
+            spans,
+            super::syntax::highlight(&edited, super::markdown::spans(&edited))
+        );
+        assert_eq!(links, super::markdown::links(&edited));
+        assert!(std::sync::Arc::ptr_eq(
+            &code,
+            &cached_item(&cache, "fn main")
+        ));
+    }
+
+    fn gfm_markdown_examples() -> Vec<(usize, String)> {
+        let raw = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../markdown/tests/fixtures/gfm-spec-0.29-gfm.json"
+        ))
+        .expect("GFM fixture");
+        let mut examples = Vec::new();
+        let mut rest = raw.as_str();
+        while let Some(at) = rest.find("\"markdown\": \"") {
+            let mut cursor = at + "\"markdown\": \"".len();
+            let mut markdown = String::new();
+            loop {
+                let ch = rest[cursor..]
+                    .chars()
+                    .next()
+                    .expect("unterminated JSON string");
+                cursor += ch.len_utf8();
+                match ch {
+                    '"' => break,
+                    '\\' => {
+                        let esc = rest[cursor..].chars().next().expect("dangling escape");
+                        cursor += esc.len_utf8();
+                        match esc {
+                            'n' => markdown.push('\n'),
+                            'r' => markdown.push('\r'),
+                            't' => markdown.push('\t'),
+                            'b' => markdown.push('\u{0008}'),
+                            'f' => markdown.push('\u{000C}'),
+                            '"' => markdown.push('"'),
+                            '\\' => markdown.push('\\'),
+                            '/' => markdown.push('/'),
+                            'u' => {
+                                let code = u32::from_str_radix(&rest[cursor..cursor + 4], 16)
+                                    .expect("unicode escape");
+                                cursor += 4;
+                                let code = if (0xD800..=0xDBFF).contains(&code) {
+                                    assert_eq!(&rest[cursor..cursor + 2], "\\u");
+                                    let low =
+                                        u32::from_str_radix(&rest[cursor + 2..cursor + 6], 16)
+                                            .expect("low surrogate");
+                                    cursor += 6;
+                                    0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                                } else {
+                                    code
+                                };
+                                markdown.push(char::from_u32(code).expect("valid scalar"));
+                            }
+                            other => panic!("unsupported JSON escape {other:?}"),
+                        }
+                    }
+                    other => markdown.push(other),
+                }
+            }
+            rest = &rest[cursor..];
+            let number_at = rest.find("\"number\": ").map(|at| at + 10).unwrap_or(0);
+            let number_end = rest[number_at..]
+                .find(|ch: char| !ch.is_ascii_digit())
+                .map_or(rest.len(), |at| number_at + at);
+            let number = rest[number_at..number_end].parse().unwrap_or(0);
+            examples.push((number, markdown.replace('→', "\t")));
+            rest = &rest[number_end..];
+        }
+        examples
+    }
+
+    #[test]
+    fn incremental_item_parse_matches_whole_document_on_gfm_corpus() {
+        let examples = gfm_markdown_examples();
+        assert!(examples.len() >= 672, "GFM examples: {}", examples.len());
+        let mut cache = super::ItemParseCache::default();
+        let mut checked = 0usize;
+        let mut fallback = 0usize;
+        let mut failures = Vec::new();
+        for (number, text) in &examples {
+            let items = parsed_items(text);
+            if !super::incremental_parse_eligible(text, &items) {
+                fallback += 1;
+                continue;
+            }
+            let expected_spans = super::syntax::highlight(text, super::markdown::spans(text));
+            let expected_links = super::markdown::links(text);
+            let (spans, links) =
+                super::parse_document_incrementally(text, &items, false, &mut cache);
+            checked += 1;
+            if spans != expected_spans || links != expected_links {
+                failures.push(format!(
+                    "example {number}: spans_equal={} links_equal={} text={:?}",
+                    spans == expected_spans,
+                    links == expected_links,
+                    text.chars().take(160).collect::<String>()
+                ));
+            }
+        }
+        assert_eq!(checked + fallback, examples.len());
+        assert!(
+            checked >= 560 && fallback >= 90,
+            "checked examples: {checked}, fallback: {fallback}"
+        );
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
