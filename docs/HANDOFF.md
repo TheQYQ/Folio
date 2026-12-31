@@ -1,14 +1,22 @@
 # SodaMD Rust 重写 — 交接文档
 
-> **日期**：2026-12-28
+> **日期**：2026-12-31
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（747 项测试通过、12 项忽略）。
+> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（749 项测试通过、12 项忽略）。
 > **一致性基线**：GFM HTML 导出 672/672 = 100%（断言下限 672，只升不降）；块树往返 672/672 = 100%。
+> **下一次发布**：待决定（版本号、范围与时间由维护者确定；发布流程见第二节）。
 
 ---
 
-## 近期变更（2026-12-20 → 2026-12-28）
+## 近期变更（2026-12-20 → 2026-12-31）
+
+- **2026-12-28 → 2026-12-31：可维护性观测与模块化重构批次。**
+  - **观测设施**：`.maintainability/collect_mi.py`（仅 Python 标准库）向 `observations.jsonl` 追加观测并生成 `MI_REPORT.md`；流程交接见 2026-12-30 的 [HANDOFF_MAINTAINABILITY.md](HANDOFF_MAINTAINABILITY.md)。截至 2026-12-31 共 86 条观测：project MI 从 39.40 升至 46.25（最近三条 46.21 → 46.21 → 46.25），行覆盖率 83.07%，红模块 0、crate 依赖环 0，决策 `MODULARIZE_AND_DEVELOP`。
+  - **等行为重构**：2026-12-28 至 2026-12-31 共 83 个 `refactor(...)` 提交（命令、编辑器、菜单、外壳、导出、数学公式与文件系统等模块的拆分/搬移），期间持续追加观测记录，共 86 条 `observations.jsonl`；公共 API 与行为不变。2026-12-30 增补菜单栏与 Edit 菜单渲染测试（`6e92ce1`）。
+  - **文件监听修复**：`1254621` 让 `FileWatcher::drop` 对父目录与目标路径调用 `unwatch`，同步释放句柄；否则 Windows 上 notify 后端只在 drop 时通知服务线程停止，句柄可能短暂存活，紧接着重命名/删除被监听文件会因共享冲突失败。
+  - **依赖审计配置**：`fd26af9` 在 `.cargo/audit.toml` 与 `deny.toml` 登记 `RUSTSEC-2026-0740`（zbus 4.4.0）和 `RUSTSEC-2026-0741`（zvariant 4.2.0）忽略项并写明原因：两者均经 `accesskit_unix` / `atspi-common` 仅进入 Linux 依赖图，修复版本需要升级 egui/accesskit 栈。
+  - **验证（2026-12-31，`bb1fd13`）**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（749 通过、12 忽略）、`cargo build --workspace` 全部退出 0。
 
 - **2026-12-28：软件渲染（WARP/QXL 云桌面）空闲 CPU 修复。**
   - **问题**：在无硬件 D3D12 适配器的 Windows 云桌面（本机 RuiJie QXL，wgpu 只枚举到 `Microsoft Basic Render Driver` CPU 适配器）上，光标闪烁的 `request_repaint_after` 使编辑器聚焦后每 0.5s 重绘整窗；WARP 下每次重绘约 100–180ms CPU，空闲 CPU 达 600–1000ms/s，滚动/缩放堆积帧队列而卡顿。
@@ -422,7 +430,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（695 通过、6 忽略）
+**测试**：`cargo test --workspace` 全绿（749 通过、12 忽略，2026-12-31 复核）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
@@ -431,7 +439,7 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（2026-12-27）**：`v0.5.1` 已发布（PR #270 合并入 `main` 后由标签触发 Release）。下次发布前仍需提升 workspace 版本、把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，并把提交经 PR 合入 `main` 后推送对应标签。
+**发布注意（2026-12-31 复核）**：`v0.5.1` 已发布（PR #270 合并入 `main` 后由标签触发 Release）；`[Unreleased]` 已累积 TeX Live 集成、软件渲染空闲 CPU 修复与 2026-12-28 → 2026-12-31 维护批次。**下一次发布的版本号、范围与时间待决定**；发布前仍需提升 workspace 版本、把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，并把提交经 PR 合入 `main` 后推送对应标签。
 
 ---
 
@@ -451,7 +459,8 @@ SodaMD/
 │   ├── fs/              # 编码探测 + 原子写 + 文件监听
 │   ├── theme/           # 设计 token Tokens + 主题模型 + build.rs 只从编辑器主题 CSS 生成 32 个预设
 │   └── config/          # 设置持久化
-├── docs/                # README.md（索引）+ HANDOFF.md（本文件）+ HANDOFF_PROMPT.md + plans/（CI/CD 设计/实施计划）+ samples/
+├── docs/                # README.md（索引）+ HANDOFF.md（本文件）+ HANDOFF_PROMPT.md + HANDOFF_MAINTAINABILITY.md + plans/ + benchmarks/ + samples/
+├── .maintainability/    # collect_mi.py（纯标准库）+ observations.jsonl + MI_REPORT.md
 └── .github/             # CI、issue 表单、PR 模板
 ```
 
@@ -473,7 +482,7 @@ SodaMD/
 - ℹ️ **块树不是编辑器的运行时模型**：它只支撑上面的一致性语料（`crates/markdown/tests/conformance.rs` 是 `parse`/`serialize` 的唯一调用方）。
   编辑器运行时以 `Tab.text` 为唯一真源，经 `editor::markdown::spans`（pulldown-cmark 的字节区间 + 样式标志）进入排版；app 侧只从 `document` 取 `history` 与 `outline`。
 - ✅ GFM HTML 导出：表格对齐与 thead/tbody、任务列表复选框、引用与 alert 转义、自动链接字面量与内联 HTML tagfilter；
-  一致性 664/672 = 98.81%（断言下限 664，只升不降）
+  一致性 672/672 = 100%（断言下限 672，只升不降）
 
 ### WYSIWYG 渲染与导出（`crates/app/src/bin/sodamd/editor/`）
 - ✅ Markdown 语义着色与定界符隐藏（标题/列表/引用/代码块/表格/图片/脚注/front matter 排版；光标行恢复原文）
@@ -538,6 +547,7 @@ SodaMD/
 - **分段视图其它已知项**：查找高亮、图片/公式与虚拟 item 已按 revision 缓存；可见单元格的 `cell_text` 解析结果现在按单元格 widget id 缓存并在 `clear`/`reset` 时释放。
 - **窗口**：Windows 上的原生缩放边框、标题栏（Aero Snap）与 DWM 阴影由 `chrome.rs` 的 Win32 子类提供；`WM_NCHITTEST` 命中结果与拖到屏幕左缘吸附（computer-use，2026-12-27）均已实机验证；DWM 阴影未做截图量化门禁。非 Windows 平台仍走 egui 自绘的拖动与缩放兜底。
 - **性能与虚拟化范围**：所有非 source 文档都走块视图与视口虚拟化；2026-12-27 的 5MB release 复测（49/49 样本有效）启动 942–962 ms、settle 工作集约 119–120 MiB、关闭 104–112 ms，性能 gate 全部达标（报告见 [块视图关闭延迟修复与 5MB gate 复测](benchmarks/2026-12-27-block-view-close-fix.md)）。输入延迟/连续滚动帧时间可运行忽略型基准 `bench_plain_editing_frames`（CPU 侧代理，方法与限制见 [scripts/bench/README.md](../scripts/bench/README.md)）；未设 CI 墙钟门槛，也未做 GPU 合成/真实输入延迟测量。旧的 debug/release 基线仅作历史对照。
+- **软件渲染降级动效**：wgpu 只枚举到 CPU 适配器（如 WARP/QXL 云桌面）时，为把聚焦空闲 CPU 从 600–1000 ms/s 降到 0，应用会关闭光标闪烁、egui 过渡动画与逐像素 dithering；这是有意的可用性取舍，硬件 GPU 路径保持完整动效。WARP 下单帧滚动/缩放填充耗时仍与面积相关（约 220 ms，见 2026-12-28 条目），无法在代码层消除。
 - **重启/会话持久化**：未单独在干净 VM 重启后做持久化验证，按已接受风险处理：安装包是标准 Inno Setup 文件复制 + HKCU 文件关联，无服务/驱动/开机启动项，重启持久性由文件系统保证。正常退出只保存窗口尺寸与已保存文件路径（`open_session`），不保存未命名标签、标签顺序、光标/滚动位置；崩溃或强杀跳过正常退出，仅周期性恢复快照覆盖未保存缓冲区。可选真机冒烟：在已安装的 Windows PC 上安装 → 重启 → 从开始菜单/双击 `.md` 启动 → 卸载。
 - **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。
 
@@ -577,6 +587,8 @@ SodaMD/
 2. **数学与 LaTeX/TeX Live**：Markdown 公式已支持本机 TeX Live 优先 + 内置子集回退，`.tex` 文档可完整编译并在系统 PDF 查看器预览；DVI 公式管线不支持 XeLaTeX/LuaLaTeX 专属导言区，公式为位图缓存。后续可在不破坏「解析不了就保留源码」与异步回退约定的前提下评估矢量/应用内 PDF 预览；TeX Live 相关限制与缓存位置见第五节。
 3. **编辑体验**：真实微软拼音 IME 已做实机回归；表格单元格内部的悬挂缩进仍受独立 widget 限制；
    极端宽度下单个超宽字形只能依赖控件裁剪。输入/滚动性能可按 `scripts/bench/README.md` 的基准方法复测。
+4. **可维护性观测与模块化重构**：按 [HANDOFF_MAINTAINABILITY.md](HANDOFF_MAINTAINABILITY.md) 的流程，从 `.maintainability/observations.jsonl` 最新记录的 `lowest_functions` 选取低 MI 函数做小步等行为拆分，每次提交后追加观测并复核行覆盖率；截至 2026-12-31 共 86 条观测，project MI 46.25，行覆盖率 83.07%。
+5. **下一次发布**：版本号、范围与时间**待决定**（workspace 版本仍为 0.5.1）；决定发布时再整理 `CHANGELOG.md` 的 `[Unreleased]`、提升版本号，并按第二节流程经 PR 合入 `main` 后打 tag。
 
 **Windows 安装包**（`packaging/windows/SodaMD.iss` 是 Inno Setup 脚本）
 
