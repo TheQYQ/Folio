@@ -51,9 +51,10 @@ use i18n::{Lang, strings};
 use menus::{menu_item, menu_separator};
 use tabs::{Tab, TreeEntry};
 use widgets::{
-    TextInputOptions, dialog_copy, document_tab, icon_button, kbd, modal_backdrop, outline_row,
+    TextInputOptions, announce, dialog_copy, document_tab, focus_scope_begin, focus_scope_end,
+    focus_scope_release, icon_button, kbd, labeled_text_input, modal_backdrop, outline_row,
     overlay_header, overlay_title, page_column, page_width, palette_row, segmented_compact,
-    text_input, tree_row, vertical_rule, window_buttons,
+    set_accessible_name, trap_foreground_focus, tree_row, vertical_rule, window_buttons,
 };
 
 /// Hits the folder-wide search stops at.
@@ -836,7 +837,7 @@ fn find_bar_replace_row(
     ui.add_space(control.space_sm);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = control.space_sm;
-        text_input(
+        labeled_text_input(
             ui,
             tokens,
             replacement,
@@ -847,17 +848,26 @@ fn find_bar_replace_row(
                 font_size: tokens.typography.ui,
                 leading: None,
             },
+            s.replace,
         );
-        if ui
-            .add_enabled(
-                has,
+        if has {
+            if style::ghost_button(
+                ui,
+                tokens,
+                s.replace,
+                egui::vec2(0.0, control.button_height),
+            )
+            .clicked()
+            {
+                actions.once = true;
+            }
+        } else {
+            ui.add_enabled(
+                false,
                 egui::Button::new(s.replace)
                     .frame(false)
                     .min_size(egui::vec2(0.0, control.button_height)),
-            )
-            .clicked()
-        {
-            actions.once = true;
+            );
         }
         if has {
             if style::primary_button(
@@ -918,7 +928,7 @@ fn draw_find_bar(
                             layout.field_width,
                             &mut actions,
                         );
-                        find_bar_nav(ui, tokens, view, query, &counter, &mut actions);
+                        find_bar_nav(ui, tokens, s, view, query, &counter, &mut actions);
                     });
                     if view.replacing {
                         find_bar_replace_row(
@@ -964,7 +974,7 @@ fn find_bar_input(
     field_width: f32,
     actions: &mut FindBarActions,
 ) {
-    let field = text_input(
+    let field = labeled_text_input(
         ui,
         tokens,
         query,
@@ -975,6 +985,7 @@ fn find_bar_input(
             font_size: tokens.typography.ui,
             leading: Some(icons::search),
         },
+        s.item_find,
     );
     if view.focus {
         field.request_focus();
@@ -993,6 +1004,7 @@ fn find_bar_input(
 fn find_bar_nav(
     ui: &mut Ui,
     tokens: &Tokens,
+    s: &crate::i18n::Strings,
     view: FindBarView,
     query: &str,
     counter: &str,
@@ -1005,16 +1017,17 @@ fn find_bar_nav(
         colors.text_tertiary
     };
     ui.add_space(control.space_xs);
-    ui.label(
+    let counter_response = ui.label(
         RichText::new(counter)
             .font(FontId::new(typography.caption, FontFamily::Monospace))
             .color(style::color(counter_color)),
     );
+    announce(ui, &counter_response, false);
     vertical_rule(ui, tokens);
-    if icon_button(ui, tokens, icons::chevron_up).clicked() {
+    if icon_button(ui, tokens, icons::chevron_up, s.prev_match).clicked() {
         actions.prev = true;
     }
-    if icon_button(ui, tokens, icons::chevron_down).clicked() {
+    if icon_button(ui, tokens, icons::chevron_down, s.next_match).clicked() {
         actions.next = true;
     }
 }
@@ -1035,6 +1048,7 @@ enum BackgroundResult {
     FolderReplaceSearch {
         generation: u64,
         query: String,
+        options: folio_fs::replace::ReplaceOptions,
         hits: Vec<FolderHit>,
         fingerprints: Vec<(PathBuf, u128)>,
         truncated: bool,
@@ -1195,6 +1209,9 @@ struct Shell {
     recovered_files: Vec<PathBuf>,
     /// Whether legacy shared recovery files contributed to `recovered`.
     recovered_legacy: bool,
+    /// Whether the recovery dialog was dismissed for this run; the snapshot is
+    /// kept intact so the next start offers it again.
+    recovery_dismissed: bool,
     /// Instance-scoped recovery snapshot name so multiple windows never clash.
     recovery_name: String,
     /// The recovery snapshot exists but could not be read; keep it untouched.
@@ -1414,6 +1431,7 @@ impl Shell {
             recovered: Vec::new(),
             recovered_files: Vec::new(),
             recovered_legacy: false,
+            recovery_dismissed: false,
             recovery_name: new_recovery_name(),
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
@@ -1462,10 +1480,13 @@ impl Shell {
             BackgroundResult::FolderReplaceSearch {
                 generation,
                 query,
+                options,
                 hits,
                 fingerprints,
                 truncated,
-            } => self.apply_replace_search(generation, query, hits, fingerprints, truncated),
+            } => {
+                self.apply_replace_search(generation, query, options, hits, fingerprints, truncated)
+            }
             BackgroundResult::FolderReplacePreview(outcome) => self.apply_replace_preview(outcome),
             BackgroundResult::FolderReplaceApplied(outcome) => self.apply_replace_outcome(outcome),
             BackgroundResult::FolderReplaceUndone(outcome) => self.apply_replace_undo(outcome),
@@ -4068,6 +4089,7 @@ impl Shell {
                             s.item_close_tab,
                             Some(index) == active,
                             tab.is_dirty(),
+                            s.tab_unsaved,
                             tokens,
                         );
                         let response = if let Some(path) = &tab.path {
@@ -4099,7 +4121,7 @@ impl Shell {
                             response.scroll_to_me(Some(Align::Center));
                         }
                     }
-                    state.new = icon_button(ui, tokens, icons::plus)
+                    state.new = icon_button(ui, tokens, icons::plus, s.item_new_file)
                         .on_hover_text(s.item_new_file)
                         .clicked();
                 });
@@ -4759,7 +4781,8 @@ impl Shell {
             .clicked();
         if let Some(status) = &self.export_status {
             dot(&mut counts);
-            counts.add(count(status));
+            let response = counts.add(count(status));
+            announce(&counts, &response, false);
         }
         // Hovering the counts gives the rest of the numbers.
         let response = counts.interact(
@@ -4806,13 +4829,18 @@ impl Shell {
         let (control, colors) = (&tokens.control, &tokens.colors);
         let (sidebar_rect, sidebar_toggle) = corner
             .allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
+        let enabled = corner.is_enabled();
+        sidebar_toggle.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, s.item_toggle_sidebar)
+        });
+        widgets::focus_scope_register(corner.ctx(), sidebar_toggle.id);
         let sidebar_toggle = sidebar_toggle
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(s.item_toggle_sidebar);
         let hover_t = style::motion(
             corner.ctx(),
             sidebar_toggle.id,
-            sidebar_toggle.hovered(),
+            sidebar_toggle.hovered() || sidebar_toggle.has_focus(),
             tokens,
         );
         let pressed = sidebar_toggle.is_pointer_button_down_on();
@@ -4821,6 +4849,13 @@ impl Shell {
                 .painter()
                 .rect_filled(sidebar_rect, Rounding::same(control.radius_small), fill);
         }
+        style::focus_ring(
+            corner,
+            &sidebar_toggle,
+            sidebar_rect,
+            Rounding::same(control.radius_small),
+            tokens,
+        );
         icons::sidebar(
             corner.painter(),
             sidebar_rect.center(),
@@ -4840,13 +4875,19 @@ impl Shell {
         let dark = self.is_dark();
         let (theme_rect, theme_toggle) = corner
             .allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
+        let theme_label = if dark { s.light } else { s.dark };
+        let enabled = corner.is_enabled();
+        theme_toggle.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, theme_label)
+        });
+        widgets::focus_scope_register(corner.ctx(), theme_toggle.id);
         let theme_toggle = theme_toggle
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if dark { s.light } else { s.dark });
+            .on_hover_text(theme_label);
         let hover_t = style::motion(
             corner.ctx(),
             theme_toggle.id,
-            theme_toggle.hovered(),
+            theme_toggle.hovered() || theme_toggle.has_focus(),
             tokens,
         );
         let pressed = theme_toggle.is_pointer_button_down_on();
@@ -4860,6 +4901,13 @@ impl Shell {
             colors.text,
             if pressed { 1.0 } else { hover_t },
         );
+        style::focus_ring(
+            corner,
+            &theme_toggle,
+            theme_rect,
+            Rounding::same(control.radius_small),
+            tokens,
+        );
         if dark {
             icons::sun(corner.painter(), theme_rect.center(), theme_color);
         } else {
@@ -4871,14 +4919,14 @@ impl Shell {
     }
 
     fn footer_zoom_reset(&mut self, corner: &mut Ui, tokens: &Tokens, s: &crate::i18n::Strings) {
-        let colors = &tokens.colors;
+        let (control, colors) = (&tokens.control, &tokens.colors);
         let zoom_pct = (self.prefs.zoom_factor * 100.0).round() as u32;
         let zoom_color = style::color(if zoom_pct != 100 {
             colors.accent_text
         } else {
             colors.text_muted
         });
-        if corner
+        let zoom_reset = corner
             .add(
                 egui::Button::new(
                     RichText::new(format!("{zoom_pct}%"))
@@ -4889,9 +4937,16 @@ impl Shell {
                 .min_size(egui::Vec2::ZERO),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(s.status_reset_zoom_hint)
-            .clicked()
-        {
+            .on_hover_text(s.status_reset_zoom_hint);
+        style::focus_ring(
+            corner,
+            &zoom_reset,
+            zoom_reset.rect,
+            Rounding::same(control.radius_small),
+            tokens,
+        );
+        widgets::focus_scope_register(corner.ctx(), zoom_reset.id);
+        if zoom_reset.clicked() {
             self.reset_zoom(corner.ctx());
         }
     }
@@ -5027,11 +5082,80 @@ impl Shell {
             || self.tree_delete.is_some()
             || self.asset_cleanup.is_some()
             || self.latex_compile.is_some()
-            || !self.recovered.is_empty()
+            || (!self.recovered.is_empty() && !self.recovery_dismissed)
+    }
+
+    /// The topmost foreground surface, whose id doubles as the focus-scope key.
+    fn foreground_scope(&self) -> Option<egui::Id> {
+        if self.palette.open {
+            Some(egui::Id::new("palette"))
+        } else {
+            self.dialog_scope()
+        }
+    }
+
+    /// The topmost modal dialog, in the order dialogs are drawn.
+    fn dialog_scope(&self) -> Option<egui::Id> {
+        if !self.recovered.is_empty() && !self.recovery_dismissed {
+            Some(egui::Id::new("recovery"))
+        } else if self.search.open {
+            Some(egui::Id::new("folder search"))
+        } else if self.versions_open {
+            Some(egui::Id::new("history recovery"))
+        } else if self.latex_compile.is_some() {
+            Some(egui::Id::new("latex compile"))
+        } else if self.asset_cleanup.is_some() {
+            Some(egui::Id::new("asset cleanup"))
+        } else if self.tree_delete.is_some() {
+            Some(egui::Id::new("delete"))
+        } else if let Some(edit) = &self.tree_edit {
+            Some(egui::Id::new(match edit {
+                TreeEdit::NewFile { .. } => "new file",
+                TreeEdit::NewFolder { .. } => "new folder",
+                TreeEdit::Rename { .. } => "rename",
+            }))
+        } else if self.settings {
+            Some(egui::Id::new("settings"))
+        } else if self.shortcuts_help {
+            Some(egui::Id::new("shortcuts"))
+        } else if self.about {
+            Some(egui::Id::new("about"))
+        } else if self.conflict.is_some() {
+            Some(egui::Id::new("file conflict"))
+        } else if self.error.is_some() {
+            Some(egui::Id::new("error"))
+        } else if self.prompted().is_some() {
+            Some(egui::Id::new("unsaved changes"))
+        } else {
+            None
+        }
+    }
+
+    /// Restores the opener (or the editor) once no foreground surface is open.
+    fn settle_focus_scope(&mut self, ctx: &egui::Context) {
+        if self.foreground_scope().is_some() {
+            return;
+        }
+        if let Some(opener) = focus_scope_release(ctx) {
+            let live = opener.filter(|id| ctx.read_response(*id).is_some());
+            if let Some(id) = live {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            } else if let Some(tab) = self.active_tab() {
+                editor::focus(ctx, tab);
+            }
+        }
     }
 
     /// Draws the modal dialogs and the overlay windows above the page.
     fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let scope = if self.palette.open {
+            None
+        } else {
+            self.dialog_scope()
+        };
+        if let Some(key) = scope {
+            focus_scope_begin(ctx, key);
+        }
         if self.modal_open() {
             modal_backdrop(ctx, tokens, "dialog backdrop");
         }
@@ -5040,6 +5164,18 @@ impl Shell {
         self.versions(ctx, tokens);
         self.folder_search(ctx, tokens);
         dialogs::recovery(self, ctx, tokens);
+        if self.search.open {
+            let s = strings(self.lang);
+            set_accessible_name(
+                ctx,
+                egui::Id::new("folder search query"),
+                s.item_search_folder,
+            );
+            set_accessible_name(ctx, egui::Id::new("folder replace text"), s.replace);
+        }
+        if scope.is_some() {
+            focus_scope_end(ctx);
+        }
     }
 
     /// Reopens a buffer from the recovery folder: in its file when that still
@@ -5081,6 +5217,8 @@ impl Shell {
         if !self.palette.open {
             return;
         }
+        let scope = egui::Id::new("palette");
+        focus_scope_begin(ctx, scope);
         let s = strings(self.lang);
         let matches = self.palette_matches();
         let last = matches.len().saturating_sub(1);
@@ -5102,7 +5240,7 @@ impl Shell {
                     ui.set_width(width);
                     overlay_title(ui, tokens, s.command_palette);
                     ui.add_space(control.space_sm);
-                    let field = text_input(
+                    let field = labeled_text_input(
                         ui,
                         tokens,
                         &mut self.palette.query,
@@ -5113,6 +5251,7 @@ impl Shell {
                             font_size: typography.h4,
                             leading: Some(icons::search),
                         },
+                        s.command_palette,
                     );
                     if std::mem::take(&mut self.palette.focus) {
                         field.request_focus();
@@ -5135,13 +5274,17 @@ impl Shell {
                     palette_footer(ui, tokens, s);
                 });
             });
+        let mut closing = false;
         if outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
             self.close_palette(ctx);
-            return;
-        }
-        if let Some(command) = run {
+            closing = true;
+        } else if let Some(command) = run {
             self.close_palette(ctx);
             self.run_command(command, ctx);
+            closing = true;
+        }
+        if !closing {
+            focus_scope_end(ctx);
         }
     }
 
@@ -5427,10 +5570,14 @@ impl Shell {
 
     fn draw_menubar_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        let blocked = self.foreground_scope().is_some();
         egui::TopBottomPanel::top("menubar")
             .exact_height(layout.menubar_height)
             .frame(egui::Frame::none().fill(style::color(colors.surface)))
             .show(ctx, |ui| {
+                if blocked {
+                    block_background(ui);
+                }
                 let rect = ui.max_rect();
                 ui.painter().hline(
                     rect.x_range(),
@@ -5501,7 +5648,7 @@ impl Shell {
         // title bar had them.
         chrome.spacing_mut().item_spacing.x = 0.0;
         let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
-        window_buttons(&mut chrome, tokens, maximized);
+        window_buttons(&mut chrome, tokens, maximized, strings(self.lang));
         maximized
     }
 
@@ -5566,11 +5713,15 @@ impl Shell {
 
     fn draw_footer_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        let blocked = self.foreground_scope().is_some();
         if self.statusbar {
             egui::TopBottomPanel::bottom("footer")
                 .exact_height(layout.statusbar_height)
                 .frame(egui::Frame::none().fill(style::color(colors.canvas)))
                 .show(ctx, |ui| {
+                    if blocked {
+                        block_background(ui);
+                    }
                     let rect = ui.max_rect();
                     ui.painter().hline(
                         rect.x_range(),
@@ -5584,12 +5735,16 @@ impl Shell {
 
     fn draw_sidebar_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        let blocked = self.foreground_scope().is_some();
         if self.sidebar_visible {
             let panel = egui::SidePanel::left("sidebar")
                 .default_width(layout.sidebar_width)
                 .width_range(layout.sidebar_min_width..=layout.sidebar_max_width)
                 .frame(egui::Frame::none().fill(style::color(colors.surface)))
                 .show(ctx, |ui| {
+                    if blocked {
+                        block_background(ui);
+                    }
                     let rect = ui.max_rect();
                     self.sidebar(ui, tokens);
                     ui.painter().vline(
@@ -5604,10 +5759,14 @@ impl Shell {
 
     fn draw_tab_row_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        let blocked = self.foreground_scope().is_some();
         egui::TopBottomPanel::top("tab row")
             .exact_height(layout.tab_height)
             .frame(egui::Frame::none().fill(style::color(colors.surface)))
             .show(ctx, |ui| {
+                if blocked {
+                    block_background(ui);
+                }
                 let rect = ui.max_rect();
                 ui.painter().hline(
                     rect.x_range(),
@@ -5620,11 +5779,15 @@ impl Shell {
 
     fn draw_central_panel(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         let (colors, control) = (&tokens.colors, &tokens.control);
+        let blocked = self.foreground_scope().is_some();
         // egui draws the seam between the chrome and the canvas itself; its
         // colour comes from `widgets.noninteractive.bg_stroke`.
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(style::color(colors.canvas)))
             .show(ctx, |ui| {
+                if blocked {
+                    block_background(ui);
+                }
                 self.content(ui, tokens);
                 // Without a system frame the window has no edge of its own.
                 ui.painter().rect_stroke(
@@ -5641,10 +5804,17 @@ impl Shell {
         self.editor_context_menu(ctx, tokens);
         self.dialogs(ctx, tokens);
         self.palette(ctx, tokens);
+        self.settle_focus_scope(ctx);
     }
 }
 
 // ── Small parts ────────────────────────────────────────────────────────
+
+/// A modal foreground owns input: the page behind it cannot be clicked, typed
+/// into, or reached with Tab.
+fn block_background(ui: &mut Ui) {
+    ui.disable();
+}
 
 /// Gutter markers for the six heading levels.
 const HEADING_MARKERS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
@@ -6208,8 +6378,13 @@ impl ShortcutKeys {
 }
 
 impl eframe::App for Shell {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.filter_ime_input(&mut raw_input.events, raw_input.focused);
+        if let Some(key) = self.foreground_scope() {
+            trap_foreground_focus(ctx, key, &mut raw_input.events);
+        } else {
+            self.settle_focus_scope(ctx);
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -6235,6 +6410,7 @@ impl eframe::App for Shell {
         self.draw_tab_row_panel(ctx, &tokens);
         self.draw_central_panel(ctx, &tokens);
         self.draw_overlays(ctx, &tokens);
+        self.settle_focus_scope(ctx);
         self.sync_title(ctx);
         self.capture_session(ctx);
     }
@@ -6759,6 +6935,7 @@ mod tests {
         let _ = shell.bg_tx.send(BackgroundResult::FolderReplaceSearch {
             generation: shell.search.generation.wrapping_sub(1),
             query: "stale".into(),
+            options: shell.search.options,
             hits: vec![(PathBuf::from("stale.md"), 0, "stale".into())],
             fingerprints: Vec::new(),
             truncated: false,
@@ -6801,6 +6978,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let root = tabs::plain(&root);
+        let backup_root = folder_replace::backup_root(Some(&root));
+        let _ = std::fs::remove_dir_all(&backup_root);
         let (a, b, c, d, e) = (
             root.join("a.md"),
             root.join("b.md"),
@@ -6880,9 +7059,9 @@ mod tests {
         let matches = preview.matches.as_ref().unwrap();
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].before, "needle one");
-        assert_eq!(matches[0].after("pin"), "pin one");
+        assert_eq!(matches[0].after(), "pin one");
         assert_eq!(matches[1].before, "second needle");
-        assert_eq!(matches[1].after("pin"), "second pin");
+        assert_eq!(matches[1].after(), "second pin");
 
         shell.start_replace(false);
         wait_for_folder_work(&mut shell, &ctx, |s| {
@@ -6918,11 +7097,15 @@ mod tests {
                 (d.clone(), folder_replace::ProblemKind::Conflict),
             ]
         );
-        assert_eq!(shell.search.backups.len(), 3);
+        assert_eq!(shell.search.operations.len(), 1);
         let backup_dir = shell.search.backups_dir.clone().unwrap();
-        let manifest = std::fs::read_to_string(backup_dir.join("manifest.tsv")).unwrap();
+        let operation = &shell.search.operations[0];
+        let manifest =
+            std::fs::read_to_string(backup_dir.join("ops").join(format!("{}.tsv", operation.id)))
+                .unwrap();
         assert_eq!(manifest.lines().count(), 3);
-        for entry in &shell.search.backups {
+        assert_eq!(operation.entries.len(), 3);
+        for entry in &operation.entries {
             let original = match entry.path.as_path() {
                 p if p == a => "needle one\nsecond needle\n",
                 p if p == b => "needle B\n",
@@ -6953,10 +7136,17 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "needle B\n");
         assert_eq!(std::fs::read_to_string(&e).unwrap(), "needle E\n");
-        assert_eq!(shell.search.backups.len(), 1);
+        assert_eq!(shell.search.operations.len(), 1);
         assert_eq!(
             shell.search.status.as_deref(),
-            Some(en.replace_undo_done(2, 1, 0).as_str())
+            Some(
+                format!(
+                    "{} {}",
+                    en.replace_undo_done(2, 1, 0),
+                    en.replace_undo_steps_left(1)
+                )
+                .as_str()
+            )
         );
         assert_eq!(shell.search.problems.len(), 1);
         assert_eq!(shell.search.problems[0].path, a);
@@ -6980,13 +7170,21 @@ mod tests {
             "needle one\nsecond needle\n"
         );
         assert_eq!(shell.tabs[0].text, "needle one\nsecond needle\n");
-        assert!(shell.search.backups.is_empty());
+        assert!(shell.search.operations.is_empty());
         assert!(shell.search.problems.is_empty());
         assert_eq!(
             shell.search.status.as_deref(),
-            Some(en.replace_undo_done(1, 0, 0).as_str())
+            Some(
+                format!(
+                    "{} {}",
+                    en.replace_undo_done(1, 0, 0),
+                    en.replace_undo_steps_left(0)
+                )
+                .as_str()
+            )
         );
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&backup_root);
     }
 
     #[test]
@@ -6996,6 +7194,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let root = tabs::plain(&root);
+        let backup_root = folder_replace::backup_root(Some(&root));
+        let _ = std::fs::remove_dir_all(&backup_root);
         let doc = root.join("note.md");
         std::fs::write(&doc, "needle\n").unwrap();
 
@@ -7046,7 +7246,7 @@ mod tests {
                 && s.search.searched.is_some()
         });
         assert_eq!(std::fs::read_to_string(&doc).unwrap(), "needle changed\n");
-        assert!(shell.search.backups.is_empty());
+        assert!(shell.search.operations.is_empty());
         assert_eq!(shell.search.problems.len(), 1);
         assert_eq!(shell.search.problems[0].path, doc);
         assert_eq!(
@@ -7058,6 +7258,7 @@ mod tests {
             Some(strings(Lang::En).replace_partial(0, 0, 1, 0).as_str())
         );
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&backup_root);
     }
 
     #[test]
@@ -7215,6 +7416,7 @@ mod tests {
 
         shell.search.searching = false;
         shell.search.searched = Some("needle".into());
+        shell.search.searched_options = Some(shell.search.options);
         let empty_text = run_two_frames(&ctx, &input, |ctx| {
             shell.folder_search(ctx, &tokens);
         });
@@ -7227,6 +7429,7 @@ mod tests {
         let note = PathBuf::from("note.md");
         shell.search.mode = folder_replace::ReplaceMode::Replace;
         shell.search.searched = Some("needle".into());
+        shell.search.searched_options = Some(shell.search.options);
         shell.search.hits = vec![(note.clone(), 0, "needle here".into())];
         shell.search.fingerprints = vec![(note.clone(), 0)];
         shell.search.selected.insert(0);
@@ -7239,6 +7442,7 @@ mod tests {
                 before: "needle here".into(),
                 rel_start: 0,
                 rel_end: 6,
+                replacement: "pin".into(),
             }]),
             error: None,
         });
@@ -7249,6 +7453,11 @@ mod tests {
             strings(Lang::En).replace_selected,
             strings(Lang::En).replace_all_matches,
             strings(Lang::En).replace_semantics,
+            strings(Lang::En).replace_opt_regex,
+            strings(Lang::En).replace_opt_match_case,
+            strings(Lang::En).replace_opt_whole_word,
+            strings(Lang::En).replace_opt_preserve_case,
+            strings(Lang::En).replace_opt_nfc,
             "note.md",
         ] {
             assert!(
@@ -7256,6 +7465,198 @@ mod tests {
                 "missing {expected:?} in {replace_text}"
             );
         }
+    }
+
+    #[test]
+    fn folder_replace_regex_options_flow_and_invalid_pattern_is_announced() {
+        let root = std::env::temp_dir().join(format!("folio-bg-regex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = tabs::plain(&root);
+        let backup_root = folder_replace::backup_root(Some(&root));
+        let _ = std::fs::remove_dir_all(&backup_root);
+        let doc = root.join("note.md");
+        std::fs::write(&doc, "Foo12 foo12\n").unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let mut shell = Shell::blank(folio_config::Preferences::default());
+        shell.folder = Some(root.clone());
+        shell.search.query = r"foo(\d+)".into();
+        shell.search.options.regex = true;
+        shell.search.options.match_case = true;
+        shell.search.replacement = "bar-$1".into();
+        shell.run_search();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            !s.search.searching && s.search.searched.is_some()
+        });
+        assert_eq!(shell.search.hits.len(), 1);
+
+        shell.search.mode = folder_replace::ReplaceMode::Replace;
+        shell.search.selected_file = Some(doc.clone());
+        shell.start_preview();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.matches.is_some() || p.error.is_some())
+        });
+        let preview = shell.search.preview.as_ref().unwrap();
+        let matches = preview.matches.as_ref().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].before, "Foo12 foo12");
+        assert_eq!(matches[0].replacement, "bar-12");
+        assert_eq!(matches[0].after(), "Foo12 bar-12");
+
+        shell.start_replace(false);
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.operations.len() == 1
+        });
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "Foo12 bar-12\n");
+
+        // An invalid regex never starts a search, and the panel announces the
+        // compilation error live while exposing every option to AccessKit.
+        let en = strings(Lang::En);
+        shell.search.open = true;
+        shell.search.query = "(".into();
+        shell.search.options = folio_fs::replace::ReplaceOptions {
+            regex: true,
+            ..folio_fs::replace::ReplaceOptions::default()
+        };
+        shell.run_search();
+        assert!(!shell.search.searching);
+        assert!(shell.search.hits.is_empty());
+        let tokens = Tokens::light();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 800.0))),
+            ..egui::RawInput::default()
+        };
+        let mut run = |ctx: &egui::Context| {
+            shell.folder_search(ctx, &tokens);
+        };
+        let _ = ctx.run(input.clone(), &mut run);
+        let output = ctx.run(input.clone(), &mut run);
+        let dump = format!("{:?}", output.platform_output.accesskit_update.unwrap());
+        let expected_error = en.replace_pattern_error("").trim().to_owned();
+        for expected in [
+            en.replace_opt_regex,
+            en.replace_opt_match_case,
+            en.replace_opt_whole_word,
+            en.replace_opt_preserve_case,
+            en.replace_opt_nfc,
+            expected_error.as_str(),
+        ] {
+            assert!(dump.contains(expected), "missing {expected:?} in {dump}");
+        }
+        assert!(
+            dump.contains("live: Polite"),
+            "missing live region in {dump}"
+        );
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "Foo12 bar-12\n");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&backup_root);
+    }
+
+    #[test]
+    fn folder_replace_undo_stack_steps_back_across_shell_instances() {
+        let root = std::env::temp_dir().join(format!("folio-bg-undo-stack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = tabs::plain(&root);
+        let backup_root = folder_replace::backup_root(Some(&root));
+        let _ = std::fs::remove_dir_all(&backup_root);
+        let doc = root.join("note.md");
+        std::fs::write(&doc, "foo\n").unwrap();
+        let ctx = egui::Context::default();
+
+        let mut first = Shell::blank(folio_config::Preferences::default());
+        first.folder = Some(root.clone());
+        first.search.query = "foo".into();
+        first.search.replacement = "bar".into();
+        first.run_search();
+        wait_for_folder_work(&mut first, &ctx, |s| {
+            !s.search.searching && s.search.searched.is_some()
+        });
+        first.search.mode = folder_replace::ReplaceMode::Replace;
+        first.search.selected_file = Some(doc.clone());
+        first.start_replace(false);
+        wait_for_folder_work(&mut first, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.operations.len() == 1
+        });
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "bar\n");
+
+        first.search.query = "bar".into();
+        first.search.replacement = "baz".into();
+        first.run_search();
+        wait_for_folder_work(&mut first, &ctx, |s| {
+            !s.search.searching && s.search.searched.as_deref() == Some("bar")
+        });
+        first.search.mode = folder_replace::ReplaceMode::Replace;
+        first.search.selected_file = Some(doc.clone());
+        first.start_replace(false);
+        wait_for_folder_work(&mut first, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.operations.len() == 2
+        });
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "baz\n");
+        drop(first);
+
+        // A fresh shell for the same folder restores the layered undo stack.
+        let en = strings(Lang::En);
+        let mut second = Shell::blank(folio_config::Preferences::default());
+        second.folder = Some(root.clone());
+        second.ensure_operations_loaded();
+        assert_eq!(second.search.operations.len(), 2);
+        second.start_undo();
+        wait_for_folder_work(&mut second, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.operations.len() == 1
+        });
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "bar\n");
+        assert_eq!(
+            second.search.status.as_deref(),
+            Some(
+                format!(
+                    "{} {}",
+                    en.replace_undo_done(1, 0, 0),
+                    en.replace_undo_steps_left(1)
+                )
+                .as_str()
+            )
+        );
+        second.start_undo();
+        wait_for_folder_work(&mut second, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.operations.is_empty()
+        });
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "foo\n");
+        assert!(second.search.problems.is_empty());
+        assert_eq!(
+            second.search.status.as_deref(),
+            Some(
+                format!(
+                    "{} {}",
+                    en.replace_undo_done(1, 0, 0),
+                    en.replace_undo_steps_left(0)
+                )
+                .as_str()
+            )
+        );
+        let mut third = Shell::blank(folio_config::Preferences::default());
+        third.folder = Some(root.clone());
+        third.ensure_operations_loaded();
+        assert!(third.search.operations.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&backup_root);
     }
 
     #[test]
@@ -7388,7 +7789,7 @@ mod tests {
         shell.settings = true;
         let mut run = |ctx: &egui::Context| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let _ = document_tab(ui, "doc.md", "Close Tab", true, false, &tokens);
+                let _ = document_tab(ui, "doc.md", "Close Tab", true, false, "Unsaved", &tokens);
                 let _ = segmented_compact(ui, &tokens, &["Files", "Outline"], 0);
                 let _ = tree_row(ui, &entry, false, &tokens);
                 let _ = outline_row(ui, &heading, &tokens, true);
@@ -9892,5 +10293,276 @@ mod tests {
         assert_eq!(restored.find.query, "alp");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frame that runs the shell's modal plumbing the way `eframe` does:
+    /// raw input filtering and focus trapping first, then the page behind a
+    /// foreground surface disabled, then the overlays, then focus restore.
+    fn foreground_frame(
+        ctx: &egui::Context,
+        shell: &mut Shell,
+        tokens: &Tokens,
+        events: Vec<egui::Event>,
+    ) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1040.0, 807.0))),
+            events,
+            ..Default::default()
+        };
+        shell.filter_ime_input(&mut input.events, input.focused);
+        if let Some(key) = shell.foreground_scope() {
+            trap_foreground_focus(ctx, key, &mut input.events);
+        } else {
+            shell.settle_focus_scope(ctx);
+        }
+        let _ = ctx.run(input, |ctx| {
+            shell.shortcuts(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if shell.foreground_scope().is_some() {
+                    ui.disable();
+                }
+                let id = editor::edit_id(shell.tabs[0].id);
+                let _ = egui::TextEdit::multiline(&mut shell.tabs[0].text)
+                    .id(id)
+                    .show(ui);
+            });
+            shell.dialogs(ctx, tokens);
+            shell.palette(ctx, tokens);
+            shell.settle_focus_scope(ctx);
+        });
+    }
+
+    fn focus_editor_frame(ctx: &egui::Context, shell: &mut Shell, editor_id: egui::Id) {
+        let mut frame = |ctx: &egui::Context| {
+            ctx.memory_mut(|memory| memory.request_focus(editor_id));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = egui::TextEdit::multiline(&mut shell.tabs[0].text)
+                    .id(editor_id)
+                    .show(ui);
+            });
+        };
+        let _ = ctx.run(raw_input(vec![]), &mut frame);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(editor_id));
+    }
+
+    fn pointer_button(pos: Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn modal_focus_traps_typing_and_restores_the_editor() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = Tokens::light();
+        let (mut shell, editor_id) = shell_with_tab(40, "hello");
+        focus_editor_frame(&ctx, &mut shell, editor_id);
+
+        shell.settings = true;
+        foreground_frame(
+            &ctx,
+            &mut shell,
+            &tokens,
+            vec![egui::Event::Text("x".into())],
+        );
+        assert_eq!(
+            shell.tabs[0].text, "hello",
+            "typing on the opening frame must not reach the background editor"
+        );
+        let focused = ctx
+            .memory(|memory| memory.focused())
+            .expect("the settings dialog takes focus");
+        assert_ne!(focused, editor_id);
+        assert!(widgets::focus_scope_contains(&ctx, focused));
+
+        foreground_frame(&ctx, &mut shell, &tokens, vec![key_press(Key::Tab)]);
+        let next = ctx
+            .memory(|memory| memory.focused())
+            .expect("Tab stays inside the dialog");
+        assert_ne!(next, focused, "Tab advances within the dialog");
+        assert!(widgets::focus_scope_contains(&ctx, next));
+        assert_ne!(next, editor_id, "Tab does not escape to the background");
+        assert_eq!(shell.tabs[0].text, "hello");
+
+        foreground_frame(
+            &ctx,
+            &mut shell,
+            &tokens,
+            vec![egui::Event::Text("y".into())],
+        );
+        assert_eq!(shell.tabs[0].text, "hello");
+
+        foreground_frame(&ctx, &mut shell, &tokens, vec![key_press(Key::Escape)]);
+        assert!(!shell.settings, "Escape closes the settings dialog");
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(editor_id),
+            "closing returns focus to the editor that opened the dialog"
+        );
+
+        foreground_frame(
+            &ctx,
+            &mut shell,
+            &tokens,
+            vec![egui::Event::Text("z".into())],
+        );
+        assert!(
+            shell.tabs[0].text.contains('z') && shell.tabs[0].text != "hello",
+            "the editor accepts typing again after the dialog closes, got {:?}",
+            shell.tabs[0].text
+        );
+    }
+
+    #[test]
+    fn palette_click_outside_closes_and_restores_focus() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = Tokens::light();
+        let (mut shell, editor_id) = shell_with_tab(41, "hello");
+        focus_editor_frame(&ctx, &mut shell, editor_id);
+
+        shell.open_palette();
+        foreground_frame(&ctx, &mut shell, &tokens, vec![]);
+        assert!(shell.palette.open);
+        foreground_frame(&ctx, &mut shell, &tokens, vec![]);
+        assert!(shell.palette.open);
+        let query = egui::Id::new("palette query");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(query));
+
+        let outside = Pos2::new(4.0, 4.0);
+        foreground_frame(&ctx, &mut shell, &tokens, pointer_button(outside, true));
+        assert!(shell.palette.open);
+        foreground_frame(&ctx, &mut shell, &tokens, pointer_button(outside, false));
+        assert!(
+            !shell.palette.open,
+            "clicking the backdrop closes the palette"
+        );
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(editor_id),
+            "closing the palette returns focus to the editor"
+        );
+        assert_eq!(shell.tabs[0].text, "hello");
+    }
+
+    #[test]
+    fn recovery_dialog_focuses_restore_and_dismiss_keeps_the_snapshot() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = Tokens::light();
+        let (mut shell, editor_id) = shell_with_tab(42, "hello");
+        focus_editor_frame(&ctx, &mut shell, editor_id);
+        shell.recovered.push(tabs::Recovered {
+            id: 77,
+            path: None,
+            name: "draft.md".into(),
+            text: "draft text".into(),
+        });
+
+        foreground_frame(&ctx, &mut shell, &tokens, vec![]);
+        let focused = ctx
+            .memory(|memory| memory.focused())
+            .expect("the recovery dialog takes focus");
+        assert_ne!(focused, editor_id);
+        assert!(widgets::focus_scope_contains(&ctx, focused));
+
+        foreground_frame(&ctx, &mut shell, &tokens, vec![key_press(Key::Escape)]);
+        assert!(
+            shell.recovery_dismissed,
+            "Escape closes the recovery dialog"
+        );
+        assert_eq!(
+            shell.recovered.len(),
+            1,
+            "dismissing must not discard the recovered snapshot"
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(editor_id));
+    }
+
+    #[test]
+    fn accesskit_exposes_names_states_and_live_regions() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = Tokens::light();
+        let s = strings(Lang::En);
+        let entry = TreeEntry {
+            path: PathBuf::from("folder"),
+            depth: 1,
+            dir: true,
+            expanded: true,
+        };
+        let heading = Heading {
+            level: 2,
+            title: "Deep Heading".into(),
+            line: 0,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1040.0, 807.0))),
+            ..egui::RawInput::default()
+        };
+        let mut query = String::new();
+        let mut run = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let field = labeled_text_input(
+                    ui,
+                    &tokens,
+                    &mut query,
+                    TextInputOptions {
+                        id: "a11y test field",
+                        hint: "hint",
+                        width: 200.0,
+                        font_size: 16.0,
+                        leading: None,
+                    },
+                    "Search documents",
+                );
+                announce(ui, &field, true);
+                let status = ui.label("3 matches");
+                announce(ui, &status, false);
+                let _ = widgets::search_result_row(ui, &tokens, "doc.md", 3, "snippet");
+                let _ = tree_row(ui, &entry, true, &tokens);
+                let _ = outline_row(ui, &heading, &tokens, false);
+                ui.push_id("previous match", |ui| {
+                    let _ = icon_button(ui, &tokens, icons::chevron_up, s.prev_match);
+                });
+                ui.horizontal(|ui| {
+                    window_buttons(ui, &tokens, false, s);
+                });
+            });
+        };
+        let _ = ctx.run(input.clone(), &mut run);
+        let output = ctx.run(input, &mut run);
+        let dump = format!("{:?}", output.platform_output.accesskit_update.unwrap());
+        for expected in [
+            "Search documents",
+            "3 matches",
+            "doc.md:4 snippet",
+            "folder",
+            "Deep Heading",
+            s.prev_match,
+            s.window_minimize,
+            s.window_maximize,
+            s.window_close,
+            "Alert",
+            "Status",
+            "Assertive",
+            "Polite",
+            "expanded",
+            "level",
+        ] {
+            assert!(dump.contains(expected), "missing {expected:?} in {dump}");
+        }
     }
 }

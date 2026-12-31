@@ -109,6 +109,18 @@ pub struct Strings {
     pub undoing: &'static str,
     /// Caption documenting folder-search matching and replacement semantics.
     pub replace_semantics: &'static str,
+    /// Option label: treat the query as a regular expression.
+    pub replace_opt_regex: &'static str,
+    /// Option label: match case-sensitively.
+    pub replace_opt_match_case: &'static str,
+    /// Option label: require Unicode word boundaries around matches.
+    pub replace_opt_whole_word: &'static str,
+    /// Option label: map the matched text's case style onto the replacement.
+    pub replace_opt_preserve_case: &'static str,
+    /// Option label: normalize query, match view and output to NFC.
+    pub replace_opt_nfc: &'static str,
+    /// Accessible verb for selecting a file or match row.
+    pub replace_select: &'static str,
     /// Shown when Replace is pressed with no match checked.
     pub replace_nothing_selected: &'static str,
     /// Skipped file: an open tab holds unsaved changes for it.
@@ -360,6 +372,19 @@ pub struct Strings {
     pub status_toggle_eol_hint: &'static str,
     /// Tooltip for the clickable zoom percentage badge in the status bar.
     pub status_reset_zoom_hint: &'static str,
+    /// Accessible name of the find bar's previous-match button.
+    pub prev_match: &'static str,
+    /// Accessible name of the find bar's next-match button.
+    pub next_match: &'static str,
+    /// Appended to an open tab's name while it has unsaved edits.
+    pub tab_unsaved: &'static str,
+    /// Accessible names of the frameless window's caption buttons.
+    pub window_minimize: &'static str,
+    pub window_maximize: &'static str,
+    pub window_restore: &'static str,
+    pub window_close: &'static str,
+    /// Keyboard help: how to move from the editor into the surrounding chrome.
+    pub shortcut_leave_editor: &'static str,
 
     // ── Editor empty state ────────────────────────────────────────────
     pub empty_state_title: &'static str,
@@ -401,10 +426,14 @@ impl Strings {
     pub fn replace_truncated(&self, limit: usize) -> String {
         match self.lang {
             Lang::En => {
-                format!("Showing the first {limit} matches; narrow the query to see the rest.")
+                format!(
+                    "Only the first {limit} matches are listed and Replace All acts on listed matches; narrow the query to see the rest."
+                )
             }
             Lang::Zh => {
-                format!("仅显示前 {limit} 处匹配；请缩小搜索范围以查看其余结果。")
+                format!(
+                    "仅列出前 {limit} 处匹配，“全部替换”只作用于已列出的结果；请缩小搜索范围以查看其余结果。"
+                )
             }
         }
     }
@@ -455,6 +484,33 @@ impl Strings {
             Lang::Zh => {
                 format!("已从备份恢复 {restored} 个文件；跳过 {skipped} 个，失败 {failed} 个。")
             }
+        }
+    }
+
+    /// Undo button label showing how many replacement operations remain.
+    pub fn replace_undo_count(&self, remaining: usize) -> String {
+        match self.lang {
+            Lang::En => format!("Undo Last Replace ({remaining})"),
+            Lang::Zh => format!("撤销上次替换（{remaining} 步）"),
+        }
+    }
+
+    /// Live feedback: replacement operations still available to undo.
+    pub fn replace_undo_steps_left(&self, remaining: usize) -> String {
+        match self.lang {
+            Lang::En => {
+                let step_word = if remaining == 1 { "step" } else { "steps" };
+                format!("{remaining} undo {step_word} left.")
+            }
+            Lang::Zh => format!("还可撤销 {remaining} 步。"),
+        }
+    }
+
+    /// Regex compilation error shown live in the replacement panel.
+    pub fn replace_pattern_error(&self, detail: &str) -> String {
+        match self.lang {
+            Lang::En => format!("Regex error: {detail}"),
+            Lang::Zh => format!("正则表达式错误：{detail}"),
         }
     }
 
@@ -694,7 +750,13 @@ pub static EN: Strings = Strings {
     replace_preview_loading: "Loading preview…",
     replacing: "Replacing...",
     undoing: "Restoring backups...",
-    replace_semantics: "Literal match, ignoring case (Unicode lowercase). Replacement text is inserted verbatim; regex and $1 are not supported. Each file keeps its encoding, BOM and line endings.",
+    replace_semantics: "Literal match ignores case (Unicode lowercase). Enable Regex for regex-lite syntax: $1, ${name} and $$ expansion are supported; lookaround, backreferences, \\p{...} and Unicode \\w are not. Regex matches may span lines; empty matches are ignored. Whole word is Unicode-aware. Preserve case maps ALL CAPS, all lower and Title Case from the matched text. NFC normalization matches canonically equivalent forms and writes NFC; off keeps original bytes. Encoding, BOM and line endings are preserved. Both Replace buttons act on the listed results; undo history is kept per folder, survives restarts and skips conflicting files.",
+    replace_opt_regex: "Regex",
+    replace_opt_match_case: "Match case",
+    replace_opt_whole_word: "Whole word",
+    replace_opt_preserve_case: "Preserve case",
+    replace_opt_nfc: "NFC normalize",
+    replace_select: "Select",
     replace_nothing_selected: "Check at least one match to replace.",
     replace_skip_unsaved: "skipped: the open tab has unsaved changes",
     replace_skip_conflict: "skipped: file changed on disk since the search",
@@ -890,6 +952,14 @@ pub static EN: Strings = Strings {
     no_space_count_suffix: "without spaces",
     status_toggle_eol_hint: "Click to switch line ending (LF / CRLF)",
     status_reset_zoom_hint: "Click to reset zoom (Ctrl+0)",
+    prev_match: "Previous match",
+    next_match: "Next match",
+    tab_unsaved: "unsaved",
+    window_minimize: "Minimize",
+    window_maximize: "Maximize",
+    window_restore: "Restore",
+    window_close: "Close window",
+    shortcut_leave_editor: "Leave the editor (press Esc, then Tab)",
 
     empty_state_title: "No document open",
 };
@@ -952,7 +1022,13 @@ pub static ZH: Strings = Strings {
     replace_preview_loading: "正在加载预览…",
     replacing: "正在替换…",
     undoing: "正在恢复备份…",
-    replace_semantics: "按字面匹配、忽略大小写（Unicode 小写映射）。替换文本原样插入，不支持正则和 $1；各文件保留原编码、BOM 与换行符。",
+    replace_semantics: "字面匹配默认忽略大小写（Unicode 小写映射）。启用“正则”后使用 regex-lite 语法：支持 $1、${name}、$$ 捕获展开；不支持环视、反向引用、\\p{...} 与 Unicode \\w。正则匹配可跨行，空匹配会被忽略。全词匹配按 Unicode 词边界判断。保留大小写按匹配原文的全大写、全小写或首字母大写样式映射替换文本。启用 NFC 归一化后，规范等价形式可命中并写回 NFC；关闭时保留原字节。各文件保留原编码、BOM 与换行符。两个替换按钮只作用于已列出的结果；撤销历史按文件夹保存，跨重启保留并跳过外部修改的文件。",
+    replace_opt_regex: "正则",
+    replace_opt_match_case: "区分大小写",
+    replace_opt_whole_word: "全词匹配",
+    replace_opt_preserve_case: "保留大小写",
+    replace_opt_nfc: "NFC 归一化",
+    replace_select: "选择",
     replace_nothing_selected: "请先勾选至少一处匹配。",
     replace_skip_unsaved: "已跳过：打开的标签页有未保存修改",
     replace_skip_conflict: "已跳过：文件在搜索后已被磁盘上的其他程序修改",
@@ -1148,6 +1224,14 @@ pub static ZH: Strings = Strings {
     no_space_count_suffix: "不含空格",
     status_toggle_eol_hint: "点击切换换行符（LF / CRLF）",
     status_reset_zoom_hint: "点击重置缩放（Ctrl+0）",
+    prev_match: "上一个匹配",
+    next_match: "下一个匹配",
+    tab_unsaved: "未保存",
+    window_minimize: "最小化",
+    window_maximize: "最大化",
+    window_restore: "还原",
+    window_close: "关闭窗口",
+    shortcut_leave_editor: "离开编辑器（先按 Esc，再按 Tab）",
 
     empty_state_title: "没有打开的文档",
 };
@@ -1210,6 +1294,12 @@ mod tests {
             (en.replacing, zh.replacing),
             (en.undoing, zh.undoing),
             (en.replace_semantics, zh.replace_semantics),
+            (en.replace_opt_regex, zh.replace_opt_regex),
+            (en.replace_opt_match_case, zh.replace_opt_match_case),
+            (en.replace_opt_whole_word, zh.replace_opt_whole_word),
+            (en.replace_opt_preserve_case, zh.replace_opt_preserve_case),
+            (en.replace_opt_nfc, zh.replace_opt_nfc),
+            (en.replace_select, zh.replace_select),
             (en.replace_nothing_selected, zh.replace_nothing_selected),
             (en.replace_skip_unsaved, zh.replace_skip_unsaved),
             (en.replace_skip_conflict, zh.replace_skip_conflict),
@@ -1240,6 +1330,19 @@ mod tests {
         assert_eq!(en.replace_backup_hint("C:/x"), "Backups are kept in C:/x");
         assert!(en.replace_truncated(10).contains("10"));
         assert_eq!(en.replace_more(2), "+ 2 more");
+        assert_eq!(en.replace_undo_count(3), "Undo Last Replace (3)");
+        assert_eq!(zh.replace_undo_count(3), "撤销上次替换（3 步）");
+        assert_eq!(en.replace_undo_steps_left(1), "1 undo step left.");
+        assert_eq!(en.replace_undo_steps_left(2), "2 undo steps left.");
+        assert_eq!(zh.replace_undo_steps_left(2), "还可撤销 2 步。");
+        assert_eq!(
+            en.replace_pattern_error("look-around is not supported"),
+            "Regex error: look-around is not supported"
+        );
+        assert_eq!(
+            zh.replace_pattern_error("look-around is not supported"),
+            "正则表达式错误：look-around is not supported"
+        );
     }
 
     #[test]

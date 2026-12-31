@@ -13,6 +13,7 @@
 | 2026-12-27 | [全文档块视图后的 5MB 启动/内存/关闭基线](2026-12-27-block-view-migration.md) | 0.4.1 / `develop@50f0358` + Phase 3 块视图 | [startup CSV](data/2026-12-27-block-view-startup-samples.csv) · [summary JSON](data/2026-12-27-block-view-summary.json) · [summary MD](data/2026-12-27-block-view-summary.md) |
 | 2026-12-27 | [块视图关闭延迟修复与 5MB gate 复测](2026-12-27-block-view-close-fix.md) | 0.4.1 / `develop@3bf0e58` + widget_ranges 线性化 | [startup CSV](data/2026-12-27-block-view-close-fix-startup-samples.csv) · [summary JSON](data/2026-12-27-block-view-close-fix-summary.json) · [summary MD](data/2026-12-27-block-view-close-fix-summary.md) |
 | 2026-12-31 | [复杂文档 egui 帧基线（表格/图片/公式/混合大文档）](2026-12-31-complex-doc-baseline.md) | 0.5.1 / `perf/complex-doc-baseline`（基于 `bb1fd13`）/ release | [主数据 CSV](data/2026-12-31-complex-doc-samples.csv) · [summary JSON](data/2026-12-31-complex-doc-summary.json) · [summary MD](data/2026-12-31-complex-doc-summary.md) · [重复 clean CSV](data/2026-12-31-complex-doc-repeat-clean.csv) · [纯正文参照](data/2026-12-31-complex-doc-plain-reference.txt) |
+| 2026-12-31 | [复杂文档编辑/滚动优化复测](2026-12-31-complex-doc-optimized.md) | 0.5.1 / `perf/complex-doc-hotpaths@3d209c2`（基于 `601da01`）/ release | [优化前 CSV](data/2026-12-31-complex-doc-optimized-before.csv) · [优化后 CSV](data/2026-12-31-complex-doc-optimized-after.csv) |
 
 ## 约定
 

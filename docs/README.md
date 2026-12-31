@@ -19,6 +19,7 @@
 | [benchmarks/2026-12-27-block-view-migration.md](benchmarks/2026-12-27-block-view-migration.md) | Full-document block-view migration startup/memory/close baseline (close latency not yet met) |
 | [benchmarks/2026-12-27-block-view-close-fix.md](benchmarks/2026-12-27-block-view-close-fix.md) | Block-view close-latency root cause and fix, plus 5 MB release gate recheck (49/49 valid samples) |
 | [benchmarks/2026-12-31-complex-doc-baseline.md](benchmarks/2026-12-31-complex-doc-baseline.md) | Complex-document frame baseline (tables, images, formulas, mixed large): open/input/scroll/reflow medians and p95, hotspots and measurement limits |
+| [benchmarks/2026-12-31-complex-doc-optimized.md](benchmarks/2026-12-31-complex-doc-optimized.md) | Complex-document optimization recheck: per-item Markdown parse cache, A/B input/scroll gains, open/reflow limits, and raw CSV evidence |
 | [audits/accessibility-keyboard-2026-12-31.md](audits/accessibility-keyboard-2026-12-31.md) | Accessibility and keyboard-only path audit: custom control names/roles/states, modal focus lifecycle, shortcuts, focus rings, EN/ZH copy, and Top 5 quick wins |
 | [../scripts/bench/README.md](../scripts/bench/README.md) | Corpus generator, startup measurement scripts, and safety boundaries |
 
