@@ -30,6 +30,38 @@ pub fn fade(c: Rgba8, t: f32) -> Color32 {
     )
 }
 
+/// Paints the shared focus ring around a widget when it owns the keyboard.
+pub fn focus_ring(
+    ui: &Ui,
+    response: &Response,
+    rect: egui::Rect,
+    rounding: Rounding,
+    tokens: &Tokens,
+) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            rounding,
+            Stroke::new(
+                tokens.control.focus_ring_width,
+                color(tokens.colors.focus_ring),
+            ),
+        );
+    }
+}
+
+fn finish_button(ui: &mut Ui, tokens: &Tokens, response: Response) -> Response {
+    focus_ring(
+        ui,
+        &response,
+        response.rect,
+        Rounding::same(tokens.control.radius_small),
+        tokens,
+    );
+    super::widgets::focus_scope_register(ui.ctx(), response.id);
+    response
+}
+
 /// An egui color with its alpha scaled by an animation progress.
 pub fn fade_color(c: Color32, t: f32) -> Color32 {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
@@ -82,7 +114,7 @@ pub fn primary_button(
         .add(egui::Button::new(text).min_size(resolve_button_min(tokens, min_size)))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     *ui.visuals_mut() = plain;
-    response
+    finish_button(ui, tokens, response)
 }
 
 /// A destructive confirmation button filled with the error color.
@@ -110,7 +142,7 @@ pub fn danger_button(
         .add(egui::Button::new(text).min_size(resolve_button_min(tokens, min_size)))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     *ui.visuals_mut() = plain;
-    response
+    finish_button(ui, tokens, response)
 }
 
 /// A button that only answers with its label: the way out of a dialog, and
@@ -140,7 +172,7 @@ pub fn ghost_button(
         .add(egui::Button::new(text).min_size(resolve_button_min(tokens, min_size)))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     *ui.visuals_mut() = plain;
-    response
+    finish_button(ui, tokens, response)
 }
 
 /// A button beside the primary one: a filled well with an outline, so it
@@ -177,7 +209,7 @@ pub fn secondary_button(
         .add(egui::Button::new(text).min_size(resolve_button_min(tokens, min_size)))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     *ui.visuals_mut() = plain;
-    response
+    finish_button(ui, tokens, response)
 }
 
 /// Fill for a field, track or hovered row sitting on a floating surface. In
