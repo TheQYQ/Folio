@@ -24,10 +24,11 @@ SodaMD 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完�
   以纯文本源码编辑，通过 File 菜单 / 命令面板 / `Ctrl+Shift+L` 编译并在系统默认 PDF 查看器中预览，
   错误诊断与日志显示在应用内。HTML/PDF 导出也会内嵌 TeX Live 渲染的公式（无 TeX 时保留源码）。
 - **专注写作**：源码模式、专注模式、打字机模式与只读模式；撤销/重做、查找替换，
-  列表、任务和引用的 Enter 续写与悬挂缩进，以及编辑器右键菜单、选区浮动格式条
+  列表、任务和引用的 Enter 续写与悬挂缩进（表格渲染态单元格的续行也按同一规则对齐），以及编辑器右键菜单、选区浮动格式条
   （行内格式与列表/任务/引用转换）、行首 `/` 快捷插入块与输入定界符自动包裹选区。
 - **工作区与导航**：可拖动排序的多标签页、多窗口、文件树、随滚动同步的文档大纲、命令面板（71 条命令）、
-  跨文件搜索、版本历史、最近文件与拖放打开。
+  跨文件搜索与替换（预览、勾选文件或单条命中、保留原编码/换行、外部变更检测、备份与撤销上次替换）、版本历史、最近文件与拖放打开；
+  正常退出后恢复已保存标签的顺序与活动标签、每标签光标/滚动位置、侧栏与查找栏状态（未命名文档不进入普通会话）。
 - **导出与打印**：GFM HTML 导出跟随当前主题与排版设置（可将本地图片内嵌为 data URI 单文件）；A4 PDF 导出跟随当前主题配色与排版设置（字号/行高/内容宽度）、内嵌 Inter、Noto Sans SC、
   JetBrains Mono 与 Noto Emoji（文本可选中、可搜索），并在缺图/原始 HTML/脚注等无法完整呈现时给出提示；在 Windows 上还可交给系统打印。
 - **可靠的本地编辑**：BOM / chardetng / UTF-8 编码探测与编码保真写回、LF/CRLF 切换、
@@ -133,7 +134,7 @@ HTML 导出的断言下限为 672；两项都只升不降。
 - [docs/HANDOFF_MAINTAINABILITY.md](docs/HANDOFF_MAINTAINABILITY.md) — 可维护性观测与模块化重构交接（MI 基线、流程与后续候选）
 - [docs/DOMAIN.md](docs/DOMAIN.md) — 领域语言、边界约定与核心不变量（DDD-lite 参考）
 - [CI/CD 强化设计](docs/plans/2026-12-22-cicd-pipeline-design.md) / [实施计划](docs/plans/2026-12-22-cicd-pipeline.md) — 已完成的流水线设计与实施记录
-- 性能基线：[debug 初版](docs/benchmarks/2026-12-23-baseline.md) · [release 根因与干净关闭](docs/benchmarks/2026-12-23-release-profile.md) · [分段视口虚拟化](docs/benchmarks/2026-12-24-viewport-virtualization.md) · [纯正文 5MB 基线](docs/benchmarks/2026-12-27-plain-editor-baseline.md) · [块视图迁移](docs/benchmarks/2026-12-27-block-view-migration.md) · [块视图关闭延迟修复](docs/benchmarks/2026-12-27-block-view-close-fix.md) — 启动耗时、工作集与关闭；测量口径见 [scripts/bench/README.md](scripts/bench/README.md)
+- 性能基线：[debug 初版](docs/benchmarks/2026-12-23-baseline.md) · [release 根因与干净关闭](docs/benchmarks/2026-12-23-release-profile.md) · [分段视口虚拟化](docs/benchmarks/2026-12-24-viewport-virtualization.md) · [纯正文 5MB 基线](docs/benchmarks/2026-12-27-plain-editor-baseline.md) · [块视图迁移](docs/benchmarks/2026-12-27-block-view-migration.md) · [块视图关闭延迟修复](docs/benchmarks/2026-12-27-block-view-close-fix.md) · [复杂文档帧基准](docs/benchmarks/2026-12-31-complex-doc-baseline.md) — 启动耗时、工作集、关闭与复杂文档帧耗时；测量口径见 [scripts/bench/README.md](scripts/bench/README.md)
 - [AGENTS.md](AGENTS.md) — 仓库约定，人类与 AI 代理均适用
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 开发环境与 Pull Request 流程
 - [SECURITY.md](SECURITY.md) / [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — 安全报告与行为准则

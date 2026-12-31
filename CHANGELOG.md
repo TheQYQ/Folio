@@ -23,6 +23,21 @@ and this project adheres to
   diagnostics/log dialog, and opening the PDF in the system default viewer.
 - Settings for TeX Live bin directory, formula preamble, enable toggle, and
   document engine, persisted with backward-compatible defaults.
+- Session restore now reopens saved tabs in order and restores the active tab,
+  per-tab cursor and scroll position, sidebar visibility/panel/root/expanded
+  folders, and find/replace bar state. Missing or unreadable files are skipped,
+  out-of-range positions are clamped, old `session` path lists still load, and
+  untitled documents and crash snapshots keep their existing semantics.
+- Folder search now supports workspace-wide replacement: background previews,
+  per-file and per-match selection, replacement of selected matches or all
+  matches, preserved encoding/BOM/line endings, atomic writes, external-change
+  and unsaved-tab safeguards, and one-click undo of the latest replacement
+  from session backups.
+- Added an ignored complex-document frame benchmark (table-, image-, formula-,
+  and mixed-large documents) and its release baseline report, with hotspots
+  and measurement limits; no production hot-path optimization was included.
+- Added an accessibility and keyboard-only audit report (14 findings with code
+  evidence and Top 5 quick wins); product code was not changed by the audit.
 
 ### Changed
 
@@ -37,6 +52,9 @@ and this project adheres to
 
 ### Fixed
 
+- Wrapped lines in rendered/committed table cells now use the same hanging
+  indent as body lists, tasks, and blockquotes; the actively edited cell still
+  uses the independent text widget and keeps its existing behavior.
 - Closing a file watcher now releases the target and parent directory handles
   synchronously (`1254621`), so an immediate rename or delete of a watched file
   no longer fails with a sharing violation on Windows.

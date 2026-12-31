@@ -3,13 +3,21 @@
 > **日期**：2026-12-31
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（749 项测试通过、12 项忽略）。
+> workspace 版本 0.5.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（766 项测试通过、13 项忽略）。
 > **一致性基线**：GFM HTML 导出 672/672 = 100%（断言下限 672，只升不降）；块树往返 672/672 = 100%。
 > **下一次发布**：待决定（版本号、范围与时间由维护者确定；发布流程见第二节）。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-31）
+
+- **2026-12-31：产品体验与质量收尾批次（会话恢复、工作区替换、表格续行缩进、复杂文档基准、无障碍审计）。**
+  - **会话恢复增强**：`Preferences` 新增可选 `session_tabs: Option<Vec<SessionTab>>`（路径、光标、滚动）与 `session_active`、侧栏面板/展开目录/根目录、查找栏状态（开关、查询/替换文本、替换行、当前索引）；旧 `session: Vec<String>` 继续镜像写入并在新字段缺失时回退，未命名标签与崩溃恢复快照语义不变；缺失/不可读路径跳过，光标/滚动钳制；启动首帧前恢复光标与焦点并抑制自动滚动覆盖已恢复偏移。实现位于 `crates/config/src/lib.rs`、`tabs.rs`、`main.rs`、`editor.rs`、`editor/view.rs`。
+  - **工作区全局查找替换**：在现有文件夹后台搜索基础上新增 Replace 模式、按文件/单条命中选择、后台预览与替换、取消/过期结果丢弃；搜索/预览/替换/撤销共用 `crates/fs/src/replace.rs` 的逐字符 Unicode 小写折叠、非重叠字面匹配；保留原编码/BOM/CRLF，原子写；按原字节指纹检测外部变更，跳过未保存的打开标签；替换前备份到 `<配置目录>/replace-backups/session-<pid>/manifest.tsv`，可撤销最近一次替换（之后又被外部修改则跳过并报告冲突）；不支持正则/全词/保留大小写/NFC 归一化。UI 在 `folder_replace.rs`，旧 `dialogs.rs` 文件夹搜索 UI 已移除，文案在 `i18n.rs` 成对维护。
+  - **表格单元格悬挂缩进**：`editor/table_grid.rs` 的已提交/渲染态单元格复用排版层悬挂缩进（列表、任务、引用续行按前缀宽度对齐；编辑态独立 `TextEdit` 保持原行为）；新增布局回归测试。
+  - **复杂文档性能基线**：新增忽略型基准 `editor/bench_complex.rs`（表格/图片/公式/混合大文档的 open/input/scroll/reflow），release 主测（合成 egui 帧，非真实窗口输入延迟）：`mixed-large` 1.0MB open 165.7ms、input 中位 160.7ms、scroll p95 145.9ms；`table-dense` 262KB input 中位 26.0ms；热点为大文档编辑后整帧重建/可见表格与公式重复布局，未改生产热路径。报告见 [2026-12-31-complex-doc-baseline.md](benchmarks/2026-12-31-complex-doc-baseline.md)。
+  - **无障碍与纯键盘审计**：新增 [accessibility-keyboard-2026-12-31.md](audits/accessibility-keyboard-2026-12-31.md)，共 14 条发现（Critical 1 / High 5 / Medium 5 / Low 3）：Critical 为模态层/命令面板不接管键盘焦点，背景编辑器仍可编辑（F-01）；Top 5 见报告，仅审计未改产品代码。
+  - **验证**：四道门禁全绿（fmt=0 / clippy=0 / test=0 / build=0）；workspace 766 passed / 13 ignored（app 550/11、config 13、document 55/1、fs 69、markdown 58/1、conformance 3、theme 18）；忽略项为手工 release 基准与需本机 TeX Live 的冒烟测试。另在隔离 `SODAMD_CONFIG_DIR` 的实机窗口验证：无参数重启恢复双标签顺序/活动标签/滚动位置、Outline 侧栏与 Find `needle`（1/2）；工作区替换预览 3 处，Replace Selected 写入 2 个文件并生成备份，Undo Last Replace 后两文件与原文 diff=0；表格内 list/quote/task 续行对齐正常。
 
 - **2026-12-28 → 2026-12-31：可维护性观测与模块化重构批次。**
   - **观测设施**：`.maintainability/collect_mi.py`（仅 Python 标准库）向 `observations.jsonl` 追加观测并生成 `MI_REPORT.md`；流程交接见 2026-12-30 的 [HANDOFF_MAINTAINABILITY.md](HANDOFF_MAINTAINABILITY.md)。截至 2026-12-31 共 86 条观测：project MI 从 39.40 升至 46.25（最近三条 46.21 → 46.21 → 46.25），行覆盖率 83.07%，红模块 0、crate 依赖环 0，决策 `MODULARIZE_AND_DEVELOP`。
@@ -430,7 +438,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（749 通过、12 忽略，2026-12-31 复核）
+**测试**：`cargo test --workspace` 全绿（766 通过、13 忽略，2026-12-31 复核）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
@@ -439,7 +447,7 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（2026-12-31 复核）**：`v0.5.1` 已发布（PR #270 合并入 `main` 后由标签触发 Release）；`[Unreleased]` 已累积 TeX Live 集成、软件渲染空闲 CPU 修复与 2026-12-28 → 2026-12-31 维护批次。**下一次发布的版本号、范围与时间待决定**；发布前仍需提升 workspace 版本、把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，并把提交经 PR 合入 `main` 后推送对应标签。
+**发布注意（2026-12-31 复核）**：`v0.5.1` 已发布（PR #270 合并入 `main` 后由标签触发 Release）；`[Unreleased]` 已累积 TeX Live 集成、软件渲染空闲 CPU 修复、2026-12-28 → 2026-12-31 维护批次与产品体验/质量收尾批次（会话恢复、工作区替换、表格续行缩进、复杂文档基准、无障碍审计）。**下一次发布的版本号、范围与时间待决定**；发布前仍需提升 workspace 版本、把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，并把提交经 PR 合入 `main` 后推送对应标签。
 
 ---
 
@@ -489,7 +497,7 @@ SodaMD/
 - ✅ 行内格式（粗体/斜体/代码/链接等）；数学公式 `$…$` / `$$…$$`（内置 TeX 子集含多行与矩阵/`cases`/`aligned` 等环境；检测到本机 TeX Live 时优先用 `latex` + `dvipng` 渲染完整公式并缓存，失败/无工具回退内置子集）；
   分式横线与根号用画笔绘制，公式源码留在缓冲区，光标所在行/光标触及的公式恢复原文，解析失败保持源码可见
 - ✅ 完整 LaTeX/TeX Live 可选集成（`.tex` 文档、公式导言区、异步缓存、HTML/PDF 公式导出、设置与诊断对话框；不捆绑 TeX Live）
-- ✅ 任务列表复选框可点击；列表、任务与引用的续行按标记宽度悬挂缩进（`layout::hang`，窄窗口用 `layout::hang_fitted` 重排）
+- ✅ 任务列表复选框可点击；列表、任务与引用的续行按标记宽度悬挂缩进（`layout::hang`，窄窗口用 `layout::hang_fitted` 重排）；表格渲染态/已提交单元格复用同一悬挂缩进，编辑态单元格仍为独立 `TextEdit`
 - ✅ 表格 widget（`editor/table_grid.rs` + `commands/table_model.rs`）：列对齐、列线、Tab/Shift+Tab 跳格、末行 Tab 续行、
   增删行列、失焦提交；单元格内链接 Ctrl+Click；表格工具栏可增删行列、设置列对齐
 - ✅ GFM 提示块（`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`）画成提示底板；
@@ -514,12 +522,12 @@ SodaMD/
   行首 `/` 斜杠快捷插入块（标题/列表/任务/引用/代码块/公式块/表格/分隔线/图片）
 - ✅ 标签页（多文件 + 切换 + 关闭 + 脏标记；关到空显示空状态）；可拖动排序，右键菜单提供关闭其他 / 关闭已保存 / 复制路径
 - ✅ 侧栏文件树与大纲（整行可点；打开文件夹、点击打开文件、Open File 按钮）
-- ✅ 命令面板（Ctrl+Shift+P，71 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
+- ✅ 命令面板（Ctrl+Shift+P，71 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索与替换（Ctrl+Shift+F；Replace 模式支持预览、按文件/单条命中选择、全部替换与撤销上次替换，保留编码/换行、检测外部变更并跳过未保存标签）、快捷键速查表
 - ✅ 可点击状态栏（换行符徽章切换 LF/CRLF、缩放徽章恢复 100%）、链接悬停地址提示、光标离开视口时大纲高亮跟随滚动、可滚过文末
 - ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存，以及 TeX Live 启用/目录/公式导言区/文档引擎；持久化到 `%APPDATA%\sodamd\preferences.json`）
 - ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
 - ✅ 主题系统（build.rs 只解析含 `--editorBgColor:` 的 `assets/themes/**/*.theme.css`，生成 32 个编辑器预设 + 手写 Light/Dark；Prism 语法与导出样式源文件保留但不进入主题菜单；主题菜单可切换并记忆）
-- ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；Windows 上经 Win32 非客户区子类获得原生缩放边框、标题栏（Aero Snap）与 DWM 阴影（`chrome.rs`）；窗口大小与已保存文件路径的会话恢复（未命名标签、光标/滚动位置不恢复）
+- ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；Windows 上经 Win32 非客户区子类获得原生缩放边框、标题栏（Aero Snap）与 DWM 阴影（`chrome.rs`）；正常退出恢复窗口大小、已保存标签顺序与活动标签、每标签光标/滚动位置、侧栏可见/面板/根目录/展开目录及查找栏状态（未命名标签不进入普通会话，缺失/不可读路径跳过）
 - ✅ 窗口图标 + Windows 可执行文件图标嵌入（winresource）；独立 Markdown 文档图标与安装包可选文件关联
 - ✅ 版本历史（每文档保留最近 50 份快照）、外部修改保护、崩溃恢复（未保存缓冲区每 5 秒原子写入 `recovery/` 的单一快照，兼容旧格式；空备份清理目录；快照损坏或不可读时提示并保留原文件）、拖放打开、最近文件、编码与换行符保真、LF/CRLF 切换
 - ✅ 中英双语界面（`i18n` 模块；设置面板切换并持久化）、关于对话框
@@ -535,7 +543,7 @@ SodaMD/
 - **图片**：`Shift+Insert` 与 Ctrl+V 都支持纯图片剪贴板粘贴；撤销图片插入会把已写入 `.assets/` 的副本移入 `.sodamd-trash` 隔离区（不直接删除），重做时恢复；隔离区仍由用户手动管理。
 - **素材清理**：只扫描已打开标签、工作区与当前文档所在目录中的 `.md` / `.markdown` / `.txt` 引用，按归一化文件名保守匹配，
   不解析远程资源或复杂嵌入语法；当前文档未保存时不开放入口。未引用图片只移动到 `.sodamd-trash/quarantine-…/`，不会自动删除或清空隔离区。
-- **悬挂缩进**：由排版层完成，表格单元格内部的续行缩进仍受独立 widget 限制；极窄页面会限制侧边距并在缩进放不下时回退为不悬挂布局，但单个字形宽于可用宽度时仍只能由控件裁剪。
+- **悬挂缩进**：由排版层完成，表格渲染态/已提交单元格的续行已按列表/任务/引用前缀对齐；正在编辑的表格单元格仍使用独立 `TextEdit`，不套用悬挂缩进。极窄页面会限制侧边距并在缩进放不下时回退为不悬挂布局，但单个字形宽于可用宽度时仍只能由控件裁剪。
 - **IME**：组合输入守卫已有自动化状态机测试（见 `main.rs` 末尾测试，含微软拼音的候选选择与整句提交序列 `ime_ms_pinyin_*`），并在 2026-12-27 真实 Windows 窗口的微软拼音输入中验证了组合串、候选栏与提交。
 - **Enter 续写**：仅在疑似表格时线性扫描前文，未在列表项内嵌 HTML 块等更罕见组合上建模。
 - **大纲**：引用块/列表项内的 ATX 与 Setext 标题均已识别（容器内 Setext 依赖行首容器前缀与内容列匹配）；表格识别仍为近似模型。
@@ -546,9 +554,10 @@ SodaMD/
 - **分段模式撤销**：块视图文档的撤销/重做由 `EditorState` 的文档级 delta 栈承载（Ctrl+Z/Y 与菜单共用，跨分段/单元格）；重新加载与恢复版本会清空历史（有意）。source 模式仍使用整页 egui `TextEdit` undoer。
 - **分段视图其它已知项**：查找高亮、图片/公式与虚拟 item 已按 revision 缓存；可见单元格的 `cell_text` 解析结果现在按单元格 widget id 缓存并在 `clear`/`reset` 时释放。
 - **窗口**：Windows 上的原生缩放边框、标题栏（Aero Snap）与 DWM 阴影由 `chrome.rs` 的 Win32 子类提供；`WM_NCHITTEST` 命中结果与拖到屏幕左缘吸附（computer-use，2026-12-27）均已实机验证；DWM 阴影未做截图量化门禁。非 Windows 平台仍走 egui 自绘的拖动与缩放兜底。
-- **性能与虚拟化范围**：所有非 source 文档都走块视图与视口虚拟化；2026-12-27 的 5MB release 复测（49/49 样本有效）启动 942–962 ms、settle 工作集约 119–120 MiB、关闭 104–112 ms，性能 gate 全部达标（报告见 [块视图关闭延迟修复与 5MB gate 复测](benchmarks/2026-12-27-block-view-close-fix.md)）。输入延迟/连续滚动帧时间可运行忽略型基准 `bench_plain_editing_frames`（CPU 侧代理，方法与限制见 [scripts/bench/README.md](../scripts/bench/README.md)）；未设 CI 墙钟门槛，也未做 GPU 合成/真实输入延迟测量。旧的 debug/release 基线仅作历史对照。
+- **性能与虚拟化范围**：所有非 source 文档都走块视图与视口虚拟化；2026-12-27 的 5MB release 复测（49/49 样本有效）启动 942–962 ms、settle 工作集约 119–120 MiB、关闭 104–112 ms，性能 gate 全部达标（报告见 [块视图关闭延迟修复与 5MB gate 复测](benchmarks/2026-12-27-block-view-close-fix.md)）。2026-12-31 新增复杂文档合成帧基线（[复杂文档帧基准](benchmarks/2026-12-31-complex-doc-baseline.md)）：`mixed-large` 1.0MB open 165.7 ms、input 中位 160.7 ms、scroll p95 145.9 ms，`table-dense` 262KB input 中位 26.0 ms；数据来自进程内 egui 合成帧，不含 GPU 上传/显示/真实输入延迟，未设 CI 墙钟门槛，也未做生产热路径优化。输入延迟/连续滚动帧时间还可运行忽略型基准 `bench_plain_editing_frames`（CPU 侧代理，方法与限制见 [scripts/bench/README.md](../scripts/bench/README.md)）。旧的 debug/release 基线仅作历史对照。
 - **软件渲染降级动效**：wgpu 只枚举到 CPU 适配器（如 WARP/QXL 云桌面）时，为把聚焦空闲 CPU 从 600–1000 ms/s 降到 0，应用会关闭光标闪烁、egui 过渡动画与逐像素 dithering；这是有意的可用性取舍，硬件 GPU 路径保持完整动效。WARP 下单帧滚动/缩放填充耗时仍与面积相关（约 220 ms，见 2026-12-28 条目），无法在代码层消除。
-- **重启/会话持久化**：未单独在干净 VM 重启后做持久化验证，按已接受风险处理：安装包是标准 Inno Setup 文件复制 + HKCU 文件关联，无服务/驱动/开机启动项，重启持久性由文件系统保证。正常退出只保存窗口尺寸与已保存文件路径（`open_session`），不保存未命名标签、标签顺序、光标/滚动位置；崩溃或强杀跳过正常退出，仅周期性恢复快照覆盖未保存缓冲区。可选真机冒烟：在已安装的 Windows PC 上安装 → 重启 → 从开始菜单/双击 `.md` 启动 → 卸载。
+- **重启/会话持久化**：未单独在干净 VM 重启后做持久化验证，按已接受风险处理：安装包是标准 Inno Setup 文件复制 + HKCU 文件关联，无服务/驱动/开机启动项，重启持久性由文件系统保证。正常退出保存窗口尺寸与已保存标签的顺序/活动标签/每标签光标与滚动位置、侧栏可见/面板/根目录/展开目录和查找栏状态（`session_tabs`/`session_active`/`sidebar_*`/`find_*`，旧 `session` 列表继续兼容）；未命名标签不进入普通会话，缺失/不可读路径跳过；崩溃或强杀跳过正常退出，仅周期性恢复快照覆盖未保存缓冲区。源码模式及含表格/复杂虚拟滚动文档的恢复仅由单元测试覆盖；未在本次会话渲染过的非活动标签滚动钳制会推迟到首次渲染。
+- **工作区替换**：匹配为字面、忽略大小写的逐字符 Unicode 小写折叠（非重叠，无 locale 规则、无 NFC/NFD 归一化），不支持正则、全词匹配或保留大小写替换；文件遍历沿用现有 `files_under`（跳过隐藏文件/目录与不可读/二进制文件）。替换与撤销会安全跳过打开且未保存的标签、以及搜索后/替换后又被外部修改的文件并报告原因；备份与“撤销上次替换”仅覆盖当前会话最近一次替换，旧备份与 `manifest.tsv` 保留在配置目录供人工恢复，UI 不提供历史列表/自动清理，重启后不自动载入撤销项。
 - **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。
 
 ---
@@ -585,10 +594,10 @@ SodaMD/
 1. **GFM HTML 一致性**：672/672 已锁定，断言下限 672；`to_html_commonmark` 覆盖非扩展章节，
    `(extension)` 章节使用 GFM 管线。修改导出路径时保持两项断言不下降。
 2. **数学与 LaTeX/TeX Live**：Markdown 公式已支持本机 TeX Live 优先 + 内置子集回退，`.tex` 文档可完整编译并在系统 PDF 查看器预览；DVI 公式管线不支持 XeLaTeX/LuaLaTeX 专属导言区，公式为位图缓存。后续可在不破坏「解析不了就保留源码」与异步回退约定的前提下评估矢量/应用内 PDF 预览；TeX Live 相关限制与缓存位置见第五节。
-3. **编辑体验**：真实微软拼音 IME 已做实机回归；表格单元格内部的悬挂缩进仍受独立 widget 限制；
-   极端宽度下单个超宽字形只能依赖控件裁剪。输入/滚动性能可按 `scripts/bench/README.md` 的基准方法复测。
+3. **编辑体验与性能**：真实微软拼音 IME 已做实机回归；表格渲染态/已提交单元格的悬挂缩进已修复，正在编辑的单元格仍受独立 `TextEdit` 限制；极端宽度下单个超宽字形只能依赖控件裁剪。复杂文档合成帧基线显示编辑后整帧重建是首要热点（`mixed-large` input 中位约 161 ms），下一步应先做分段计时/profiler 再优化，复测方法见 `docs/benchmarks/2026-12-31-complex-doc-baseline.md` 与 `scripts/bench/README.md`。
 4. **可维护性观测与模块化重构**：按 [HANDOFF_MAINTAINABILITY.md](HANDOFF_MAINTAINABILITY.md) 的流程，从 `.maintainability/observations.jsonl` 最新记录的 `lowest_functions` 选取低 MI 函数做小步等行为拆分，每次提交后追加观测并复核行覆盖率；截至 2026-12-31 共 86 条观测，project MI 46.25，行覆盖率 83.07%。
-5. **下一次发布**：版本号、范围与时间**待决定**（workspace 版本仍为 0.5.1）；决定发布时再整理 `CHANGELOG.md` 的 `[Unreleased]`、提升版本号，并按第二节流程经 PR 合入 `main` 后打 tag。
+5. **无障碍与键盘路径**：按 [accessibility-keyboard-2026-12-31.md](audits/accessibility-keyboard-2026-12-31.md) 的 Top 5 优先修复，先处理 Critical 的模态层/命令面板焦点接管与背景编辑器误改（F-01），再补文本输入可访问名称、自绘控件 AccessKit 节点/焦点环与错误状态播报；修复时补最小回归测试。
+6. **下一次发布**：版本号、范围与时间**待决定**（workspace 版本仍为 0.5.1）；决定发布时再整理 `CHANGELOG.md` 的 `[Unreleased]`、提升版本号，并按第二节流程经 PR 合入 `main` 后打 tag。
 
 **Windows 安装包**（`packaging/windows/SodaMD.iss` 是 Inno Setup 脚本）
 

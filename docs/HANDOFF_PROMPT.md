@@ -12,7 +12,7 @@
 
 **然后按这个顺序干活**：
 
-1. 依次跑四道门禁确认基线（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；当前 749 项测试通过、12 项忽略，编译零错误；忽略项为手工 release 基准与需本机 TeX Live 的冒烟测试）
+1. 依次跑四道门禁确认基线（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；当前 766 项测试通过、13 项忽略，编译零错误；忽略项为手工 release 基准与需本机 TeX Live 的冒烟测试）
 2. 读 `docs/HANDOFF.md` 第八节的下一步建议，挑一项开工
 3. 改完跑四道门禁：`cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` + `cargo build --workspace`
 
