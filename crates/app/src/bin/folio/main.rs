@@ -241,7 +241,7 @@ fn main() -> ExitCode {
             // The system title bar is a light band that clashes with the
             // warm chrome, so the window draws its own controls instead.
             .with_decorations(false)
-            .with_icon(window_icon()),
+            .with_icon(icons::AppIcon::from_id(&prefs.app_icon).icon_data()),
         // Dithering adds per-pixel noise to every painted pixel; on a CPU
         // rasterizer that cost buys nothing visible.
         dithering: !software,
@@ -310,15 +310,6 @@ fn software_renderer() -> bool {
         && adapters
             .iter()
             .all(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
-}
-
-fn window_icon() -> Arc<egui::IconData> {
-    eframe::icon_data::from_png_bytes(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/icons/icon.png"
-    )))
-    .expect("assets/icons/icon.png is embedded, so it decodes")
-    .into()
 }
 
 /// Which list the sidebar shows.
@@ -3353,6 +3344,20 @@ impl Shell {
 
     fn set_dark(&mut self, dark: bool) {
         self.set_theme(if dark { "Dark" } else { "Light" });
+    }
+
+    fn app_icon(&self) -> icons::AppIcon {
+        icons::AppIcon::from_id(&self.prefs.app_icon)
+    }
+
+    /// Switches the active window/taskbar icon immediately and persists the choice.
+    fn set_app_icon(&mut self, icon: icons::AppIcon, ctx: &egui::Context) {
+        if self.app_icon() == icon && self.prefs.app_icon == icon.id() {
+            return;
+        }
+        self.prefs.app_icon = icon.id().to_owned();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(icon.icon_data())));
+        self.persist();
     }
 
     fn set_font_size(&mut self, size: f32) {

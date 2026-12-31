@@ -1,10 +1,11 @@
 //! Unified linear vector icons drawn on a 16px / 20px grid with a consistent
 //! 1.5px stroke (crisp at every DPI scale, zero external image dependencies).
 
-use eframe::egui::{self, Color32, Painter, Pos2, Rect, Rounding, Stroke};
-use folio_theme::Tokens;
+use std::sync::Arc;
 
-use crate::style;
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Rounding, Stroke};
+
+use crate::i18n::Strings;
 
 /// Standard stroke width for in-app linear UI icons.
 pub const STROKE: f32 = 1.5;
@@ -353,76 +354,249 @@ pub fn restore(painter: &Painter, center: Pos2, color: Color32, fill: Color32) {
     painter.rect_stroke(front, Rounding::same(1.5), stroke);
 }
 
-/// Minimal geometric Folio brand mark matching `assets/icons/app.svg`:
-/// paper squircle, fresh ice-blue `S` curve, and three rising soda bubbles.
-pub fn brand_mark(painter: &Painter, rect: Rect, tokens: &Tokens) {
-    let s = rect.width().min(rect.height());
-    let rounding = Rounding::same(s * 0.22);
-    let paper = style::color(tokens.colors.bg);
-    let border = style::color(tokens.colors.paper_border);
-    let accent = style::color(tokens.colors.accent);
-    let bubble_mid = accent.linear_multiply(0.8);
-    let bubble_light = accent.linear_multiply(0.5);
+/// Color palette for rendering a Folio folded-page icon variant as vector geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppIconPalette {
+    pub tile: Color32,
+    pub border: Option<Color32>,
+    pub front: Color32,
+    pub mid: Color32,
+    pub back: Color32,
+}
 
-    painter.rect_filled(rect, rounding, paper);
-    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, border));
+/// User-selectable Folio application icon styles (P1–P8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppIcon {
+    Obsidian,
+    #[default]
+    Paper,
+    Forest,
+    Crimson,
+    Espresso,
+    Indigo,
+    Teal,
+    Linen,
+}
+
+impl AppIcon {
+    /// All icon styles in picker display order (2×4 grid: P1–P4, P5–P8).
+    pub const ALL: [Self; 8] = [
+        Self::Obsidian,
+        Self::Paper,
+        Self::Forest,
+        Self::Crimson,
+        Self::Espresso,
+        Self::Indigo,
+        Self::Teal,
+        Self::Linen,
+    ];
+
+    /// Stable preference ID stored in `preferences.json`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Obsidian => "obsidian",
+            Self::Paper => "paper",
+            Self::Forest => "forest",
+            Self::Crimson => "crimson",
+            Self::Espresso => "espresso",
+            Self::Indigo => "indigo",
+            Self::Teal => "teal",
+            Self::Linen => "linen",
+        }
+    }
+
+    /// Maps a stored ID back to an icon style, defaulting to [`Self::Paper`].
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "obsidian" => Self::Obsidian,
+            "paper" => Self::Paper,
+            "forest" => Self::Forest,
+            "crimson" => Self::Crimson,
+            "espresso" => Self::Espresso,
+            "indigo" => Self::Indigo,
+            "teal" => Self::Teal,
+            "linen" => Self::Linen,
+            _ => Self::default(),
+        }
+    }
+
+    /// Localized short name shown in the Settings icon picker.
+    pub const fn label(self, s: &Strings) -> &'static str {
+        match self {
+            Self::Obsidian => s.icon_obsidian,
+            Self::Paper => s.icon_paper,
+            Self::Forest => s.icon_forest,
+            Self::Crimson => s.icon_crimson,
+            Self::Espresso => s.icon_espresso,
+            Self::Indigo => s.icon_indigo,
+            Self::Teal => s.icon_teal,
+            Self::Linen => s.icon_linen,
+        }
+    }
+
+    /// Vector colors matching the corresponding SVG / PNG asset.
+    pub const fn palette(self) -> AppIconPalette {
+        match self {
+            Self::Obsidian => AppIconPalette {
+                tile: Color32::from_rgb(0x18, 0x1A, 0x1F),
+                border: None,
+                front: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                mid: Color32::from_rgb(0xA8, 0xB0, 0xBC),
+                back: Color32::from_rgb(0x52, 0x5A, 0x66),
+            },
+            Self::Paper => AppIconPalette {
+                tile: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+                border: Some(Color32::from_rgb(0xD4, 0xDA, 0xE3)),
+                front: Color32::from_rgb(0x19, 0x1C, 0x22),
+                mid: Color32::from_rgb(0x5C, 0x66, 0x75),
+                back: Color32::from_rgb(0xB8, 0xC1, 0xCE),
+            },
+            Self::Forest => AppIconPalette {
+                tile: Color32::from_rgb(0x15, 0x36, 0x2B),
+                border: None,
+                front: Color32::from_rgb(0xF7, 0xFA, 0xF8),
+                mid: Color32::from_rgb(0x7B, 0xC4, 0xA4),
+                back: Color32::from_rgb(0x2D, 0x6E, 0x57),
+            },
+            Self::Crimson => AppIconPalette {
+                tile: Color32::from_rgb(0x8C, 0x2B, 0x27),
+                border: None,
+                front: Color32::from_rgb(0xFF, 0xFD, 0xFB),
+                mid: Color32::from_rgb(0xF2, 0xA7, 0x94),
+                back: Color32::from_rgb(0xBF, 0x56, 0x4B),
+            },
+            Self::Espresso => AppIconPalette {
+                tile: Color32::from_rgb(0x22, 0x1D, 0x19),
+                border: None,
+                front: Color32::from_rgb(0xFF, 0xFB, 0xF2),
+                mid: Color32::from_rgb(0xE8, 0xA8, 0x4B),
+                back: Color32::from_rgb(0x8F, 0x60, 0x27),
+            },
+            Self::Indigo => AppIconPalette {
+                tile: Color32::from_rgb(0x26, 0x1B, 0x47),
+                border: None,
+                front: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                mid: Color32::from_rgb(0xB4, 0x9C, 0xF8),
+                back: Color32::from_rgb(0x5E, 0x48, 0xA3),
+            },
+            Self::Teal => AppIconPalette {
+                tile: Color32::from_rgb(0x12, 0x38, 0x42),
+                border: None,
+                front: Color32::from_rgb(0xF7, 0xFC, 0xFC),
+                mid: Color32::from_rgb(0x6B, 0xC7, 0xCF),
+                back: Color32::from_rgb(0x2A, 0x6C, 0x79),
+            },
+            Self::Linen => AppIconPalette {
+                tile: Color32::from_rgb(0xEF, 0xEC, 0xE5),
+                border: Some(Color32::from_rgb(0xD5, 0xCF, 0xC4)),
+                front: Color32::from_rgb(0x1F, 0x21, 0x24),
+                mid: Color32::from_rgb(0xD9, 0x5B, 0x2B),
+                back: Color32::from_rgb(0xA3, 0x9C, 0x90),
+            },
+        }
+    }
+
+    fn png_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Paper => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/icons/icon.png"
+            )),
+            Self::Obsidian => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/icons/variants/obsidian.png"
+            )),
+            Self::Forest => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/icons/variants/forest.png"
+            )),
+            Self::Crimson => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/icons/variants/crimson.png"
+            )),
+            Self::Espresso => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/icons/variants/espresso.png"
+            )),
+            Self::Indigo => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/icons/variants/indigo.png"
+            )),
+            Self::Teal => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/icons/variants/teal.png"
+            )),
+            Self::Linen => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/icons/variants/linen.png"
+            )),
+        }
+    }
+
+    /// Decoded window/taskbar icon for this style.
+    pub fn icon_data(self) -> Arc<egui::IconData> {
+        eframe::icon_data::from_png_bytes(self.png_bytes())
+            .unwrap_or_else(|e| panic!("embedded icon '{}' failed to decode: {e}", self.id()))
+            .into()
+    }
+}
+
+/// Folio folded-page brand mark matching `assets/icons/app.svg` and its
+/// selectable P1–P8 palettes. Polygons are split into strictly convex parts
+/// because egui's `convex_polygon` fills via a triangle fan.
+pub fn brand_mark(painter: &Painter, rect: Rect, icon: AppIcon) {
+    let s = rect.width().min(rect.height());
+    let tile_rect = Rect::from_min_size(
+        rect.min + egui::vec2(14.0, 14.0) * (s / 256.0),
+        egui::vec2(228.0, 228.0) * (s / 256.0),
+    );
+    let rounding = Rounding::same(s * (52.0 / 256.0));
+    let palette = icon.palette();
+
+    painter.rect_filled(tile_rect, rounding, palette.tile);
+    if let Some(border) = palette.border {
+        painter.rect_stroke(
+            tile_rect,
+            rounding,
+            Stroke::new((s * (2.5 / 256.0)).max(1.0), border),
+        );
+    }
 
     let map = |x: f32, y: f32| egui::pos2(rect.left() + x * s / 256.0, rect.top() + y * s / 256.0);
-    let cubic =
-        |p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), out: &mut Vec<Pos2>| {
-            let steps = 16;
-            let start = if out.is_empty() { 0 } else { 1 };
-            for i in start..=steps {
-                let t = i as f32 / steps as f32;
-                let mt = 1.0 - t;
-                let x = mt.powi(3) * p0.0
-                    + 3.0 * mt.powi(2) * t * p1.0
-                    + 3.0 * mt * t.powi(2) * p2.0
-                    + t.powi(3) * p3.0;
-                let y = mt.powi(3) * p0.1
-                    + 3.0 * mt.powi(2) * t * p1.1
-                    + 3.0 * mt * t.powi(2) * p2.1
-                    + t.powi(3) * p3.1;
-                out.push(map(x, y));
-            }
-        };
+    let fill = |pts: &[(f32, f32)], color: Color32| {
+        let mapped = pts.iter().map(|&(x, y)| map(x, y)).collect();
+        painter.add(egui::Shape::convex_polygon(mapped, color, Stroke::NONE));
+    };
 
-    let mut points = Vec::with_capacity(49);
-    cubic(
-        (154.0, 84.0),
-        (138.0, 64.0),
-        (72.0, 64.0),
-        (74.0, 104.0),
-        &mut points,
+    // Back facet (concave pentagon split into 1 triangle + 1 convex quad).
+    fill(
+        &[(59.0, 174.0), (100.3, 159.8), (96.6, 174.0)],
+        palette.back,
     );
-    cubic(
-        (74.0, 104.0),
-        (76.0, 138.0),
-        (158.0, 134.0),
-        (160.0, 170.0),
-        &mut points,
-    );
-    cubic(
-        (160.0, 170.0),
-        (162.0, 212.0),
-        (90.0, 212.0),
-        (74.0, 188.0),
-        &mut points,
+    fill(
+        &[(59.0, 174.0), (96.6, 174.0), (143.2, 180.0), (132.7, 206.8)],
+        palette.back,
     );
 
-    let stroke_w = s * (27.0 / 256.0);
-    polyline(painter, &points, Stroke::new(stroke_w, accent));
-    let cap_r = stroke_w * 0.5;
-    painter.circle_filled(points[0], cap_r, accent);
-    painter.circle_filled(points[points.len() - 1], cap_r, accent);
+    // Mid facet (concave hexagon split into 2 convex quads).
+    fill(
+        &[(160.6, 80.4), (203.9, 85.7), (163.4, 176.0), (154.9, 139.9)],
+        palette.mid,
+    );
+    fill(
+        &[
+            (154.9, 139.9),
+            (163.4, 176.0),
+            (103.1, 168.7),
+            (107.5, 157.0),
+        ],
+        palette.mid,
+    );
 
-    // Three rising soda bubbles in the top-right negative space.
-    painter.circle_filled(map(186.0, 96.0), s * (11.5 / 256.0), bubble_mid);
-    painter.circle_filled(map(204.0, 64.0), s * (7.5 / 256.0), bubble_light);
-    painter.circle_stroke(
-        map(176.0, 52.0),
-        s * (5.5 / 256.0),
-        Stroke::new((s * (2.2 / 256.0)).max(1.0), accent),
+    // Front facet (convex quad).
+    fill(
+        &[(157.4, 49.6), (84.5, 75.6), (52.1, 170.3), (149.3, 135.5)],
+        palette.front,
     );
 }
 
@@ -463,6 +637,22 @@ mod tests {
             let img = image::load_from_memory(bytes)
                 .unwrap_or_else(|e| panic!("{name} failed to decode: {e}"));
             assert_eq!((img.width(), img.height()), (256, 256), "{name}");
+        }
+    }
+
+    #[test]
+    fn all_app_icon_variants_decode_and_roundtrip() {
+        assert_eq!(super::AppIcon::default(), super::AppIcon::Paper);
+        assert_eq!(super::AppIcon::from_id("unknown"), super::AppIcon::Paper);
+        for icon in super::AppIcon::ALL {
+            assert_eq!(super::AppIcon::from_id(icon.id()), icon);
+            let data = icon.icon_data();
+            let expected = if icon == super::AppIcon::Paper {
+                [256, 256]
+            } else {
+                [128, 128]
+            };
+            assert_eq!([data.width, data.height], expected, "{}", icon.id());
         }
     }
 

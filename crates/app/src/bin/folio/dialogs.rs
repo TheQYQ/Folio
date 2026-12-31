@@ -242,7 +242,7 @@ fn about(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
             ui.vertical_centered(|ui| {
                 let side = tokens.control.space_xl * 2.25;
                 let (mark, _) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
-                icons::brand_mark(ui.painter(), mark, tokens);
+                icons::brand_mark(ui.painter(), mark, shell.app_icon());
                 ui.add_space(tokens.control.space_md);
                 ui.label(
                     RichText::new(s.about_title)
@@ -379,6 +379,7 @@ fn shortcuts(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
 struct SettingsDraft {
     lang: Lang,
     dark: bool,
+    app_icon: icons::AppIcon,
     sidebar: bool,
     font_size: f32,
     line_height: f32,
@@ -395,6 +396,7 @@ impl SettingsDraft {
         Self {
             lang: shell.lang,
             dark: shell.is_dark(),
+            app_icon: shell.app_icon(),
             sidebar: shell.sidebar_visible,
             font_size: shell.font_size,
             line_height: shell.line_height,
@@ -407,12 +409,15 @@ impl SettingsDraft {
         }
     }
 
-    fn apply(self, shell: &mut Shell) {
+    fn apply(self, shell: &mut Shell, ctx: &egui::Context) {
         if self.lang != shell.lang {
             shell.set_lang(self.lang);
         }
         if self.dark != shell.is_dark() {
             shell.set_dark(self.dark);
+        }
+        if self.app_icon != shell.app_icon() {
+            shell.set_app_icon(self.app_icon, ctx);
         }
         if self.sidebar != shell.sidebar_visible {
             shell.set_sidebar(self.sidebar);
@@ -512,6 +517,104 @@ fn appearance_rows(
     if let Some(index) = segmented(ui, tokens, &[s.light, s.dark], usize::from(draft.dark)) {
         draft.dark = index == 1;
     }
+    ui.add_space(tokens.control.space_md);
+    settings_label(ui, tokens, s.app_icon);
+    app_icon_picker(ui, tokens, s, &mut draft.app_icon);
+}
+
+/// 2×4 visual picker for the selectable Folio folded-page icon palettes.
+fn app_icon_picker(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    s: &crate::i18n::Strings,
+    selected: &mut icons::AppIcon,
+) {
+    let gap = tokens.control.space_sm;
+    let cols = 4usize;
+    let card_w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
+    let icon_side = 36.0;
+    let pad_y = tokens.control.space_sm;
+    let card_h =
+        pad_y * 2.0 + icon_side + tokens.control.space_xs + tokens.typography.caption * 1.4;
+
+    egui::Grid::new("folio-app-icon-picker")
+        .num_columns(cols)
+        .spacing(egui::vec2(gap, gap))
+        .show(ui, |ui| {
+            for (idx, icon) in icons::AppIcon::ALL.into_iter().enumerate() {
+                let is_selected = *selected == icon;
+                let label = icon.label(s);
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(card_w, card_h), Sense::click());
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::RadioButton,
+                        true,
+                        is_selected,
+                        label,
+                    )
+                });
+
+                let hover_t = ui.ctx().animate_bool(response.id, response.hovered());
+                let fill = if is_selected {
+                    style::color(if response.hovered() {
+                        tokens.colors.accent_soft_hover
+                    } else {
+                        tokens.colors.accent_soft
+                    })
+                } else {
+                    style::interactive_fill(
+                        tokens,
+                        hover_t,
+                        response.is_pointer_button_down_on(),
+                        true,
+                    )
+                    .unwrap_or_else(|| style::color(tokens.colors.surface))
+                };
+                let border = if is_selected {
+                    style::color(tokens.colors.accent)
+                } else if response.hovered() {
+                    style::color(tokens.colors.border_strong)
+                } else {
+                    style::color(tokens.colors.border)
+                };
+                let stroke_w = if is_selected {
+                    tokens.control.focus_ring_width
+                } else {
+                    tokens.control.border_width
+                };
+                ui.painter().rect(
+                    rect,
+                    egui::Rounding::same(tokens.control.radius_small),
+                    fill,
+                    egui::Stroke::new(stroke_w, border),
+                );
+                let mark_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.top() + pad_y + icon_side * 0.5),
+                    egui::vec2(icon_side, icon_side),
+                );
+                icons::brand_mark(ui.painter(), mark_rect, icon);
+                let text_color = style::color(if is_selected {
+                    tokens.colors.accent_text
+                } else {
+                    tokens.colors.text_secondary
+                });
+                ui.painter().text(
+                    egui::pos2(rect.center().x, rect.bottom() - pad_y),
+                    egui::Align2::CENTER_BOTTOM,
+                    label,
+                    FontId::proportional(tokens.typography.caption),
+                    text_color,
+                );
+                if response.clicked() {
+                    *selected = icon;
+                }
+                if (idx + 1) % cols == 0 {
+                    ui.end_row();
+                }
+            }
+        });
 }
 
 /// The editor metrics: font size, line height and page width steppers.
@@ -717,7 +820,7 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
     if shown.is_some_and(|(_, closed)| closed) {
         close = true;
     }
-    draft.apply(shell);
+    draft.apply(shell, ctx);
     if close {
         shell.settings = false;
     }
