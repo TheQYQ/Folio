@@ -57,11 +57,11 @@ impl Theme {
     pub const fn light() -> Self {
         Self {
             name: "Light",
-            accent: Color::from_rgb(0.22, 0.48, 0.87),
+            accent: Color::from_rgb(0.098, 0.110, 0.133),
             text: Color::from_rgb(0.13, 0.13, 0.13),
             background: Color::from_rgb(1.0, 1.0, 1.0),
             code_bg: Color::from_rgb(0.96, 0.96, 0.96),
-            selection: Color::from_rgba(0.22, 0.48, 0.87, 0.3),
+            selection: Color::from_rgba(0.098, 0.110, 0.133, 0.3),
             sidebar_bg: Color::from_rgb(0.95, 0.95, 0.96),
             chrome_bg: Color::from_rgb(0.93, 0.93, 0.94),
             chrome_text: Color::from_rgb(0.25, 0.25, 0.25),
@@ -72,11 +72,11 @@ impl Theme {
     pub const fn dark() -> Self {
         Self {
             name: "Dark",
-            accent: Color::from_rgb(0.35, 0.65, 0.95),
+            accent: Color::from_rgb(0.722, 0.757, 0.808),
             text: Color::from_rgb(0.85, 0.85, 0.85),
             background: Color::from_rgb(0.11, 0.12, 0.14),
             code_bg: Color::from_rgb(0.15, 0.16, 0.19),
-            selection: Color::from_rgba(0.35, 0.65, 0.95, 0.3),
+            selection: Color::from_rgba(0.722, 0.757, 0.808, 0.3),
             sidebar_bg: Color::from_rgb(0.13, 0.14, 0.16),
             chrome_bg: Color::from_rgb(0.17, 0.18, 0.21),
             chrome_text: Color::from_rgb(0.7, 0.7, 0.7),
@@ -479,7 +479,7 @@ impl Colors {
             paper_border: Rgba8::hex(0xE8EAED),
             border_strong: Rgba8::hex(0xD1D5DB),
             divider: Rgba8::hex(0xE5E7EB),
-            focus_ring: Rgba8::hex_alpha(0x1E78D6, 150),
+            focus_ring: Rgba8::hex_alpha(0x191C22, 150),
 
             text: Rgba8::hex(0x1F2328),
             text_secondary: Rgba8::hex(0x5C6168),
@@ -487,16 +487,16 @@ impl Colors {
             text_muted: Rgba8::hex(0x8A9096),
             text_disabled: Rgba8::hex(0x9DA2A8),
 
-            // The whole accent family stays on the fresh soda-blue hue (~211°).
-            accent: Rgba8::hex(0x1E78D6),
-            accent_hover: Rgba8::hex(0x196BC2),
-            accent_active: Rgba8::hex(0x145BA8),
-            accent_text: Rgba8::hex(0x1562B5),
-            accent_fill: Rgba8::hex(0x186BC4),
-            accent_fill_hover: Rgba8::hex(0x145FAF),
-            accent_fill_active: Rgba8::hex(0x105299),
-            accent_soft: Rgba8::hex(0xDCEBFF),
-            accent_soft_hover: Rgba8::hex(0xCBE1FC),
+            // The accent family mirrors the graphite facets of the Folio app mark.
+            accent: Rgba8::hex(0x191C22),
+            accent_hover: Rgba8::hex(0x2B303A),
+            accent_active: Rgba8::hex(0x0F1115),
+            accent_text: Rgba8::hex(0x191C22),
+            accent_fill: Rgba8::hex(0x191C22),
+            accent_fill_hover: Rgba8::hex(0x2B303A),
+            accent_fill_active: Rgba8::hex(0x0F1115),
+            accent_soft: Rgba8::hex(0xE7EBF1),
+            accent_soft_hover: Rgba8::hex(0xDCE1E8),
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),      // on_accent 4.6
@@ -511,7 +511,7 @@ impl Colors {
             table_header: Rgba8::hex(0xF8F9FB),
             quote_bg: Rgba8::hex(0xF8F9FA),
             quote_text: Rgba8::hex(0x545960),
-            selection: Rgba8::hex_alpha(0x1E78D6, 72),
+            selection: Rgba8::hex_alpha(0x191C22, 72),
             find_highlight: Rgba8::hex_alpha(0xFFC400, 128),
             find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160),
             shadow: Rgba8::hex_alpha(0x1F2328, 16),
@@ -533,7 +533,7 @@ impl Colors {
             paper_border: Rgba8::hex(0x2E333A),
             border_strong: Rgba8::hex(0x3E434A),
             divider: Rgba8::hex(0x282D34),
-            focus_ring: Rgba8::hex_alpha(0x5BA4F5, 175),
+            focus_ring: Rgba8::hex_alpha(0xB8C1CE, 175),
 
             text: Rgba8::hex(0xE6E8EB),
             text_secondary: Rgba8::hex(0xA9AEB5),
@@ -541,17 +541,17 @@ impl Colors {
             text_muted: Rgba8::hex(0x7B8087),
             text_disabled: Rgba8::hex(0x60656C),
 
-            accent: Rgba8::hex(0x5BA4F5),
-            accent_hover: Rgba8::hex(0x74B4FA),
-            accent_active: Rgba8::hex(0x4490E6),
-            accent_text: Rgba8::hex(0x8CC2FC),
-            accent_fill: Rgba8::hex(0x1A73D4),
-            accent_fill_hover: Rgba8::hex(0x1C75D6),
-            accent_fill_active: Rgba8::hex(0x1766BD),
+            accent: Rgba8::hex(0xB8C1CE),
+            accent_hover: Rgba8::hex(0xCFD5DF),
+            accent_active: Rgba8::hex(0x9DA7B5),
+            accent_text: Rgba8::hex(0xB8C1CE),
+            accent_fill: Rgba8::hex(0x6B7583),
+            accent_fill_hover: Rgba8::hex(0x6D7785),
+            accent_fill_active: Rgba8::hex(0x6A7482),
             // Overlay panels sit at 0x252930, so the wash needs more than the
             // page-based accent mix to read as a selected or hovered row.
-            accent_soft: Rgba8::hex(0x223B59),
-            accent_soft_hover: Rgba8::hex(0x2A486C),
+            accent_soft: Rgba8::hex(0x30353D),
+            accent_soft_hover: Rgba8::hex(0x353B45),
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),
@@ -566,7 +566,7 @@ impl Colors {
             table_header: Rgba8::hex(0x252930),
             quote_bg: Rgba8::hex(0x1C2026),
             quote_text: Rgba8::hex(0xA9AEB5),
-            selection: Rgba8::hex_alpha(0x5BA4F5, 96),
+            selection: Rgba8::hex_alpha(0xB8C1CE, 96),
             find_highlight: Rgba8::hex_alpha(0xFFC400, 82),
             find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96),
             shadow: Rgba8::hex_alpha(0x000000, 96),
@@ -1112,11 +1112,12 @@ mod token_tests {
         }
     }
 
-    /// Chrome neutrals stay graphite rather than acquiring a paper tint;
+    /// Chrome neutrals and the graphite brand accent stay hue-aligned rather
+    /// than acquiring a paper tint;
     /// success/warning/error and the yellow search highlights are exceptions.
     #[test]
     fn only_neutral_and_accent_hues_are_used() {
-        let accent_hue = hue(Rgba8::hex(0x1E78D6));
+        let accent_hue = hue(Rgba8::hex(0x191C22));
         for tokens in [Tokens::light(), Tokens::dark()] {
             let c = tokens.colors;
             for color in [
@@ -1166,6 +1167,12 @@ mod token_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn default_accents_match_the_folio_icon_palette() {
+        assert_eq!(Tokens::light().colors.accent, Rgba8::hex(0x191C22));
+        assert_eq!(Tokens::dark().colors.accent, Rgba8::hex(0xB8C1CE));
     }
 
     #[test]
