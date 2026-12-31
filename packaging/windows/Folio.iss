@@ -19,9 +19,9 @@ AppName=Folio
 AppVersion={#AppVersion}
 AppVerName=Folio {#AppVersion}
 AppPublisher=TheQYQ
-AppPublisherURL=https://github.com/TheQYQ/SodaMD
-AppSupportURL=https://github.com/TheQYQ/SodaMD/issues
-AppUpdatesURL=https://github.com/TheQYQ/SodaMD/releases
+AppPublisherURL=https://github.com/TheQYQ/Folio
+AppSupportURL=https://github.com/TheQYQ/Folio/issues
+AppUpdatesURL=https://github.com/TheQYQ/Folio/releases
 DefaultDirName={autopf}\Folio
 ; Always let the user confirm or change the destination, including upgrades.
 DisableDirPage=no
