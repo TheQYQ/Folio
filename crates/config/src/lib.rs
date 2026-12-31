@@ -19,10 +19,16 @@ use serde::{Deserialize, Serialize};
 ///
 /// When set it overrides the platform default entirely, which is handy for
 /// tests and portable installs.
-pub const CONFIG_DIR_ENV: &str = "SODAMD_CONFIG_DIR";
+pub const CONFIG_DIR_ENV: &str = "FOLIO_CONFIG_DIR";
+
+/// Legacy environment variable kept as a fallback when [`CONFIG_DIR_ENV`] is unset.
+pub const LEGACY_CONFIG_DIR_ENV: &str = "SODAMD_CONFIG_DIR";
 
 /// Name of the preferences file inside the config directory.
 const CONFIG_FILE_NAME: &str = "preferences.json";
+
+/// Default application icon style ID (`P2 Paper & Ink`).
+pub const DEFAULT_APP_ICON: &str = "paper";
 
 /// Default LaTeX preamble for Markdown formulas rendered through TeX Live.
 pub const DEFAULT_LATEX_PREAMBLE: &str = r"\usepackage{amsmath,amssymb,mathtools,bm,xcolor}";
@@ -37,6 +43,9 @@ pub const DEFAULT_LATEX_PREAMBLE: &str = r"\usepackage{amsmath,amssymb,mathtools
 pub struct Preferences {
     /// Theme preset name, e.g. `"Light"`, `"Dark"` or `"Dracula"`.
     pub theme: String,
+    /// Selected application icon palette ID (e.g. `"paper"`, `"obsidian"`).
+    #[serde(default = "default_app_icon")]
+    pub app_icon: String,
     /// Editor font size in points.
     pub font_size: f32,
     /// Interface zoom factor, where `1.0` is 100%.
@@ -120,6 +129,10 @@ pub struct SessionTab {
     pub scroll: Option<f32>,
 }
 
+fn default_app_icon() -> String {
+    DEFAULT_APP_ICON.to_owned()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -140,6 +153,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: "Light".to_owned(),
+            app_icon: default_app_icon(),
             // The design tokens' body size and line height, so a fresh
             // install opens exactly like the unconfigured shell.
             font_size: 16.0,
@@ -193,36 +207,48 @@ impl Preferences {
 
 /// Directory holding the preferences file, or `None` if none can be resolved.
 ///
-/// [`CONFIG_DIR_ENV`] wins when set; otherwise the platform default is used:
-/// `%APPDATA%\sodamd` on Windows, then `$XDG_CONFIG_HOME/sodamd`, then
-/// `~/.config/sodamd`. The `-rs` suffix keeps the Rust rewrite away from
-/// the original Electron app's own preferences file in `%APPDATA%\colamd`.
+/// [`CONFIG_DIR_ENV`] wins when set (falling back to [`LEGACY_CONFIG_DIR_ENV`]);
+/// otherwise the platform default is used: `%APPDATA%\folio` on Windows, then
+/// `$XDG_CONFIG_HOME/folio`, then `~/.config/folio`. This keeps the Rust app
+/// away from the archived Electron app's own preferences in `%APPDATA%\colamd`.
 fn config_dir() -> Option<PathBuf> {
-    resolve_config_dir(
+    resolve_config_dir_with_legacy(
         non_empty(std::env::var_os(CONFIG_DIR_ENV)),
+        non_empty(std::env::var_os(LEGACY_CONFIG_DIR_ENV)),
         platform_config_dir(),
         non_empty(std::env::var_os("XDG_CONFIG_HOME")),
         non_empty(std::env::var_os("HOME")),
     )
 }
 
-/// Applies the documented precedence: explicit override, platform directory,
-/// `$XDG_CONFIG_HOME`, then `~/.config`.
+/// Applies the documented precedence: explicit override, legacy override,
+/// platform directory, `$XDG_CONFIG_HOME`, then `~/.config`.
+#[cfg(test)]
 fn resolve_config_dir(
     explicit: Option<OsString>,
     platform: Option<PathBuf>,
     xdg: Option<OsString>,
     home: Option<OsString>,
 ) -> Option<PathBuf> {
-    if let Some(dir) = explicit {
+    resolve_config_dir_with_legacy(explicit, None, platform, xdg, home)
+}
+
+fn resolve_config_dir_with_legacy(
+    explicit: Option<OsString>,
+    legacy_explicit: Option<OsString>,
+    platform: Option<PathBuf>,
+    xdg: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit.or(legacy_explicit) {
         return Some(PathBuf::from(dir));
     }
     platform
-        .or_else(|| xdg.map(|base| PathBuf::from(base).join("sodamd")))
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".config").join("sodamd")))
+        .or_else(|| xdg.map(|base| PathBuf::from(base).join("folio")))
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".config").join("folio")))
 }
 
-/// An empty variable (e.g. `SODAMD_CONFIG_DIR=`) would resolve to the current
+/// An empty variable (e.g. `FOLIO_CONFIG_DIR=`) would resolve to the current
 /// directory, so it counts as unset.
 fn non_empty(value: Option<OsString>) -> Option<OsString> {
     value.filter(|value| !value.is_empty())
@@ -230,7 +256,7 @@ fn non_empty(value: Option<OsString>) -> Option<OsString> {
 
 #[cfg(windows)]
 fn platform_config_dir() -> Option<PathBuf> {
-    non_empty(std::env::var_os("APPDATA")).map(|base| PathBuf::from(base).join("sodamd"))
+    non_empty(std::env::var_os("APPDATA")).map(|base| PathBuf::from(base).join("folio"))
 }
 
 #[cfg(not(windows))]
@@ -244,12 +270,42 @@ pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join(CONFIG_FILE_NAME))
 }
 
-/// Load preferences from [`config_path`], falling back to defaults.
+/// Read-only path to the pre-rename `sodamd/preferences.json` sibling file.
+fn legacy_config_path(primary: &Path) -> Option<PathBuf> {
+    let folio_dir = primary.parent()?;
+    if folio_dir.file_name().and_then(|name| name.to_str()) != Some("folio") {
+        return None;
+    }
+    let root = folio_dir.parent()?;
+    Some(root.join("sodamd").join(CONFIG_FILE_NAME))
+}
+
+/// Load preferences from [`config_path`], falling back to the legacy
+/// `sodamd/preferences.json` (read-only) when `FOLIO_CONFIG_DIR` is unset and
+/// the new file does not exist yet.
 ///
 /// Never panics: an unresolvable config directory, a missing file and
 /// malformed JSON all yield [`Preferences::default`].
 pub fn load() -> Preferences {
-    config_path().map_or_else(Preferences::default, |path| load_from(&path))
+    let Some(path) = config_path() else {
+        return Preferences::default();
+    };
+    let explicit = non_empty(std::env::var_os(CONFIG_DIR_ENV)).is_some()
+        || non_empty(std::env::var_os(LEGACY_CONFIG_DIR_ENV)).is_some();
+    let legacy = (!explicit).then(|| legacy_config_path(&path)).flatten();
+    load_with_legacy(&path, legacy.as_deref())
+}
+
+fn load_with_legacy(primary: &Path, legacy: Option<&Path>) -> Preferences {
+    if primary.exists() {
+        return load_from(primary);
+    }
+    if let Some(legacy_path) = legacy
+        && legacy_path.exists()
+    {
+        return load_from(legacy_path);
+    }
+    Preferences::default()
 }
 
 /// Load preferences from `path`, falling back to defaults on any error.
@@ -323,7 +379,7 @@ mod tests {
     impl TempDir {
         fn new(name: &str) -> Self {
             let path =
-                std::env::temp_dir().join(format!("sodamd-config-{name}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("folio-config-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).expect("create scratch dir");
             Self(path)
@@ -343,6 +399,7 @@ mod tests {
     fn sample() -> Preferences {
         Preferences {
             theme: "Dark".to_owned(),
+            app_icon: "obsidian".to_owned(),
             font_size: 18.5,
             zoom_factor: 1.25,
             line_height: 1.2,
@@ -378,6 +435,7 @@ mod tests {
     fn defaults_match_documented_values() {
         let prefs = Preferences::default();
         assert_eq!(prefs.theme, "Light");
+        assert_eq!(prefs.app_icon, DEFAULT_APP_ICON);
         assert_eq!(prefs.font_size, 16.0);
         assert_eq!(prefs.zoom_factor, 1.0);
         assert_eq!(prefs.line_height, 1.75);
@@ -563,11 +621,58 @@ mod tests {
         assert_eq!(xdg, None);
         assert_eq!(
             resolve_config_dir(None, None, xdg, Some(home.clone())),
-            Some(PathBuf::from(home.clone()).join(".config").join("sodamd"))
+            Some(PathBuf::from(home.clone()).join(".config").join("folio"))
         );
         assert_eq!(
             resolve_config_dir(Some(OsString::from("/portable")), None, Some(home), None),
             Some(PathBuf::from("/portable"))
+        );
+    }
+
+    #[test]
+    fn legacy_preferences_are_read_when_primary_is_missing() {
+        let dir = TempDir::new("legacy-read");
+        let primary = dir.join("folio").join(CONFIG_FILE_NAME);
+        let legacy = dir.join("sodamd").join(CONFIG_FILE_NAME);
+        fs::create_dir_all(legacy.parent().unwrap()).expect("create legacy dir");
+        fs::write(&legacy, br#"{"theme": "Dark", "lang": "zh-CN"}"#).expect("write legacy");
+
+        assert_eq!(
+            legacy_config_path(&primary).as_deref(),
+            Some(legacy.as_path())
+        );
+        let loaded = load_with_legacy(&primary, Some(&legacy));
+        assert_eq!(loaded.theme, "Dark");
+        assert_eq!(loaded.lang, "zh-CN");
+        assert_eq!(loaded.app_icon, DEFAULT_APP_ICON);
+        assert!(legacy.exists(), "legacy file must not be deleted or moved");
+
+        save_to(
+            &primary,
+            &Preferences {
+                theme: "Dracula".to_owned(),
+                ..Preferences::default()
+            },
+        )
+        .expect("save primary");
+        assert_eq!(load_with_legacy(&primary, Some(&legacy)).theme, "Dracula");
+    }
+
+    #[test]
+    fn legacy_env_var_is_used_when_primary_env_is_unset() {
+        assert_eq!(
+            resolve_config_dir_with_legacy(None, Some(OsString::from("/legacy")), None, None, None,),
+            Some(PathBuf::from("/legacy"))
+        );
+        assert_eq!(
+            resolve_config_dir_with_legacy(
+                Some(OsString::from("/primary")),
+                Some(OsString::from("/legacy")),
+                None,
+                None,
+                None,
+            ),
+            Some(PathBuf::from("/primary"))
         );
     }
 }

@@ -377,7 +377,7 @@ mod tests {
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "sodamd-replace-test-{}-{}-{}",
+            "folio-replace-test-{}-{}-{}",
             std::process::id(),
             name,
             TEST_COUNTER.fetch_add(1, Ordering::Relaxed)

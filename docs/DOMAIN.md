@@ -1,6 +1,6 @@
 # 领域语言与核心不变量
 
-这份文档是 SodaMD 的 DDD-lite 参考：把编辑器的核心名词、所有权边界和
+这份文档是 Folio 的 DDD-lite 参考：把编辑器的核心名词、所有权边界和
 不变量写清楚，供修 bug、加测试和评审时对照。它不是架构改造方案——项目
 不引入 DDD 框架、额外分层、Repository trait 或事件总线，crate 与现有模块
 边界保持不变。
@@ -9,11 +9,11 @@
 
 | 上下文 | 所在 | 只关心 |
 |---|---|---|
-| 文档编辑 | `crates/app/src/bin/sodamd/editor/`、`commands.rs`、`tabs.rs` | 缓冲区文本、选区、撤销、Markdown 语义分段、排版与表格网格 |
+| 文档编辑 | `crates/app/src/bin/folio/editor/`、`commands.rs`、`tabs.rs` | 缓冲区文本、选区、撤销、Markdown 语义分段、排版与表格网格 |
 | 文件与持久化 | `crates/fs/`、`crates/config/`、`crates/document/src/history.rs` | 编码、原子写、监听、版本快照、偏好设置 |
 | Markdown 与导出 | `crates/markdown/` | 块树一致性语料、GFM HTML/独立 HTML 导出 |
 | 外观与文案 | `crates/theme/`、`crates/app/src/i18n.rs` | 设计 Token、主题预设、中英文词条 |
-| 平台边界 | `crates/app/src/bin/sodamd/chrome.rs`、`pdf_export.rs` | Win32 原生窗口行为、系统打印、PDF 排版 |
+| 平台边界 | `crates/app/src/bin/folio/chrome.rs`、`pdf_export.rs` | Win32 原生窗口行为、系统打印、PDF 排版 |
 
 跨边界的协作通过现有入口完成：crate 公开函数、`Tab` 的方法、`Shell` 的
 命令分派与 `mpsc` 后台结果通道。不要在 UI 层直接解析文件格式，也不要把
@@ -93,7 +93,7 @@
    标签；外部修改冲突排队并按顺序弹出；非活动标签的恢复快照不得覆盖活动
    标签的文本。
 10. **界面 Token**：颜色、字号、间距、圆角与动效时长全部来自
-    `sodamd_theme::Tokens`；界面文案全部来自 `i18n::strings(lang)` 的
+    `folio_theme::Tokens`；界面文案全部来自 `i18n::strings(lang)` 的
     EN/ZH 成对词条；不新增基础依赖。
 
 ## 修改时的自检
