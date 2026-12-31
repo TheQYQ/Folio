@@ -93,27 +93,6 @@ impl ProblemKind {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backup_root_is_stable_for_equivalent_folder_paths() {
-        let dir =
-            std::env::temp_dir().join(format!("folio-backup-root-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let canonical = std::fs::canonicalize(&dir).unwrap();
-        let expected = backup_root(Some(&canonical));
-        assert_eq!(backup_root(Some(&dir)), expected);
-        assert_eq!(backup_root(Some(&dir.join("."))), expected);
-        if cfg!(windows) {
-            let upper = PathBuf::from(canonical.to_string_lossy().to_uppercase());
-            assert_eq!(backup_root(Some(&upper)), expected);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 /// One skipped or failed file in the latest apply/undo.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct FileProblem {
@@ -1811,5 +1790,26 @@ impl Shell {
         if outcome.undo {
             self.start_undo();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_root_is_stable_for_equivalent_folder_paths() {
+        let dir =
+            std::env::temp_dir().join(format!("folio-backup-root-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        let expected = backup_root(Some(&canonical));
+        assert_eq!(backup_root(Some(&dir)), expected);
+        assert_eq!(backup_root(Some(&dir.join("."))), expected);
+        if cfg!(windows) {
+            let upper = PathBuf::from(canonical.to_string_lossy().to_uppercase());
+            assert_eq!(backup_root(Some(&upper)), expected);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
