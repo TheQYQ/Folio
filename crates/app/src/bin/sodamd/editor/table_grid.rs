@@ -847,37 +847,48 @@ fn cell_presentation(
     (presentation, focused)
 }
 
+// The live buffer, its original spans and the frame's presentation all come
+// from the same cell; bundling them would only add a wrapper struct.
+#[allow(clippy::too_many_arguments)]
 fn layout_cell_text(
     ui: &Ui,
     text: &str,
     original: &str,
+    spans: &[markdown::Span],
     presentation: &CellText,
     visuals: &CellVisuals<'_>,
     width: f32,
     plain_source: bool,
 ) -> Arc<egui::Galley> {
     let fallback;
-    let presentation = if text == original {
-        presentation
+    let edited;
+    let (presentation, spans) = if text == original {
+        (presentation, spans)
     } else {
         // TextEdit applies input and lays the new buffer out again
         // before this frame reports `changed`; reserved formula rows
         // refer to the old byte offsets, so that one frame falls back
         // to plain source.
         fallback = CellText::default();
-        &fallback
+        edited = markdown::spans(text);
+        (&fallback, edited.as_slice())
     };
-    let job = cell_job(
-        ui,
-        text,
-        presentation,
-        visuals.tokens,
-        visuals.font_size,
-        width,
-        visuals.header,
-        plain_source,
-    );
-    ui.fonts(|fonts| fonts.layout_job(job))
+    // The raw spans keep the list, task and quote markers that the cell job
+    // paints literally, so wrapped lines hang from their content column like
+    // body text. `cell_job` still filters the markers out of its own sections.
+    layout::hang_fitted(width, spans, |wrap| {
+        let job = cell_job(
+            ui,
+            text,
+            presentation,
+            visuals.tokens,
+            visuals.font_size,
+            wrap,
+            visuals.header,
+            plain_source,
+        );
+        ui.fonts(|fonts| fonts.layout_job(job))
+    })
 }
 
 fn show_cell_editor(
@@ -997,6 +1008,7 @@ fn edit_cell(
             ui,
             text,
             &original,
+            spans,
             &presentation,
             visuals,
             width,
@@ -1821,6 +1833,17 @@ mod tests {
         focused: bool,
         header: bool,
     ) -> (Arc<egui::Galley>, CellText) {
+        present_cell_at(ui, raw, selection, focused, header, CELL_WIDTH)
+    }
+
+    fn present_cell_at(
+        ui: &egui::Ui,
+        raw: &str,
+        selection: Range<usize>,
+        focused: bool,
+        header: bool,
+        width: f32,
+    ) -> (Arc<egui::Galley>, CellText) {
         let tokens = Tokens::light();
         let spans = super::super::markdown::spans(raw);
         let mut tex = TexService::default();
@@ -1834,17 +1857,14 @@ mod tests {
             focused,
             &mut tex,
         );
-        let job = cell_job(
-            ui,
-            raw,
-            &cell,
+        let visuals = super::cell_visuals(
+            header,
             &tokens,
             CELL_FONT_SIZE,
-            CELL_WIDTH,
-            header,
-            false,
+            width + 2.0 * super::CELL_PAD_X,
+            None,
         );
-        let galley = ui.fonts(|fonts| fonts.layout_job(job));
+        let galley = super::layout_cell_text(ui, raw, raw, &spans, &cell, &visuals, width, false);
         (galley, cell)
     }
 
@@ -2479,6 +2499,117 @@ mod tests {
         assert_eq!(selection, range.start + 2..range.start + 2);
         assert_eq!(anchor.text, "$$\nx=y\n$$");
         assert!(text.ends_with("| z |\n"));
+    }
+
+    #[test]
+    fn wrapped_cell_prefixes_hang_continuation_rows_inside_the_column() {
+        with_cell_ui(|ui| {
+            let width = 150.0;
+            let tail = "alpha beta gamma delta epsilon zeta eta theta";
+            for prefix in ["- ", "1. ", "- [ ] ", "> "] {
+                let text = format!("{prefix}{tail}");
+                for header in [false, true] {
+                    let (galley, _) = present_cell_at(ui, &text, 0..0, false, header, width);
+                    assert!(galley.rows.len() > 1, "{text:?} should wrap");
+                    let kept: String = galley
+                        .rows
+                        .iter()
+                        .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+                        .collect();
+                    assert_eq!(kept, text, "markers and text stay literal");
+                    let content = text[..text.find("alpha").unwrap()].chars().count();
+                    let anchor = galley.rows[0].glyphs[content].pos.x;
+                    assert!(anchor > 0.0, "{text:?} content starts after its marker");
+                    assert_eq!(galley.rows[0].glyphs[0].pos.x, 0.0);
+                    for row in &galley.rows[1..] {
+                        assert_eq!(
+                            row.rect.min.x, anchor,
+                            "{text:?} row hangs from its content"
+                        );
+                        assert_eq!(
+                            row.glyphs[0].pos.x, anchor,
+                            "{text:?} glyphs hang from its content"
+                        );
+                    }
+                    let first_row_1 = galley.rows[..1]
+                        .iter()
+                        .map(|row| row.glyphs.len() + usize::from(row.ends_with_newline))
+                        .sum::<usize>();
+                    let hit = egui::Vec2::new(
+                        galley.rows[1].glyphs[0].pos.x + 1.0,
+                        galley.rows[1].rect.center().y,
+                    );
+                    assert_eq!(
+                        galley.cursor_from_pos(hit).ccursor.index,
+                        first_row_1,
+                        "{text:?} click maps onto the hung row"
+                    );
+                    for row in &galley.rows {
+                        assert!(
+                            row.rect.max.x <= width + 0.01,
+                            "{text:?} row overflows its column"
+                        );
+                        assert!(
+                            row.visuals.mesh_bounds.max.x <= width + 0.01,
+                            "{text:?} mesh overflows its column"
+                        );
+                    }
+                    assert!(galley.rect.max.x <= width + 0.01);
+                    assert!(galley.mesh_bounds.max.x <= width + 0.01);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn edited_cell_text_still_hangs_while_formula_rows_fall_back_to_source() {
+        with_cell_ui(|ui| {
+            let width = 150.0;
+            let original = "- alpha $x$ beta gamma delta epsilon zeta eta theta";
+            let edited = "- alpha $y$ + 1 beta gamma delta epsilon zeta eta theta";
+            let tokens = Tokens::light();
+            let spans = super::super::markdown::spans(original);
+            let mut tex = TexService::default();
+            let cell = cell_text(
+                ui,
+                original,
+                &spans,
+                &tokens,
+                CELL_FONT_SIZE,
+                0..0,
+                false,
+                &mut tex,
+            );
+            assert_eq!(cell.formulas.len(), 1);
+            let visuals = super::cell_visuals(
+                false,
+                &tokens,
+                CELL_FONT_SIZE,
+                width + 2.0 * super::CELL_PAD_X,
+                None,
+            );
+            let galley = super::layout_cell_text(
+                ui, edited, original, &spans, &cell, &visuals, width, false,
+            );
+            let kept: String = galley
+                .rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+                .collect();
+            assert_eq!(kept, edited, "the edited source stays fully visible");
+            assert!(galley.rows.len() > 1, "the edited line wraps");
+            let content = edited[..edited.find("alpha").unwrap()].chars().count();
+            let anchor = galley.rows[0].glyphs[content].pos.x;
+            assert!(anchor > 0.0);
+            for row in &galley.rows[1..] {
+                assert_eq!(row.rect.min.x, anchor);
+                assert_eq!(row.glyphs[0].pos.x, anchor);
+            }
+            for row in &galley.rows[1..] {
+                assert!(row.rect.max.x <= width + 0.01);
+                assert!(row.visuals.mesh_bounds.max.x <= width + 0.01);
+            }
+        });
     }
 
     #[test]
