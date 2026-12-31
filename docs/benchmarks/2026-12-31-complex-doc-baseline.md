@@ -252,8 +252,8 @@ SODAMD_BENCH_COMPLEX_CSV="$TEMP/release-samples-run4.csv" \
 
 ## 证据与门禁
 
-- 基准源码：[bench_complex.rs](../../crates/app/src/bin/sodamd/editor/bench_complex.rs)；
-  注册：[editor.rs](../../crates/app/src/bin/sodamd/editor.rs)（仅新增 `#[cfg(test)] mod bench_complex;`）。
+- 基准源码：[bench_complex.rs](../../crates/app/src/bin/folio/editor/bench_complex.rs)；
+  注册：[editor.rs](../../crates/app/src/bin/folio/editor.rs)（仅新增 `#[cfg(test)] mod bench_complex;`）。
 - 原始证据：[主数据 CSV](data/2026-12-31-complex-doc-samples.csv)、
   [重复 run2](data/2026-12-31-complex-doc-repeat-loaded.csv)、
   [重复 run3](data/2026-12-31-complex-doc-repeat-2.csv)、

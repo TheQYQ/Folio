@@ -30,7 +30,7 @@ $root = Join-Path $env:TEMP 'folio-bench-20261223'
 New-Item -ItemType Directory -Force (Join-Path $root 'bin') | Out-Null
 
 # 1. 复制已构建的 debug 二进制并录制指纹（不运行 cargo）
-Copy-Item -LiteralPath 'D:\code\VibeCoding_Self\Folio\target\debug\folio.exe' -Destination (Join-Path $root 'bin\folio.exe')
+Copy-Item -LiteralPath 'target\debug\folio.exe' -Destination (Join-Path $root 'bin\folio.exe')
 Get-Item (Join-Path $root 'bin\folio.exe') | Select-Object FullName, Length, LastWriteTimeUtc
 Get-FileHash (Join-Path $root 'bin\folio.exe') -Algorithm SHA256
 
@@ -137,7 +137,7 @@ cargo test --release -p folio-app bench_plain_editing_frames -- --ignored --noca
 运行（release；不要与编译、其他 GUI 基准并行）：
 
 ```sh
-export TEMP=D:/owner/SodaMD/target/tmp-wt-next-perf TMP=D:/owner/SodaMD/target/tmp-wt-next-perf
+export TEMP="$PWD/target/tmp-bench-complex" TMP="$PWD/target/tmp-bench-complex"
 FOLIO_BENCH_COMPLEX_CSV="$TEMP/complex-samples.csv" \
   cargo test --release -p folio-app bench_complex_documents -- --ignored --nocapture
 ```
