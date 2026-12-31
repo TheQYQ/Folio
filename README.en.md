@@ -40,9 +40,10 @@ no GPL dependencies.
   the selection as you type them.
 - **Workspaces and navigation**: drag-to-reorder tabs, multiple windows, a file
   tree, a document outline that follows scrolling, command palette (71
-  commands), folder search and replacement (preview, per-file or per-match
+  commands), folder search and replacement (regex, match case, whole word,
+  preserve case, and NFC normalization options; preview, per-file or per-match
   selection, preserved encoding and line endings, external-change detection,
-  backups and undo of the latest replacement), version history, recent files,
+  backups, and a persistent per-folder multi-step undo stack), version history, recent files,
   and drag-and-drop opening. A normal exit restores saved tabs in order with
   the active tab, per-tab cursor/scroll position, sidebar state, and find bar
   state (untitled documents stay out of the normal session).
@@ -181,7 +182,7 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 - [docs/HANDOFF_MAINTAINABILITY.md](docs/HANDOFF_MAINTAINABILITY.md) — maintainability observation and modular refactoring handoff (MI baseline, workflow, next candidates)
 - [docs/DOMAIN.md](docs/DOMAIN.md) — domain language, ownership boundaries, and core invariants (DDD-lite reference)
 - [CI/CD strengthening design](docs/plans/2026-12-22-cicd-pipeline-design.md) / [implementation plan](docs/plans/2026-12-22-cicd-pipeline.md) — completed pipeline design and implementation record
-- Performance baselines: [initial debug baseline](docs/benchmarks/2026-12-23-baseline.md) · [release root cause and clean close](docs/benchmarks/2026-12-23-release-profile.md) · [segmented viewport virtualization](docs/benchmarks/2026-12-24-viewport-virtualization.md) · [plain 5 MB baseline](docs/benchmarks/2026-12-27-plain-editor-baseline.md) · [block-view migration](docs/benchmarks/2026-12-27-block-view-migration.md) · [block-view close-latency fix](docs/benchmarks/2026-12-27-block-view-close-fix.md) · [complex document frame baseline](docs/benchmarks/2026-12-31-complex-doc-baseline.md) — startup time, working set, close, and complex-document frame costs; see [scripts/bench/README.md](scripts/bench/README.md) for measurement scope
+- Performance baselines: [initial debug baseline](docs/benchmarks/2026-12-23-baseline.md) · [release root cause and clean close](docs/benchmarks/2026-12-23-release-profile.md) · [segmented viewport virtualization](docs/benchmarks/2026-12-24-viewport-virtualization.md) · [plain 5 MB baseline](docs/benchmarks/2026-12-27-plain-editor-baseline.md) · [block-view migration](docs/benchmarks/2026-12-27-block-view-migration.md) · [block-view close-latency fix](docs/benchmarks/2026-12-27-block-view-close-fix.md) · [complex document frame baseline](docs/benchmarks/2026-12-31-complex-doc-baseline.md) · [complex document optimization recheck](docs/benchmarks/2026-12-31-complex-doc-optimized.md) — startup time, working set, close, and complex-document frame costs; see [scripts/bench/README.md](scripts/bench/README.md) for measurement scope
 - [AGENTS.md](AGENTS.md) — repository conventions for humans and AI agents
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development setup and pull-request process
 - [SECURITY.md](SECURITY.md) / [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — security reporting and code of conduct

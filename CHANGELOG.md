@@ -31,16 +31,33 @@ and this project adheres to
 - Folder search now supports workspace-wide replacement: background previews,
   per-file and per-match selection, replacement of selected matches or all
   matches, preserved encoding/BOM/line endings, atomic writes, external-change
-  and unsaved-tab safeguards, and one-click undo of the latest replacement
-  from session backups.
+  and unsaved-tab safeguards, and a persistent per-folder multi-step undo
+  stack backed by session backups. Replacement options include regex
+  (`regex-lite`, with capture expansion and multiline matches), match case,
+  Unicode-aware whole word, preserve case (UPPER/lower/Title), and NFC
+  normalization. Folder results are capped at 200 hits with a visible
+  truncation notice; Replace All acts on the listed results only.
 - Added an ignored complex-document frame benchmark (table-, image-, formula-,
   and mixed-large documents) and its release baseline report, with hotspots
-  and measurement limits; no production hot-path optimization was included.
+  and measurement limits.
 - Added an accessibility and keyboard-only audit report (14 findings with code
-  evidence and Top 5 quick wins); product code was not changed by the audit.
+  evidence and Top 5 quick wins) and landed the first remediation batch:
+  modal/palette/settings/recovery focus trapping and editor-focus restoration,
+  background shortcut suppression, accessible names/roles/states for custom
+  controls and text inputs, visible focus rings (including tab close buttons),
+  live-region announcements for errors/status messages, recovery-dialog
+  close/Esc/initial focus, and headless AccessKit regression tests.
 
 ### Changed
 
+- Complex-document editing and scrolling reuse a revision-scoped per-item
+  Markdown parse cache in the block view (with a full-document seed and
+  fallback to full parsing when cross-block structure changes). In the
+  synthetic release benchmark, `mixed-large` input median dropped 162.2 →
+  21.7 ms and scroll p95 152.4 → 15.1 ms; `table-dense` input median dropped
+  26.5 → 5.3 ms; `formula-dense` input median dropped 4.6 → 1.8 ms. Cold
+  opening and reflow are unchanged, and `mixed-large` input median remains
+  slightly above the 16.7 ms frame budget.
 - Maintenance batch (2026-12-28 → 2026-12-31): behavior-preserving refactors
   across the app shell, editor, menus, commands, export, math and filesystem
   modules (83 `refactor(...)` commits), tracked with the stdlib-only

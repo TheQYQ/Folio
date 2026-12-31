@@ -584,3 +584,11 @@
 - 本报告新增前：`git status --short` 为空，分支 `docs/a11y-keyboard-audit`，基线 `bb1fd13`。
 - 所有 `路径:行号` 引用已用脚本逐条核对文件存在且行号在文件范围内；关键函数/片段已用 `sed`/`grep` 复核（`overlay_dialog`、`modal_backdrop`、`request_focus`、`handle_tab`、`lock_focus`、`icon_button`、`window_buttons`、`search_result_row`、`text_input`、`describe_document_tab`、`stepper_row`、`ShortcutKeys`、`en_and_zh_are_actually_translated` 等）。
 - `cargo fmt --all -- --check` 结果见提交前记录（纯文档改动，未改 `.rs`；其余 clippy/test/build 门禁由 lead 集成后统一执行）。
+
+## 修复状态（2026-12-31 集成分支追加）
+
+本报告原始发现与行号保留为审计记录；后续 `fix/a11y-keyboard-focus`（`5d3fc58`，已合入 `develop`）落地了第一批修复：
+
+- **已修复并有回归测试**：F-01（模态/命令面板/设置/恢复的焦点作用域、背景惰性与关闭后归还编辑器焦点）、F-03（按钮、标签页/关闭按钮、文件树/大纲行、搜索结果、工具栏、窗口按钮、文档标签、独立标签页等的名称/角色/状态）、F-04（查找、命令面板、文件夹搜索、设置与替换输入的程序化名称）、F-05（统一焦点环与标签关闭按钮键盘可见）、F-06（错误对话框、导出状态、文件夹搜索状态/计数与 LaTeX 状态的 live region）、F-13（恢复对话框关闭按钮/Esc/初始焦点）、F-14（模态焦点陷阱/背景惰性/live region headless 回归测试）。
+- **仍未完成/待后续**：F-02 的完整 Tab 焦点陷阱替代路径（本次仅更新快捷键帮助的 Esc/Tab 说明）、F-07 列表/选中语义、F-08 文件树/大纲树键盘导航、F-09 右键菜单键盘入口、F-10 设置分段/步进器完整语义、F-11 快捷键帮助与绑定同源、F-12 中英文案清理；以及本报告列出的 Narrator/NVDA 实机与高对比度/缩放验证。
+- 修复后的完整验证以集成分支四道门禁为准（790 passed / 13 ignored）；无障碍相关 headless 测试覆盖模态焦点、AccessKit 节点名称/状态与 live region，不等同真实屏幕阅读器验证。
