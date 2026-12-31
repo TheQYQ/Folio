@@ -115,7 +115,7 @@ HTML 导出的断言下限为 672；两项都只升不降。
 .
 ├── assets/        # 内嵌字体（OFL 许可证与校验和）、图标、主题样式（32 个编辑器主题等）
 ├── crates/        # Cargo workspace 的六个成员
-├── docs/          # 交接文档、文档索引、设计/实施计划、性能基线与示例
+├── docs/          # 交接文档、文档索引、审计报告、性能基线与示例
 ├── packaging/     # Windows 安装包的 Inno Setup 脚本
 ├── scripts/       # 性能基线语料生成与测量脚本
 ├── .github/       # CI、发布与审计工作流，Dependabot、issue/PR 模板
@@ -133,7 +133,6 @@ HTML 导出的断言下限为 672；两项都只升不降。
 - [docs/HANDOFF_PROMPT.md](docs/HANDOFF_PROMPT.md) — 交接给新代理的提示词
 - [docs/HANDOFF_MAINTAINABILITY.md](docs/HANDOFF_MAINTAINABILITY.md) — 可维护性观测与模块化重构交接（MI 基线、流程与后续候选）
 - [docs/DOMAIN.md](docs/DOMAIN.md) — 领域语言、边界约定与核心不变量（DDD-lite 参考）
-- [CI/CD 强化设计](docs/plans/2026-12-22-cicd-pipeline-design.md) / [实施计划](docs/plans/2026-12-22-cicd-pipeline.md) — 已完成的流水线设计与实施记录
 - 性能基线：[debug 初版](docs/benchmarks/2026-12-23-baseline.md) · [release 根因与干净关闭](docs/benchmarks/2026-12-23-release-profile.md) · [分段视口虚拟化](docs/benchmarks/2026-12-24-viewport-virtualization.md) · [纯正文 5MB 基线](docs/benchmarks/2026-12-27-plain-editor-baseline.md) · [块视图迁移](docs/benchmarks/2026-12-27-block-view-migration.md) · [块视图关闭延迟修复](docs/benchmarks/2026-12-27-block-view-close-fix.md) · [复杂文档帧基准](docs/benchmarks/2026-12-31-complex-doc-baseline.md) · [复杂文档优化复测](docs/benchmarks/2026-12-31-complex-doc-optimized.md) — 启动耗时、工作集、关闭与复杂文档帧耗时；测量口径见 [scripts/bench/README.md](scripts/bench/README.md)
 - [AGENTS.md](AGENTS.md) — 仓库约定，人类与 AI 代理均适用
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 开发环境与 Pull Request 流程

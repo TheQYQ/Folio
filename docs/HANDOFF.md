@@ -11,6 +11,10 @@
 
 ## 近期变更（2026-12-20 → 2026-12-31）
 
+- **2026-12-31：文档清理与引用同步。**
+  - 按维护者确认移除已完成的 `docs/plans/` 目录（3 份已合并计划：`2026-12-22-cicd-pipeline-design.md`、`2026-12-22-cicd-pipeline.md`、`2026-12-31-visual-polish.md`）。
+  - 同步 `docs/README.md`、`README.md`/`README.en.md`、`AGENTS.md`、`CONTRIBUTING.md`、`docs/HANDOFF_PROMPT.md` 与本文件架构说明；修复 `docs/benchmarks/README.md`、`2026-12-23-baseline.md`、`2026-12-31-complex-doc-baseline.md` 与 `scripts/bench/README.md` 中的死链与旧品牌/路径残留；将 `docs/HANDOFF_MAINTAINABILITY.md` 刷新至第 86 条观测快照（`e06e6e6`，project MI 46.25、行覆盖率 83.07%），未改动 `.maintainability/observations.jsonl` 或历史变更记录。
+
 - **2026-12-31：产品体验与质量收尾批次（会话恢复、工作区替换、表格续行缩进、复杂文档性能、无障碍修复）。**
   - **会话恢复增强**：`Preferences` 新增可选 `session_tabs: Option<Vec<SessionTab>>`（路径、光标、滚动）与 `session_active`、侧栏面板/展开目录/根目录、查找栏状态（开关、查询/替换文本、替换行、当前索引）；旧 `session: Vec<String>` 继续镜像写入并在新字段缺失时回退，未命名标签与崩溃恢复快照语义不变；缺失/不可读路径跳过，光标/滚动钳制；启动首帧前恢复光标与焦点并抑制自动滚动覆盖已恢复偏移。实现位于 `crates/config/src/lib.rs`、`tabs.rs`、`main.rs`、`editor.rs`、`editor/view.rs`。
   - **工作区全局查找替换**：在现有文件夹后台搜索基础上新增 Replace 模式、按文件/单条命中选择、后台预览与替换、取消/过期结果丢弃；搜索/预览/替换/撤销共用 `crates/fs/src/replace.rs` 的逐字符 Unicode 小写折叠与非重叠匹配。支持 Regex（`regex-lite`；`$1`、`${name}`、`$$` 展开，支持跨行匹配，空匹配忽略；不支持 lookaround/反向引用/Unicode `\w`）、Match case、Whole word（Unicode 词边界）、Preserve case（全大写/全小写/标题式）、NFC normalize（规范等价匹配并写 NFC，关闭时保留原字节）；保留原编码/BOM/CRLF，原子写；按原字节指纹检测外部变更，跳过未保存的打开标签；文件夹搜索一次最多返回 200 条命中（跨文件总计），达到上限会显示截断提示，Replace All 仅作用于已列出的结果；备份与撤销记录按文件夹持久化到 `<配置目录>/replace-backups/<folder-hash>/`，撤销栈跨重启保留，冲突文件跳过并保留待重试。UI 在 `folder_replace.rs`，旧 `dialogs.rs` 文件夹搜索 UI 已移除，文件对话框底部操作栏固定、结果区独立滚动，文案在 `i18n.rs` 成对维护。
@@ -20,7 +24,7 @@
   - **验证**：四道门禁全绿（fmt=0 / clippy=0 / test=0 / build=0）；workspace 793 passed / 13 ignored（app 564/11、config 15、document 55/1、fs 79、markdown 58/1、conformance 3、theme 19）；忽略项为手工 release 基准与需本机 TeX Live 的冒烟测试。另在隔离 `FOLIO_CONFIG_DIR` 的实机窗口验证：无参数重启恢复双标签顺序/活动标签/滚动位置、Outline 侧栏与 Find `needle`（1/2）；工作区替换验证 Replace Selected/Replace All、预览随替换文本刷新、保留大小写、跨重启 Undo Last Replace、无效正则错误、多行正则预览/替换/撤销、NFC 匹配/写入/撤销与 Whole word 预览；表格内 list/quote/task 续行对齐正常。无障碍改动以 headless 测试为主，未做 Narrator/NVDA 实测。
 
 - **2026-12-28 → 2026-12-31：可维护性观测与模块化重构批次。**
-  - **观测设施**：`.maintainability/collect_mi.py`（仅 Python 标准库）向 `observations.jsonl` 追加观测并生成 `MI_REPORT.md`；流程交接见 2026-12-30 的 [HANDOFF_MAINTAINABILITY.md](HANDOFF_MAINTAINABILITY.md)。截至 2026-12-31 共 86 条观测：project MI 从 39.40 升至 46.25（最近三条 46.21 → 46.21 → 46.25），行覆盖率 83.07%，红模块 0、crate 依赖环 0，决策 `MODULARIZE_AND_DEVELOP`。
+  - **观测设施**：`.maintainability/collect_mi.py`（仅 Python 标准库）向 `observations.jsonl` 追加观测并生成 `MI_REPORT.md`；流程交接见 [HANDOFF_MAINTAINABILITY.md](HANDOFF_MAINTAINABILITY.md)。截至 2026-12-31 共 86 条观测：project MI 从 39.40 升至 46.25（最近三条 46.21 → 46.21 → 46.25），行覆盖率 83.07%，红模块 0、crate 依赖环 0，决策 `MODULARIZE_AND_DEVELOP`。
   - **等行为重构**：2026-12-28 至 2026-12-31 共 83 个 `refactor(...)` 提交（命令、编辑器、菜单、外壳、导出、数学公式与文件系统等模块的拆分/搬移），期间持续追加观测记录，共 86 条 `observations.jsonl`；公共 API 与行为不变。2026-12-30 增补菜单栏与 Edit 菜单渲染测试（`6e92ce1`）。
   - **文件监听修复**：`1254621` 让 `FileWatcher::drop` 对父目录与目标路径调用 `unwatch`，同步释放句柄；否则 Windows 上 notify 后端只在 drop 时通知服务线程停止，句柄可能短暂存活，紧接着重命名/删除被监听文件会因共享冲突失败。
   - **依赖审计配置**：`fd26af9` 在 `.cargo/audit.toml` 与 `deny.toml` 登记 `RUSTSEC-2026-0740`（zbus 4.4.0）和 `RUSTSEC-2026-0741`（zvariant 4.2.0）忽略项并写明原因：两者均经 `accesskit_unix` / `atspi-common` 仅进入 Linux 依赖图，修复版本需要升级 egui/accesskit 栈。
@@ -467,7 +471,7 @@ Folio/
 │   ├── fs/              # 编码探测 + 原子写 + 文件监听
 │   ├── theme/           # 设计 token Tokens + 主题模型 + build.rs 只从编辑器主题 CSS 生成 32 个预设
 │   └── config/          # 设置持久化
-├── docs/                # README.md（索引）+ HANDOFF.md（本文件）+ HANDOFF_PROMPT.md + HANDOFF_MAINTAINABILITY.md + plans/ + benchmarks/ + samples/
+├── docs/                # README.md（索引）+ HANDOFF.md（本文件）+ HANDOFF_PROMPT.md + HANDOFF_MAINTAINABILITY.md + DOMAIN.md + audits/ + benchmarks/ + samples/
 ├── .maintainability/    # collect_mi.py（纯标准库）+ observations.jsonl + MI_REPORT.md
 └── .github/             # CI、issue 表单、PR 模板
 ```

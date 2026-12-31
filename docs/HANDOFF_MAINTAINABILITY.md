@@ -1,10 +1,10 @@
 # 可维护性观测交接文档
 
-> **日期**：2026-12-30
+> **日期**：2026-12-31
 > **交接对象**：接手代码库可维护性观测与模块化重构的后续 agent
-> **当前分支**：`develop`（工作区干净；`main` 已同步到 `e6b8f70`）
-> **当前 Project MI**：44.83（基线 39.40；阈值 35.00）
-> **当前决策**：`MODULARIZE_AND_DEVELOP`（无红模块、无连续下降、依赖环 0、行覆盖率 82.46%）
+> **当前分支**：`develop`
+> **当前 Project MI**：46.25（基线 39.40；阈值 35.00）
+> **当前决策**：`MODULARIZE_AND_DEVELOP`（无红模块、无连续下降、依赖环 0、行覆盖率 83.07%）
 
 ---
 
@@ -29,16 +29,16 @@
 | 文件 | 作用 |
 |---|---|
 | `collect_mi.py` | 纯 Python 标准库 Rust 词法/分析器 + 报告生成器（唯一数据来源，不虚构数据） |
-| `observations.jsonl` | 追加式历史记录，当前 55 条；**只能追加，不得覆盖或重写历史** |
+| `observations.jsonl` | 追加式历史记录，当前 86 条；**只能追加，不得覆盖或重写历史** |
 | `MI_REPORT.md` | 由脚本生成的最新报告（每次 `--write` 重写，属预期） |
 
 采集命令（在仓库根目录）：
 
 ```bash
-export PATH="/d/develop/rust_tool_d/.cargo/bin:$PATH"
+export PATH="/d/develop/rust-tool/cargo/bin:$PATH"
 cargo llvm-cov --workspace --locked --all-targets --json --summary-only --output-path target/coverage-summary.json
-COV=$(/d/Miniconda3/python -I -c "import json;print(round(json.load(open('target/coverage-summary.json'))['data'][0]['totals']['lines']['percent'],2))")
-/d/Miniconda3/python -I .maintainability/collect_mi.py --write --line-coverage "$COV"
+COV=$(python -I -c "import json;print(round(json.load(open('target/coverage-summary.json'))['data'][0]['totals']['lines']['percent'],2))")
+python -I .maintainability/collect_mi.py --write --line-coverage "$COV"
 git add .maintainability/MI_REPORT.md .maintainability/observations.jsonl
 git commit -m "chore(maintainability): record <scope> observation"
 ```
@@ -59,7 +59,7 @@ git commit -m "chore(maintainability): record <scope> observation"
 
 | 规则 | 条件 | 当前值 |
 |---|---|---|
-| A1 | project MI < 35 且连续 3 次下降 | 44.83，趋势 `[44.66, 44.75, 44.83]` |
+| A1 | project MI < 35 且连续 3 次下降 | 46.25，趋势 `[46.21, 46.21, 46.25]` |
 | A2 | 红模块 LOC 占比 > 30% 且存在核心模块为红 | 0% |
 | A3 | 系统性结构证据（依赖环、集中 churn 等） | 依赖环 0 |
 | 红线 | 模块 MI < 10 为红模块 | 无 |
@@ -68,29 +68,27 @@ git commit -m "chore(maintainability): record <scope> observation"
 
 ---
 
-## 三、当前状态快照（2026-12-30）
+## 三、当前状态快照（2026-12-31）
 
-- `develop` = `fd26af9`，已推送到 `origin/develop`；`origin/main` = `e6b8f70`（PR #282 合并）。
-- 工作区干净，无遗留 worktree（`target/wt-*` 已清理）。
-- 最近一次观测提交 `c1bee7a` 对应记录：project_mi 44.83、red_loc_ratio 0.00%、trend `[44.66, 44.75, 44.83]`、line coverage 82.46%、decision `MODULARIZE_AND_DEVELOP`。
-- 注意：`fd26af9`（补充 `RUSTSEC-2026-0740`/`RUSTSEC-2026-0741` 两条 Linux-only zbus/zvariant 忽略项到 `.cargo/audit.toml` 与 `deny.toml`）是在最后一次 MI 观测之后提交的安全配置修正，不改变代码指标；后续批次可顺带或在下次写观测时覆盖到。
+- 最近一次观测记录为 `.maintainability/observations.jsonl` 第 86 条（提交 `e06e6e6`）：project_mi 46.25、red_loc_ratio 0.00%、trend `[46.21, 46.21, 46.25]`、line coverage 83.07%、decision `MODULARIZE_AND_DEVELOP`。
+- 注意：在 `e06e6e6` 之后，仓库又合入了 2026-12-31 功能/性能/无障碍批次并完成了 `SodaMD → Folio` 更名（`crates/app/src/bin/sodamd/` → `crates/app/src/bin/folio/`），因此当前 `.maintainability/MI_REPORT.md` 仍停留在改名前的 `e06e6e6` 快照；新一轮开工前应先运行 `collect_mi.py --write --line-coverage` 刷新当前 `folio` 代码树的观测记录与报告。
 
-模块 MI（由低到高）：`app::ui` 42.75、`app::export` 43.36、`app::editor` 43.83、`app::commands` 44.19、`app::shell` 45.33、`app::platform` 45.89、`app::tex` 47.87、`fs` 48.30、`markdown` 48.34、`theme` 49.42、`document` 49.66、`config` 60.84。
+模块 MI（由低到高）：`app::ui` 44.57、`app::commands` 45.28、`app::export` 45.49、`app::editor` 45.84、`app::platform` 45.89、`app::shell` 46.40、`fs` 48.30、`markdown` 48.34、`app::tex` 49.26、`theme` 49.42、`document` 49.66、`config` 60.84。
 
-### 下一批低 MI 函数候选（按 2026-12-30 最后观测）
+### 下一批低 MI 函数候选（按 2026-12-31 第 86 条观测）
 
 | MI | 函数 |
 |---|---|
-| 27.65 | `widgets.rs::document_tab` |
-| 27.66 | `menus.rs::ui` |
-| 27.71 | `editor/table_grid.rs::show_cell` |
-| 27.75 | `pdf_export.rs::parse_inlines_inner` |
-| 28.09 | `editor/math.rs::measure_environment` |
-| 28.25 | `editor/markdown.rs::links` |
-| 28.26 | `pdf_export.rs::draw_blocks` |
-| 28.26 | `main.rs::content` |
-| 28.34 | `editor/view.rs::text_view` |
-| 28.51 | `menus.rs::menu_frame` |
+| 30.14 | `chrome.rs::subclass_proc` |
+| 31.22 | `editor/table_grid.rs::show_table` |
+| 31.33 | `commands.rs::block_prefix` |
+| 31.35 | `editor/table_grid.rs::cell_job` |
+| 31.47 | `main.rs::apply` |
+| 31.76 | `main.rs::export_html` |
+| 31.79 | `dialogs.rs::shortcuts` |
+| 31.86 | `editor/decorations.rs::code_copy_chip` |
+| 31.91 | `dialogs.rs::latex_compile` |
+| 31.94 | `dialogs.rs::versions` |
 
 排序会随重构变化：**每轮开工前重新读 `observations.jsonl` 最后一条的 `lowest_functions`**，以最新列表为准。
 
@@ -116,11 +114,11 @@ git commit -m "chore(maintainability): record <scope> observation"
 ## 五、环境与命令备忘（本机 Windows + Git Bash）
 
 ```bash
-export PATH="/d/develop/rust_tool_d/.cargo/bin:$PATH"   # cargo 不在默认 PATH
+export PATH="/d/develop/rust-tool/cargo/bin:$PATH"   # cargo 不在默认 PATH
 ```
 
-- Python 使用 `/d/Miniconda3/python -I`（隔离模式；仓库脚本只用标准库）。
-- cargo 版本 1.100.1；cargo-llvm-cov 已安装（`/d/develop/rust_tool_d/.cargo/bin/cargo-llvm-cov`）。
+- Python 使用已安装的 Python 3（隔离模式 `python -I`；仓库脚本只用标准库）。
+- cargo 版本 1.100.1；若本机未安装 `cargo-llvm-cov`，可在 CI 的 Coverage job 或安装后采集覆盖率。
 - 本地没有 `cargo-audit` / `cargo-deny` 可执行文件；安全审计靠 CI 的 Security audit job（`cargo audit` + `cargo deny`）。若新增 RustSec 公告导致 CI 审计失败，按既有做法同步更新 `.cargo/audit.toml` 与 `deny.toml` 的 ignore 并写明原因（漏洞项两处同步，unmaintained 项只写 `deny.toml`）。
 - 运行中的 `folio.exe` 会锁住构建产物，构建前先关闭。
 - `core.autocrlf=true` 会让被工具改为 LF 的文件在 `git status` 显示修改但 `git diff` 为空；确认为空后可直接 `git add` 刷新索引。
@@ -146,7 +144,7 @@ export PATH="/d/develop/rust_tool_d/.cargo/bin:$PATH"   # cargo 不在默认 PAT
 ## 七、接手后第一步
 
 1. 读 `AGENTS.md`（项目规则与门禁）与本文档。
-2. 在 `develop` 跑一遍四道门禁确认基线（预期全部退出码 0；测试约 747 项通过、12 项忽略）。
+2. 在 `develop` 跑一遍四道门禁确认基线（预期全部退出码 0；测试约 793 项通过、13 项忽略）。
 3. 读取 `.maintainability/observations.jsonl` 最后一条的 `lowest_functions`，按最新排序选下一批 6-8 个目标。
 4. 按第四节流程开工；如需并行，按第五节搭建独立 worktree 并派发子代理。
 5. 每轮结束按第四节第 7 步输出 JSON 决策摘要与 Markdown 报告。
