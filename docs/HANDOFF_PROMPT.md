@@ -8,7 +8,7 @@
 
 **先做这件事**：从仓库根阅读 `AGENTS.md`（贡献者与编码代理的动手须知、硬约束和分支流程）与
 `docs/HANDOFF.md`（完整的项目状态、已完成功能、已知限制、原版参考和技术备忘）。
-若接手可维护性观测与模块化重构，再读 `docs/HANDOFF_MAINTAINABILITY.md`（2026-12-30 交接；最新数据以 `.maintainability/observations.jsonl` 与 `MI_REPORT.md` 为准，2026-12-31 为 86 条观测、project MI 46.25、行覆盖率 83.07%）。
+若接手可维护性观测与模块化重构，再读 `docs/HANDOFF_MAINTAINABILITY.md`（2026-12-31 刷新；最新数据以 `.maintainability/observations.jsonl` 与 `MI_REPORT.md` 为准，当前记录为 86 条观测、project MI 46.25、行覆盖率 83.07%）。
 
 **然后按这个顺序干活**：
 

@@ -60,8 +60,7 @@ cargo run --bin folio
 - Check documentation against the current code and versions before editing
    (workspace `0.5.1`, MSRV `1.98`, commands, paths, and counts).
 - `docs/README.md` is the documentation index; `docs/HANDOFF.md` holds project
-  status and technical notes; `docs/plans/` archives design and implementation
-  plans. `AGENTS.md` lists the repository conventions.
+  status and technical notes; `AGENTS.md` lists the repository conventions.
 
 ## Branch and merge flow
 
