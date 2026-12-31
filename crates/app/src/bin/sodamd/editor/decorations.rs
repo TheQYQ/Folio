@@ -819,7 +819,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
             Kind::InlineCode => {
                 painter.rect_filled(
                     rect,
-                    Rounding::same(4.0),
+                    Rounding::same(tokens.control.radius_xs),
                     tint.color(style::color(colors.inline_code_bg)),
                 );
             }
@@ -1136,8 +1136,11 @@ fn code_copy_chip(
     } else {
         style::color(tokens.colors.text_muted)
     };
-    ui.painter()
-        .rect_filled(copy_rect, Rounding::same(4.0), style::fade_color(bg, alpha));
+    ui.painter().rect_filled(
+        copy_rect,
+        Rounding::same(tokens.control.radius_xs),
+        style::fade_color(bg, alpha),
+    );
     ui.painter().text(
         copy_rect.center(),
         Align2::CENTER_CENTER,
@@ -1189,7 +1192,7 @@ fn code_language_chip(
     if readonly {
         ui.painter().rect_filled(
             chip,
-            Rounding::same(4.0),
+            Rounding::same(tokens.control.radius_xs),
             style::color(tokens.colors.inline_code_bg),
         );
         ui.painter().text(
@@ -1245,7 +1248,8 @@ fn code_language_button(
     } else {
         style::color(tokens.colors.text_muted)
     };
-    ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
+    ui.painter()
+        .rect_filled(chip, Rounding::same(tokens.control.radius_xs), bg);
     ui.painter().text(
         chip.center(),
         Align2::CENTER_CENTER,

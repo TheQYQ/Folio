@@ -601,6 +601,8 @@ pub struct Control {
     pub button_height_small: f32,
     pub input_height: f32,
     pub menu_item_height: f32,
+    /// Chips, inline code and small hover backdrops.
+    pub radius_xs: f32,
     /// Inputs and buttons.
     pub radius_small: f32,
     /// Menus and popovers.
@@ -626,6 +628,7 @@ impl Control {
         button_height_small: 30.0,
         input_height: 34.0,
         menu_item_height: 32.0,
+        radius_xs: 4.0,
         radius_small: 6.0,
         radius_medium: 8.0,
         radius_large: 10.0,
@@ -1061,5 +1064,8 @@ mod token_tests {
         ] {
             assert!(height >= t.control.hit_min, "{height} is below hit_min");
         }
+        let c = t.control;
+        assert!(c.radius_xs < c.radius_small && c.radius_small < c.radius_medium);
+        assert!(c.radius_medium < c.radius_large && c.radius_large <= c.radius_paper);
     }
 }

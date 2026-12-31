@@ -4700,8 +4700,8 @@ impl Shell {
         s: &crate::i18n::Strings,
     ) {
         let (control, colors) = (&tokens.control, &tokens.colors);
-        let (sidebar_rect, sidebar_toggle) =
-            corner.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+        let (sidebar_rect, sidebar_toggle) = corner
+            .allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
         let sidebar_toggle = sidebar_toggle.on_hover_text(s.item_toggle_sidebar);
         if sidebar_toggle.hovered() {
             corner.painter().rect_filled(
@@ -4727,8 +4727,8 @@ impl Shell {
     fn footer_theme_toggle(&mut self, corner: &mut Ui, tokens: &Tokens, s: &crate::i18n::Strings) {
         let (control, colors) = (&tokens.control, &tokens.colors);
         let dark = self.is_dark();
-        let (theme_rect, theme_toggle) =
-            corner.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+        let (theme_rect, theme_toggle) = corner
+            .allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
         let theme_toggle = theme_toggle.on_hover_text(if dark { s.light } else { s.dark });
         if theme_toggle.hovered() {
             corner.painter().rect_filled(

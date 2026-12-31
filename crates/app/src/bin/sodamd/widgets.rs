@@ -772,7 +772,11 @@ fn paint_tab_close(
     let painter = ui.painter();
     if close_response.hovered() {
         let hit = Rect::from_center_size(close_rect.center(), egui::vec2(20.0, 20.0));
-        painter.rect_filled(hit, Rounding::same(4.0), style::color(colors.accent_soft));
+        painter.rect_filled(
+            hit,
+            Rounding::same(tokens.control.radius_xs),
+            style::color(colors.accent_soft),
+        );
         icons::close(
             painter,
             close_rect.center(),
