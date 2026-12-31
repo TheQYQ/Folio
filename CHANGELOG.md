@@ -24,13 +24,34 @@ and this project adheres to
 - Settings for TeX Live bin directory, formula preamble, enable toggle, and
   document engine, persisted with backward-compatible defaults.
 
+### Changed
+
+- Maintenance batch (2026-12-28 → 2026-12-31): behavior-preserving refactors
+  across the app shell, editor, menus, commands, export, math and filesystem
+  modules (83 `refactor(...)` commits), tracked with the stdlib-only
+  `.maintainability/collect_mi.py` collector and its append-only
+  `observations.jsonl`. At 2026-12-31 the project maintainability index rose
+  from 39.40 to 46.25 across 86 observations, with line coverage 83.07% and no
+  red modules or crate dependency cycles. Added menu bar and Edit menu
+  rendering tests (`6e92ce1`).
+
 ### Fixed
 
+- Closing a file watcher now releases the target and parent directory handles
+  synchronously (`1254621`), so an immediate rename or delete of a watched file
+  no longer fails with a sharing violation on Windows.
 - Software-rendered sessions (for example the WARP adapter on a Windows cloud
   VM) no longer repaint the whole window at idle: when wgpu selects a CPU
   adapter, the caret stops blinking, egui transitions are disabled, and
   per-pixel dithering is skipped. Focused idle CPU drops from roughly 60-100%
   of one core to zero; hardware-GPU sessions keep the normal look and motion.
+
+### Security
+
+- Ignored RUSTSEC-2026-0740 (zbus 4.4.0) and RUSTSEC-2026-0741 (zvariant 4.2.0)
+  in `.cargo/audit.toml` and `deny.toml` with documented reasons: both arrive
+  only through Linux-only `accesskit_unix` / `atspi-common` dependencies, and
+  the fixed releases require a newer egui/accesskit stack.
 
 ## [0.5.1] - 2026-12-27
 

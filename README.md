@@ -130,9 +130,10 @@ HTML 导出的断言下限为 672；两项都只升不降。
 - [docs/README.md](docs/README.md) — 文档总索引
 - [docs/HANDOFF.md](docs/HANDOFF.md) — 项目状态、近期变更、已知限制与技术备忘
 - [docs/HANDOFF_PROMPT.md](docs/HANDOFF_PROMPT.md) — 交接给新代理的提示词
+- [docs/HANDOFF_MAINTAINABILITY.md](docs/HANDOFF_MAINTAINABILITY.md) — 可维护性观测与模块化重构交接（MI 基线、流程与后续候选）
 - [docs/DOMAIN.md](docs/DOMAIN.md) — 领域语言、边界约定与核心不变量（DDD-lite 参考）
 - [CI/CD 强化设计](docs/plans/2026-12-22-cicd-pipeline-design.md) / [实施计划](docs/plans/2026-12-22-cicd-pipeline.md) — 已完成的流水线设计与实施记录
-- 性能基线：[debug 初版](docs/benchmarks/2026-12-23-baseline.md) · [release 根因与干净关闭](docs/benchmarks/2026-12-23-release-profile.md) · [分段视口虚拟化](docs/benchmarks/2026-12-24-viewport-virtualization.md) — 启动耗时、工作集与关闭；测量口径见 [scripts/bench/README.md](scripts/bench/README.md)
+- 性能基线：[debug 初版](docs/benchmarks/2026-12-23-baseline.md) · [release 根因与干净关闭](docs/benchmarks/2026-12-23-release-profile.md) · [分段视口虚拟化](docs/benchmarks/2026-12-24-viewport-virtualization.md) · [纯正文 5MB 基线](docs/benchmarks/2026-12-27-plain-editor-baseline.md) · [块视图迁移](docs/benchmarks/2026-12-27-block-view-migration.md) · [块视图关闭延迟修复](docs/benchmarks/2026-12-27-block-view-close-fix.md) — 启动耗时、工作集与关闭；测量口径见 [scripts/bench/README.md](scripts/bench/README.md)
 - [AGENTS.md](AGENTS.md) — 仓库约定，人类与 AI 代理均适用
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 开发环境与 Pull Request 流程
 - [SECURITY.md](SECURITY.md) / [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — 安全报告与行为准则

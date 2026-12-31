@@ -14,6 +14,9 @@
 | [benchmarks/2026-12-23-release-profile.md](benchmarks/2026-12-23-release-profile.md) | Release startup profile, 5 MB memory/close root cause, and clean-close fast path |
 | [benchmarks/2026-12-24-viewport-virtualization.md](benchmarks/2026-12-24-viewport-virtualization.md) | Segmented viewport virtualization: 5 MB startup, memory, clean-close A/B, and residual risks |
 | [benchmarks/2026-12-24-p1-recheck.md](benchmarks/2026-12-24-p1-recheck.md) | Post-virtualization P1 frame trace recheck and remaining frame causes |
+| [benchmarks/2026-12-27-plain-editor-baseline.md](benchmarks/2026-12-27-plain-editor-baseline.md) | Plain 5 MB release baseline and table-document comparison (before full-document block view) |
+| [benchmarks/2026-12-27-block-view-migration.md](benchmarks/2026-12-27-block-view-migration.md) | Full-document block-view migration startup/memory/close baseline (close latency not yet met) |
+| [benchmarks/2026-12-27-block-view-close-fix.md](benchmarks/2026-12-27-block-view-close-fix.md) | Block-view close-latency root cause and fix, plus 5 MB release gate recheck (49/49 valid samples) |
 | [../scripts/bench/README.md](../scripts/bench/README.md) | Corpus generator, startup measurement scripts, and safety boundaries |
 
 ## Project entry points
