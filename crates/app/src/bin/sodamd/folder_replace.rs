@@ -92,6 +92,27 @@ impl ProblemKind {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_root_is_stable_for_equivalent_folder_paths() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-backup-root-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        let expected = backup_root(Some(&canonical));
+        assert_eq!(backup_root(Some(&dir)), expected);
+        assert_eq!(backup_root(Some(&dir.join("."))), expected);
+        if cfg!(windows) {
+            let upper = PathBuf::from(canonical.to_string_lossy().to_uppercase());
+            assert_eq!(backup_root(Some(&upper)), expected);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// One skipped or failed file in the latest apply/undo.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct FileProblem {
@@ -220,17 +241,26 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// Stable per-folder backup directory; keeping it independent of the process
 /// id lets undo history survive restarts while fingerprints still guard files.
 pub(crate) fn backup_root(folder: Option<&Path>) -> PathBuf {
-    use std::hash::{Hash, Hasher};
     let base = sodamd_config::config_path()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_else(std::env::temp_dir);
     let key = folder.map_or_else(String::new, |path| {
-        path.to_string_lossy().replace('\\', "/")
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let normalized = canonical.to_string_lossy().replace('\\', "/");
+        if cfg!(windows) {
+            normalized.to_lowercase()
+        } else {
+            normalized
+        }
     });
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut hasher);
-    base.join("replace-backups")
-        .join(format!("{:016x}", hasher.finish()))
+    // FNV-1a is specified byte-for-byte, unlike DefaultHasher, so undo history
+    // keeps the same directory across Rust upgrades and process restarts.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    base.join("replace-backups").join(format!("{hash:016x}"))
 }
 
 fn classify_replace_error(error: ReplaceError) -> (ProblemKind, Option<String>, bool) {
@@ -717,18 +747,15 @@ fn folder_hits_list(
                 .color(style::color(colors.warning_text)),
         );
     }
-    egui::ScrollArea::vertical()
-        .id_salt("folder replace preview results")
-        .max_height(tokens.layout.sidebar_width * 1.65)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = control.space_xs;
-            for (path, line, text) in &search.hits {
-                let name = display_path(path, folder);
-                if search_result_row(ui, tokens, &name, *line, text).clicked() {
-                    outcome.open = Some((path.clone(), *line));
-                }
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = control.space_xs;
+        for (path, line, text) in &search.hits {
+            let name = display_path(path, folder);
+            if search_result_row(ui, tokens, &name, *line, text).clicked() {
+                outcome.open = Some((path.clone(), *line));
             }
-        });
+        }
+    });
 }
 
 fn draw_feedback(
@@ -898,67 +925,59 @@ fn match_preview_panel(
             .color(style::color(colors.text_tertiary)),
     );
     ui.add_space(control.space_xs);
-    egui::ScrollArea::vertical()
-        .id_salt("folder replace matches")
-        .max_height(tokens.layout.sidebar_width * 1.15)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = control.space_sm;
-            for (local, matched) in matches.iter().enumerate() {
-                let Some(global) = indices.get(local).copied() else {
-                    continue;
-                };
-                let checked = search.selected.contains(&global);
-                let location = format!("{}:{}", display_path(&path, folder), matched.line + 1);
-                let select_label = format!("{} {location}", s.replace_select);
-                ui.horizontal(|ui| {
-                    let box_response = checkbox(ui, tokens, checked);
-                    box_response.widget_info(move || {
-                        WidgetInfo::selected(
-                            WidgetType::Checkbox,
-                            true,
-                            checked,
-                            select_label.clone(),
-                        )
-                    });
-                    if box_response.clicked() && idle {
-                        if checked {
-                            search.selected.remove(&global);
-                        } else {
-                            search.selected.insert(global);
-                        }
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = control.space_sm;
+        for (local, matched) in matches.iter().enumerate() {
+            let Some(global) = indices.get(local).copied() else {
+                continue;
+            };
+            let checked = search.selected.contains(&global);
+            let location = format!("{}:{}", display_path(&path, folder), matched.line + 1);
+            let select_label = format!("{} {location}", s.replace_select);
+            ui.horizontal(|ui| {
+                let box_response = checkbox(ui, tokens, checked);
+                box_response.widget_info(move || {
+                    WidgetInfo::selected(WidgetType::Checkbox, true, checked, select_label.clone())
+                });
+                if box_response.clicked() && idle {
+                    if checked {
+                        search.selected.remove(&global);
+                    } else {
+                        search.selected.insert(global);
                     }
-                    ui.label(
-                        RichText::new(&location)
-                            .font(FontId::proportional(typography.caption))
-                            .color(style::color(colors.text_tertiary)),
-                    );
-                });
-                ui.indent(("replace preview line", global), |ui| {
-                    ui.add(
-                        egui::Label::new(highlighted_job(
-                            tokens,
-                            &matched.before,
-                            matched.rel_start,
-                            matched.rel_end,
-                            false,
-                        ))
-                        .wrap(),
-                    );
-                    let after = matched.after();
-                    let new_end = matched.rel_start + matched.replacement.len();
-                    ui.add(
-                        egui::Label::new(highlighted_job(
-                            tokens,
-                            &after,
-                            matched.rel_start,
-                            new_end,
-                            true,
-                        ))
-                        .wrap(),
-                    );
-                });
-            }
-        });
+                }
+                ui.label(
+                    RichText::new(&location)
+                        .font(FontId::proportional(typography.caption))
+                        .color(style::color(colors.text_tertiary)),
+                );
+            });
+            ui.indent(("replace preview line", global), |ui| {
+                ui.add(
+                    egui::Label::new(highlighted_job(
+                        tokens,
+                        &matched.before,
+                        matched.rel_start,
+                        matched.rel_end,
+                        false,
+                    ))
+                    .wrap(),
+                );
+                let after = matched.after();
+                let new_end = matched.rel_start + matched.replacement.len();
+                ui.add(
+                    egui::Label::new(highlighted_job(
+                        tokens,
+                        &after,
+                        matched.rel_start,
+                        new_end,
+                        true,
+                    ))
+                    .wrap(),
+                );
+            });
+        }
+    });
 }
 
 fn replace_panel(
@@ -987,77 +1006,74 @@ fn replace_panel(
         );
     }
     let groups = file_groups(&search.hits);
-    egui::ScrollArea::vertical()
-        .id_salt("folder replace files")
-        .max_height(tokens.layout.sidebar_width * 0.7)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = control.space_xs;
-            for (path, indices) in &groups {
-                let chosen = indices
-                    .iter()
-                    .filter(|index| search.selected.contains(index))
-                    .count();
-                let all_chosen = chosen == indices.len();
-                let select_label = format!("{} {}", s.replace_select, display_path(path, folder));
-                let current = search
-                    .selected_file
-                    .as_deref()
-                    .is_some_and(|selected| same_path(selected, path));
-                ui.horizontal(|ui| {
-                    let box_response = checkbox(ui, tokens, all_chosen);
-                    box_response.widget_info(move || {
-                        WidgetInfo::selected(
-                            WidgetType::Checkbox,
-                            true,
-                            all_chosen,
-                            select_label.clone(),
-                        )
-                    });
-                    if box_response.clicked() && search.busy == Busy::Idle {
-                        for index in indices {
-                            if all_chosen {
-                                search.selected.remove(index);
-                            } else {
-                                search.selected.insert(*index);
-                            }
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = control.space_xs;
+        for (path, indices) in &groups {
+            let chosen = indices
+                .iter()
+                .filter(|index| search.selected.contains(index))
+                .count();
+            let all_chosen = chosen == indices.len();
+            let select_label = format!("{} {}", s.replace_select, display_path(path, folder));
+            let current = search
+                .selected_file
+                .as_deref()
+                .is_some_and(|selected| same_path(selected, path));
+            ui.horizontal(|ui| {
+                let box_response = checkbox(ui, tokens, all_chosen);
+                box_response.widget_info(move || {
+                    WidgetInfo::selected(
+                        WidgetType::Checkbox,
+                        true,
+                        all_chosen,
+                        select_label.clone(),
+                    )
+                });
+                if box_response.clicked() && search.busy == Busy::Idle {
+                    for index in indices {
+                        if all_chosen {
+                            search.selected.remove(index);
+                        } else {
+                            search.selected.insert(*index);
                         }
                     }
-                    let name = format!(
-                        "{}  ({chosen}/{})",
-                        display_path(path, folder),
-                        indices.len()
-                    );
-                    let color = if current {
-                        colors.accent_text
-                    } else {
-                        colors.text
-                    };
-                    let label = ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(name)
-                                    .font(FontId::new(
-                                        typography.ui,
-                                        if current {
-                                            FontFamily::Name(fonts::BOLD.into())
-                                        } else {
-                                            FontFamily::Proportional
-                                        },
-                                    ))
-                                    .color(style::color(color)),
-                            )
-                            .sense(Sense::click())
-                            .truncate(),
+                }
+                let name = format!(
+                    "{}  ({chosen}/{})",
+                    display_path(path, folder),
+                    indices.len()
+                );
+                let color = if current {
+                    colors.accent_text
+                } else {
+                    colors.text
+                };
+                let label = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(name)
+                                .font(FontId::new(
+                                    typography.ui,
+                                    if current {
+                                        FontFamily::Name(fonts::BOLD.into())
+                                    } else {
+                                        FontFamily::Proportional
+                                    },
+                                ))
+                                .color(style::color(color)),
                         )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if label.clicked() && !current && search.busy == Busy::Idle {
-                        search.selected_file = Some(path.clone());
-                        search.preview = None;
-                        outcome.preview = true;
-                    }
-                });
-            }
-        });
+                        .sense(Sense::click())
+                        .truncate(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if label.clicked() && !current && search.busy == Busy::Idle {
+                    search.selected_file = Some(path.clone());
+                    search.preview = None;
+                    outcome.preview = true;
+                }
+            });
+        }
+    });
     ui.add_space(control.space_sm);
     match_preview_panel(ui, tokens, s, search, folder);
 }
@@ -1083,6 +1099,9 @@ fn replace_dialog(
             .err()
             .map(|error| error.to_string())
     };
+    // Keep the dialog inside the window even when a file has many matches:
+    // controls and footer stay pinned, while semantics and results scroll.
+    let results_max_height = (ctx.screen_rect().height() - 500.0).max(140.0);
     let shown = overlay_dialog(
         ctx,
         tokens,
@@ -1155,6 +1174,17 @@ fn replace_dialog(
             if focus_replacement {
                 replacement_field.request_focus();
             }
+            if replacement_field.changed() {
+                search.preview = None;
+                search.preview_cancel.store(true, Ordering::Relaxed);
+                search.preview_job = search.preview_job.wrapping_add(1);
+                if search.mode == ReplaceMode::Replace
+                    && search.busy == Busy::Idle
+                    && results_current
+                {
+                    outcome.preview = true;
+                }
+            }
             ui.add_space(control.space_sm);
             let options_changed = option_controls(
                 ui,
@@ -1219,18 +1249,23 @@ fn replace_dialog(
                 }
             }
             ui.add_space(control.space_sm);
-            dialog_copy(ui, tokens, s.replace_semantics);
-            ui.add_space(control.space_md);
-            if search.searching {
-                centered_copy(ui, tokens, s.searching);
-            } else if !results_current {
-                centered_copy(ui, tokens, s.folder_search_prompt);
-            } else if search.mode == ReplaceMode::Replace {
-                replace_panel(ui, tokens, s, search, folder, &mut outcome);
-            } else {
-                folder_hits_list(ui, tokens, s, search, folder, &mut outcome);
-            }
-            draw_feedback(ui, tokens, s, search, folder);
+            egui::ScrollArea::vertical()
+                .max_height(results_max_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    dialog_copy(ui, tokens, s.replace_semantics);
+                    ui.add_space(control.space_md);
+                    if search.searching {
+                        centered_copy(ui, tokens, s.searching);
+                    } else if !results_current {
+                        centered_copy(ui, tokens, s.folder_search_prompt);
+                    } else if search.mode == ReplaceMode::Replace {
+                        replace_panel(ui, tokens, s, search, folder, &mut outcome);
+                    } else {
+                        folder_hits_list(ui, tokens, s, search, folder, &mut outcome);
+                    }
+                    draw_feedback(ui, tokens, s, search, folder);
+                });
             dialog_footer(ui, tokens, |ui| {
                 let idle = search.busy == Busy::Idle;
                 if search.mode == ReplaceMode::Replace && results_current && !search.hits.is_empty()
@@ -1295,12 +1330,16 @@ impl Shell {
         self.search.preview = None;
         self.search.preview_cancel.store(true, Ordering::Relaxed);
         self.search.preview_job = self.search.preview_job.wrapping_add(1);
-        if self.search.busy == Busy::Idle {
-            self.search.operations.clear();
-            self.search.backups_dir = None;
-            self.search.status = None;
-            self.search.problems.clear();
-        }
+        // Invalidate in-flight replace/undo outcomes too: they belong to the
+        // old folder's backups and must never populate the new folder's undo
+        // stack. The old worker may still finish writing there safely.
+        self.search.job = self.search.job.wrapping_add(1);
+        self.search.busy = Busy::Idle;
+        self.search.refresh_paths.clear();
+        self.search.operations.clear();
+        self.search.backups_dir = None;
+        self.search.status = None;
+        self.search.problems.clear();
     }
 
     /// Searches every Markdown/text file in the folder from a worker thread.
@@ -1369,7 +1408,14 @@ impl Shell {
                     }
                     fingerprints.push((path.clone(), scan.fingerprint));
                     for matched in scan.matches {
-                        hits.push((path.clone(), matched.line, matched.before.trim().to_owned()));
+                        let snippet = matched
+                            .before
+                            .trim()
+                            .split(['\n', '\r'])
+                            .next()
+                            .unwrap_or("")
+                            .to_owned();
+                        hits.push((path.clone(), matched.line, snippet));
                     }
                 }
                 if cancel.load(Ordering::Relaxed) {

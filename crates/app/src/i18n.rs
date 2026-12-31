@@ -404,10 +404,14 @@ impl Strings {
     pub fn replace_truncated(&self, limit: usize) -> String {
         match self.lang {
             Lang::En => {
-                format!("Showing the first {limit} matches; narrow the query to see the rest.")
+                format!(
+                    "Only the first {limit} matches are listed and Replace All acts on listed matches; narrow the query to see the rest."
+                )
             }
             Lang::Zh => {
-                format!("仅显示前 {limit} 处匹配；请缩小搜索范围以查看其余结果。")
+                format!(
+                    "仅列出前 {limit} 处匹配，“全部替换”只作用于已列出的结果；请缩小搜索范围以查看其余结果。"
+                )
             }
         }
     }
@@ -724,7 +728,7 @@ pub static EN: Strings = Strings {
     replace_preview_loading: "Loading preview…",
     replacing: "Replacing...",
     undoing: "Restoring backups...",
-    replace_semantics: "Literal match ignores case (Unicode lowercase). Enable Regex for regex-lite syntax: $1, ${name} and $$ expansion are supported; lookaround, backreferences, \\p{...} and Unicode \\w are not. Whole word is Unicode-aware. Preserve case maps ALL CAPS, all lower and Title Case from the matched text. NFC normalization matches canonically equivalent forms and writes NFC; off keeps original bytes. Encoding, BOM and line endings are preserved. Undo restores original bytes; history survives restarts and conflicts are skipped.",
+    replace_semantics: "Literal match ignores case (Unicode lowercase). Enable Regex for regex-lite syntax: $1, ${name} and $$ expansion are supported; lookaround, backreferences, \\p{...} and Unicode \\w are not. Regex matches may span lines; empty matches are ignored. Whole word is Unicode-aware. Preserve case maps ALL CAPS, all lower and Title Case from the matched text. NFC normalization matches canonically equivalent forms and writes NFC; off keeps original bytes. Encoding, BOM and line endings are preserved. Both Replace buttons act on the listed results; undo history is kept per folder, survives restarts and skips conflicting files.",
     replace_opt_regex: "Regex",
     replace_opt_match_case: "Match case",
     replace_opt_whole_word: "Whole word",
@@ -979,7 +983,7 @@ pub static ZH: Strings = Strings {
     replace_preview_loading: "正在加载预览…",
     replacing: "正在替换…",
     undoing: "正在恢复备份…",
-    replace_semantics: "字面匹配默认忽略大小写（Unicode 小写映射）。启用“正则”后使用 regex-lite 语法：支持 $1、${name}、$$ 捕获展开；不支持环视、反向引用、\\p{...} 与 Unicode \\w。全词匹配按 Unicode 词边界判断。保留大小写按匹配原文的全大写、全小写或首字母大写样式映射替换文本。启用 NFC 归一化后，规范等价形式可命中并写回 NFC；关闭时保留原字节。各文件保留原编码、BOM 与换行符。撤销恢复原始字节；历史跨重启保留，外部修改的文件会被跳过。",
+    replace_semantics: "字面匹配默认忽略大小写（Unicode 小写映射）。启用“正则”后使用 regex-lite 语法：支持 $1、${name}、$$ 捕获展开；不支持环视、反向引用、\\p{...} 与 Unicode \\w。正则匹配可跨行，空匹配会被忽略。全词匹配按 Unicode 词边界判断。保留大小写按匹配原文的全大写、全小写或首字母大写样式映射替换文本。启用 NFC 归一化后，规范等价形式可命中并写回 NFC；关闭时保留原字节。各文件保留原编码、BOM 与换行符。两个替换按钮只作用于已列出的结果；撤销历史按文件夹保存，跨重启保留并跳过外部修改的文件。",
     replace_opt_regex: "正则",
     replace_opt_match_case: "区分大小写",
     replace_opt_whole_word: "全词匹配",

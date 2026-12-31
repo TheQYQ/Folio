@@ -12,6 +12,8 @@
 //! `${name}`), and deliberately does not support look-around or
 //! backreferences; invalid patterns produce [`ReplaceError::InvalidPattern`].
 //! Its `\w`, `\d`, `\s` classes and case-insensitive matching are ASCII-only.
+//! Regex matches may span line breaks. Empty patterns and zero-width regex
+//! matches are ignored rather than inserting text at every position.
 //!
 //! With `whole_word` enabled a match must not be directly adjacent to a
 //! Unicode word character (alphanumeric, `_`, combining marks, or the ZWNJ /
@@ -52,6 +54,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::encoding::{decode_file, encode_text, unencodable};
 use crate::io::atomic_write;
@@ -82,7 +85,10 @@ pub struct ReplaceOptions {
 pub struct MatchPreview {
     /// Zero-based line number of the match start.
     pub line: usize,
-    /// The full line containing the match start, without its line terminator.
+    /// Preview text covering the match, without a trailing line terminator.
+    /// Single-line matches show their full line; multi-line matches span from
+    /// the start of the first touched line through the end of the last
+    /// touched line (including the match's newline when it ends on one).
     pub before: String,
     /// Byte offset of the match start within `before`.
     pub rel_start: usize,
@@ -281,17 +287,21 @@ pub fn scan_file(
         let span = &found.range;
         line += view[cursor..span.start].matches('\n').count();
         let line_start = view[..span.start].rfind('\n').map_or(0, |idx| idx + 1);
-        let line_end = view[span.start..]
-            .find('\n')
-            .map_or(view.len(), |idx| span.start + idx);
-        let line_text = &view[line_start..line_end];
-        let before = line_text.strip_suffix('\r').unwrap_or(line_text).to_owned();
-        let rel_start = (span.start - line_start).min(before.len());
-        let rel_end = span
-            .end
-            .saturating_sub(line_start)
-            .min(before.len())
-            .max(rel_start);
+        let raw_end = if span.end > span.start && view.as_bytes()[span.end - 1] == b'\n' {
+            span.end
+        } else {
+            let line_end = view[span.end..]
+                .find('\n')
+                .map_or(view.len(), |idx| span.end + idx);
+            if line_end > span.end && view.as_bytes()[line_end - 1] == b'\r' {
+                line_end - 1
+            } else {
+                line_end
+            }
+        };
+        let before = view[line_start..raw_end].to_owned();
+        let rel_start = span.start - line_start;
+        let rel_end = span.end - line_start;
         matches.push(MatchPreview {
             line,
             before,
@@ -800,17 +810,6 @@ fn is_word_char(ch: char) -> bool {
         || ch == '_'
         || is_combining_mark(ch)
         || matches!(ch, '\u{200C}' | '\u{200D}')
-}
-
-fn is_combining_mark(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0300..=0x036F
-            | 0x1AB0..=0x1AFF
-            | 0x1DC0..=0x1DFF
-            | 0x20D0..=0x20FF
-            | 0xFE20..=0xFE2F
-    )
 }
 
 fn path_key(path: &Path) -> String {
@@ -1470,6 +1469,56 @@ mod tests {
             validate_pattern(r"(a)\1", &invalid),
             Err(ReplaceError::InvalidPattern(message)) if message.contains("backreference")
         ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multiline_regex_preview_apply_and_undo() {
+        let dir = test_dir("multiline-regex");
+        let path = dir.join("doc.md");
+        let original = "before\nfoo\nbar\nafter\n";
+        fs::write(&path, original).unwrap();
+        let options = ReplaceOptions {
+            regex: true,
+            ..ReplaceOptions::default()
+        };
+        let backups = dir.join("backups");
+
+        let scan = scan_one(&path, r"foo\nbar", "baz", &options, 10);
+        assert_eq!(scan.matches.len(), 1);
+        let preview = &scan.matches[0];
+        assert_eq!(preview.line, 1);
+        assert_eq!(preview.before, "foo\nbar");
+        assert_eq!((preview.rel_start, preview.rel_end), (0, 7));
+        assert_eq!(preview.after(), "baz");
+
+        let entry = apply_file(
+            &path,
+            request(
+                r"foo\nbar",
+                "baz",
+                &options,
+                scan.fingerprint,
+                &[0],
+                &backups,
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "before\nbaz\nafter\n");
+        undo_entry(&entry).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        // A match ending on a newline keeps that newline in the preview so the
+        // highlighted span still covers every removed byte.
+        let scan = scan_one(&path, r"foo\n", "joined ", &options, 10);
+        assert_eq!(scan.matches[0].before, "foo\n");
+        assert_eq!(scan.matches[0].after(), "joined ");
+
+        // Zero-width regex matches are skipped instead of producing no-op
+        // (or exploding) replacement counts.
+        assert!(scan_one(&path, "^", "x", &options, 10).matches.is_empty());
+        assert!(scan_one(&path, r"z*", "x", &options, 10).matches.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
