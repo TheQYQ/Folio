@@ -91,6 +91,42 @@ pub struct Strings {
     pub no_results: &'static str,
     /// Shown in the search window while a background search is running.
     pub searching: &'static str,
+    /// Button: replace the checked matches in the folder search preview.
+    pub replace_selected: &'static str,
+    /// Button: replace every match in the folder search preview.
+    pub replace_all_matches: &'static str,
+    /// Button: restore the files changed by the latest folder replacement.
+    pub replace_undo: &'static str,
+    /// Segmented choice: read-only match preview.
+    pub replace_mode_preview: &'static str,
+    /// Segmented choice: preview with replacement text and checkboxes.
+    pub replace_mode_replace: &'static str,
+    /// Shown while one file's preview is being scanned.
+    pub replace_preview_loading: &'static str,
+    /// Shown in the search window while a replacement is running.
+    pub replacing: &'static str,
+    /// Shown in the search window while backups are being restored.
+    pub undoing: &'static str,
+    /// Caption documenting folder-search matching and replacement semantics.
+    pub replace_semantics: &'static str,
+    /// Shown when Replace is pressed with no match checked.
+    pub replace_nothing_selected: &'static str,
+    /// Skipped file: an open tab holds unsaved changes for it.
+    pub replace_skip_unsaved: &'static str,
+    /// Skipped file: it changed on disk after the preview was scanned.
+    pub replace_skip_conflict: &'static str,
+    /// Undo skipped file: it changed on disk after the replacement.
+    pub replace_undo_skipped: &'static str,
+    /// Skipped file: the replacement cannot be encoded in its encoding.
+    pub replace_skip_unencodable: &'static str,
+    /// Skipped file: the original bytes do not round-trip through its encoding.
+    pub replace_skip_encoding: &'static str,
+    /// Failure label: the backup file could not be written.
+    pub replace_failed_backup: &'static str,
+    /// Failure label: a file could not be read, written or removed.
+    pub replace_failed_io: &'static str,
+    /// Failure label: the selected match indices are stale.
+    pub replace_failed_selection: &'static str,
     /// Status-bar text while a PDF is being rendered on a background thread.
     pub exporting_pdf: &'static str,
     /// Status-bar text while HTML export runs on a background thread.
@@ -344,6 +380,91 @@ impl Strings {
         }
     }
 
+    /// Folder-search header: `1 of 3 matches selected` / `已选 1 / 3 处匹配`.
+    pub fn replace_selected_count(&self, selected: usize, total: usize) -> String {
+        match self.lang {
+            Lang::En => format!("{selected} of {total} matches selected"),
+            Lang::Zh => format!("已选 {selected} / {total} 处匹配"),
+        }
+    }
+
+    /// Folder-search truncation notice.
+    pub fn replace_truncated(&self, limit: usize) -> String {
+        match self.lang {
+            Lang::En => {
+                format!("Showing the first {limit} matches; narrow the query to see the rest.")
+            }
+            Lang::Zh => {
+                format!("仅显示前 {limit} 处匹配；请缩小搜索范围以查看其余结果。")
+            }
+        }
+    }
+
+    /// Folder replacement finished without skipped or failed files.
+    pub fn replace_done(&self, files: usize, hits: usize) -> String {
+        match self.lang {
+            Lang::En => {
+                let file_word = if files == 1 { "file" } else { "files" };
+                let hit_word = if hits == 1 { "match" } else { "matches" };
+                format!("Replaced {hits} {hit_word} in {files} {file_word}.")
+            }
+            Lang::Zh => format!("已在 {files} 个文件中替换 {hits} 处匹配。"),
+        }
+    }
+
+    /// Folder replacement finished with skipped or failed files.
+    pub fn replace_partial(
+        &self,
+        files: usize,
+        hits: usize,
+        skipped: usize,
+        failed: usize,
+    ) -> String {
+        match self.lang {
+            Lang::En => {
+                let file_word = if files == 1 { "file" } else { "files" };
+                let hit_word = if hits == 1 { "match" } else { "matches" };
+                format!(
+                    "Replaced {hits} {hit_word} in {files} {file_word}; skipped {skipped}, failed {failed}."
+                )
+            }
+            Lang::Zh => {
+                format!(
+                    "已替换 {hits} 处匹配（{files} 个文件）；跳过 {skipped} 个文件，失败 {failed} 个文件。"
+                )
+            }
+        }
+    }
+
+    /// Undo finished: restored, skipped and failed file counts.
+    pub fn replace_undo_done(&self, restored: usize, skipped: usize, failed: usize) -> String {
+        match self.lang {
+            Lang::En => {
+                let file_word = if restored == 1 { "file" } else { "files" };
+                format!("Restored {restored} {file_word}; skipped {skipped}, failed {failed}.")
+            }
+            Lang::Zh => {
+                format!("已从备份恢复 {restored} 个文件；跳过 {skipped} 个，失败 {failed} 个。")
+            }
+        }
+    }
+
+    /// Where replacement backups are kept.
+    pub fn replace_backup_hint(&self, dir: &str) -> String {
+        match self.lang {
+            Lang::En => format!("Backups are kept in {dir}"),
+            Lang::Zh => format!("备份保留在 {dir}"),
+        }
+    }
+
+    /// Extra problem rows hidden after the visible limit.
+    pub fn replace_more(&self, n: usize) -> String {
+        match self.lang {
+            Lang::En => format!("+ {n} more"),
+            Lang::Zh => format!("另有 {n} 项"),
+        }
+    }
+
     /// Status bar: `1 word` / `12 words` / `12 词`.
     pub fn words(&self, n: usize) -> String {
         match self.lang {
@@ -556,6 +677,24 @@ pub static EN: Strings = Strings {
     folder_search_prompt: "Search every text file in this folder.",
     no_results: "No results",
     searching: "Searching...",
+    replace_selected: "Replace Selected",
+    replace_all_matches: "Replace All",
+    replace_undo: "Undo Last Replace",
+    replace_mode_preview: "Preview",
+    replace_mode_replace: "Replace",
+    replace_preview_loading: "Loading preview…",
+    replacing: "Replacing...",
+    undoing: "Restoring backups...",
+    replace_semantics: "Literal match, ignoring case (Unicode lowercase). Replacement text is inserted verbatim; regex and $1 are not supported. Each file keeps its encoding, BOM and line endings.",
+    replace_nothing_selected: "Check at least one match to replace.",
+    replace_skip_unsaved: "skipped: the open tab has unsaved changes",
+    replace_skip_conflict: "skipped: file changed on disk since the search",
+    replace_undo_skipped: "not restored: file changed on disk after the replacement",
+    replace_skip_unencodable: "skipped: replacement cannot be encoded in this file's encoding",
+    replace_skip_encoding: "skipped: file encoding does not round-trip safely",
+    replace_failed_backup: "backup failed",
+    replace_failed_io: "file operation failed",
+    replace_failed_selection: "match selection is out of date",
     exporting_pdf: "Exporting PDF...",
     exporting_html: "Exporting HTML...",
     scanning_assets: "Scanning unused images...",
@@ -787,6 +926,24 @@ pub static ZH: Strings = Strings {
     folder_search_prompt: "搜索此文件夹中的全部文本文件。",
     no_results: "没有匹配项",
     searching: "正在搜索…",
+    replace_selected: "替换选中",
+    replace_all_matches: "全部替换",
+    replace_undo: "撤销上次替换",
+    replace_mode_preview: "预览",
+    replace_mode_replace: "替换",
+    replace_preview_loading: "正在加载预览…",
+    replacing: "正在替换…",
+    undoing: "正在恢复备份…",
+    replace_semantics: "按字面匹配、忽略大小写（Unicode 小写映射）。替换文本原样插入，不支持正则和 $1；各文件保留原编码、BOM 与换行符。",
+    replace_nothing_selected: "请先勾选至少一处匹配。",
+    replace_skip_unsaved: "已跳过：打开的标签页有未保存修改",
+    replace_skip_conflict: "已跳过：文件在搜索后已被磁盘上的其他程序修改",
+    replace_undo_skipped: "未恢复：文件在替换后又被磁盘上的其他程序修改",
+    replace_skip_unencodable: "已跳过：替换文本无法用该文件的编码表示",
+    replace_skip_encoding: "已跳过：该文件的编码无法安全往返重写",
+    replace_failed_backup: "备份失败",
+    replace_failed_io: "文件读写失败",
+    replace_failed_selection: "匹配选择已过期",
     exporting_pdf: "正在导出 PDF…",
     exporting_html: "正在导出 HTML…",
     scanning_assets: "正在扫描未引用图片…",
@@ -1010,6 +1167,52 @@ mod tests {
 
         assert_eq!(en.heading(2), "Heading 2");
         assert_eq!(zh.heading(2), "标题 2");
+    }
+
+    #[test]
+    fn replace_dialog_strings_are_localized() {
+        let en = strings(Lang::En);
+        let zh = strings(Lang::Zh);
+        for (english, chinese) in [
+            (en.replace_selected, zh.replace_selected),
+            (en.replace_all_matches, zh.replace_all_matches),
+            (en.replace_undo, zh.replace_undo),
+            (en.replace_mode_preview, zh.replace_mode_preview),
+            (en.replace_mode_replace, zh.replace_mode_replace),
+            (en.replace_preview_loading, zh.replace_preview_loading),
+            (en.replacing, zh.replacing),
+            (en.undoing, zh.undoing),
+            (en.replace_semantics, zh.replace_semantics),
+            (en.replace_nothing_selected, zh.replace_nothing_selected),
+            (en.replace_skip_unsaved, zh.replace_skip_unsaved),
+            (en.replace_skip_conflict, zh.replace_skip_conflict),
+            (en.replace_undo_skipped, zh.replace_undo_skipped),
+            (en.replace_skip_unencodable, zh.replace_skip_unencodable),
+            (en.replace_skip_encoding, zh.replace_skip_encoding),
+            (en.replace_failed_backup, zh.replace_failed_backup),
+            (en.replace_failed_io, zh.replace_failed_io),
+            (en.replace_failed_selection, zh.replace_failed_selection),
+        ] {
+            assert!(!english.is_empty());
+            assert!(!chinese.is_empty());
+            assert_ne!(english, chinese);
+        }
+        assert_eq!(en.replace_done(1, 1), "Replaced 1 match in 1 file.");
+        assert_eq!(en.replace_done(2, 3), "Replaced 3 matches in 2 files.");
+        assert_eq!(zh.replace_done(2, 3), "已在 2 个文件中替换 3 处匹配。");
+        assert_eq!(
+            en.replace_partial(1, 2, 3, 4),
+            "Replaced 2 matches in 1 file; skipped 3, failed 4."
+        );
+        assert_eq!(
+            en.replace_undo_done(1, 0, 0),
+            "Restored 1 file; skipped 0, failed 0."
+        );
+        assert_eq!(en.replace_selected_count(1, 2), "1 of 2 matches selected");
+        assert_eq!(zh.replace_selected_count(1, 2), "已选 1 / 2 处匹配");
+        assert_eq!(en.replace_backup_hint("C:/x"), "Backups are kept in C:/x");
+        assert!(en.replace_truncated(10).contains("10"));
+        assert_eq!(en.replace_more(2), "+ 2 more");
     }
 
     #[test]

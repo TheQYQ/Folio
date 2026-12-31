@@ -14,6 +14,7 @@ mod dialogs;
 mod editor;
 #[cfg(test)]
 mod editor_golden_tests;
+mod folder_replace;
 mod fonts;
 #[path = "../../i18n.rs"]
 mod i18n;
@@ -35,11 +36,7 @@ use std::{
     ops::{Range, RangeInclusive},
     path::{Component, Path, PathBuf},
     process::ExitCode,
-    sync::{
-        Arc,
-        atomic::{self, AtomicBool},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
 };
 
 use eframe::egui::{
@@ -47,6 +44,7 @@ use eframe::egui::{
     RichText, Rounding, ScrollArea, Sense, Stroke, TextStyle, Theme, Ui, UiBuilder,
     ViewportCommand,
 };
+use folder_replace::{FolderHit, FolderSearch, PreviewOutcome, ReplaceOutcome, UndoOutcome};
 use i18n::{Lang, strings};
 use menus::{menu_item, menu_separator};
 use sodamd_document::history::{HistoryEntry, VersionHistory};
@@ -1040,46 +1038,18 @@ struct Palette {
     focus: bool,
 }
 
-/// Search across every text file of the open folder.
-struct FolderSearch {
-    open: bool,
-    query: String,
-    /// Trimmed query that produced `hits`, so typing alone never shows "No results".
-    searched: Option<String>,
-    /// Path, 0-based line and the line's text for each hit.
-    hits: Vec<(PathBuf, usize, String)>,
-    /// Asks for the keyboard focus after opening.
-    focus: bool,
-    /// Monotonic id used to discard stale background search results.
-    generation: u64,
-    /// True while a background search thread is running.
-    searching: bool,
-    /// Cancellation flag shared with the active background search worker.
-    cancel: Arc<AtomicBool>,
-}
-
-impl Default for FolderSearch {
-    fn default() -> Self {
-        Self {
-            open: false,
-            query: String::new(),
-            searched: None,
-            hits: Vec::new(),
-            focus: false,
-            generation: 0,
-            searching: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
 /// Completed work sent back from background threads to the UI thread.
 enum BackgroundResult {
-    FolderSearch {
+    FolderReplaceSearch {
         generation: u64,
         query: String,
-        hits: Vec<(PathBuf, usize, String)>,
+        hits: Vec<FolderHit>,
+        fingerprints: Vec<(PathBuf, u128)>,
+        truncated: bool,
     },
+    FolderReplacePreview(PreviewOutcome),
+    FolderReplaceApplied(ReplaceOutcome),
+    FolderReplaceUndone(UndoOutcome),
     AssetCleanup {
         generation: u64,
         path: PathBuf,
@@ -1494,11 +1464,16 @@ impl Shell {
 
     fn apply_background_result(&mut self, item: BackgroundResult) {
         match item {
-            BackgroundResult::FolderSearch {
+            BackgroundResult::FolderReplaceSearch {
                 generation,
                 query,
                 hits,
-            } => self.apply_folder_search(generation, query, hits),
+                fingerprints,
+                truncated,
+            } => self.apply_replace_search(generation, query, hits, fingerprints, truncated),
+            BackgroundResult::FolderReplacePreview(outcome) => self.apply_replace_preview(outcome),
+            BackgroundResult::FolderReplaceApplied(outcome) => self.apply_replace_outcome(outcome),
+            BackgroundResult::FolderReplaceUndone(outcome) => self.apply_replace_undo(outcome),
             BackgroundResult::AssetCleanup {
                 generation,
                 path,
@@ -1513,20 +1488,6 @@ impl Shell {
             BackgroundResult::PdfExport { path, result } => self.apply_pdf_export(path, result),
             BackgroundResult::PrintPdf { path, result } => self.apply_print_pdf(path, result),
         }
-    }
-
-    fn apply_folder_search(
-        &mut self,
-        generation: u64,
-        query: String,
-        hits: Vec<(PathBuf, usize, String)>,
-    ) {
-        if generation != self.search.generation {
-            return;
-        }
-        self.search.searching = false;
-        self.search.searched = Some(query);
-        self.search.hits = hits;
     }
 
     fn apply_asset_cleanup(
@@ -2178,11 +2139,7 @@ impl Shell {
         let path = tabs::plain(&path);
         if self.folder.as_ref() != Some(&path) {
             self.expanded.clear();
-            self.search.cancel.store(true, atomic::Ordering::Relaxed);
-            self.search.generation = self.search.generation.wrapping_add(1);
-            self.search.searching = false;
-            self.search.searched = None;
-            self.search.hits.clear();
+            self.reset_folder_search();
         }
         self.folder = Some(path);
         self.refresh_tree();
@@ -3750,78 +3707,6 @@ impl Shell {
         self.search.focus = true;
     }
 
-    /// Searches every text file in the open folder on a background thread.
-    fn run_search(&mut self) {
-        self.search.cancel.store(true, atomic::Ordering::Relaxed);
-        self.search.generation = self.search.generation.wrapping_add(1);
-        self.search.hits.clear();
-        self.search.searched = None;
-        self.search.searching = false;
-        let Some(folder) = self.folder.clone() else {
-            return;
-        };
-        let trimmed = self.search.query.trim().to_owned();
-        if trimmed.is_empty() {
-            return;
-        }
-        let generation = self.search.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.search.cancel = Arc::clone(&cancel);
-        self.search.searching = true;
-        let query = trimmed.to_lowercase();
-        let tx = self.bg_tx.clone();
-        let wake = self.repaint_wake.clone();
-        let worker_folder = folder.clone();
-        let spawned = std::thread::Builder::new()
-            .name("sodamd-folder-search".into())
-            .spawn(move || {
-                let mut hits = Vec::new();
-                for path in files_under(&worker_folder) {
-                    if cancel.load(atomic::Ordering::Relaxed) {
-                        return;
-                    }
-                    let text_file = path
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .is_some_and(|extension| {
-                            matches!(extension, "md" | "markdown" | "txt" | "tex")
-                        });
-                    if !text_file {
-                        continue;
-                    }
-                    let Ok(file) = sodamd_fs::read_text_file(&path) else {
-                        continue;
-                    };
-                    for (number, line) in file.text.lines().enumerate() {
-                        if line.to_lowercase().contains(&query) {
-                            hits.push((path.clone(), number, line.trim().to_owned()));
-                            if hits.len() >= SEARCH_HITS {
-                                break;
-                            }
-                        }
-                    }
-                    if hits.len() >= SEARCH_HITS {
-                        break;
-                    }
-                }
-                if cancel.load(atomic::Ordering::Relaxed) {
-                    return;
-                }
-                let _ = tx.send(BackgroundResult::FolderSearch {
-                    generation,
-                    query: trimmed,
-                    hits,
-                });
-                if let Some(wake) = wake {
-                    wake();
-                }
-            });
-        if let Err(error) = spawned {
-            self.search.searching = false;
-            self.error = Some((folder, error.to_string()));
-        }
-    }
-
     fn close_find(&mut self, ctx: &egui::Context) {
         self.find.open = false;
         self.find.focus = false;
@@ -5260,6 +5145,7 @@ impl Shell {
         self.images.poll(ctx);
         self.tex.poll(ctx);
         self.poll_background();
+        self.refresh_replace_tabs(ctx);
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
             self.chrome_applied = chrome::apply();
@@ -6633,10 +6519,12 @@ mod tests {
         assert!(shell.search.searching);
 
         // Inject a stale result from an earlier generation; poll must ignore it.
-        let _ = shell.bg_tx.send(BackgroundResult::FolderSearch {
+        let _ = shell.bg_tx.send(BackgroundResult::FolderReplaceSearch {
             generation: shell.search.generation.wrapping_sub(1),
             query: "stale".into(),
             hits: vec![(PathBuf::from("stale.md"), 0, "stale".into())],
+            fingerprints: Vec::new(),
+            truncated: false,
         });
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -6648,6 +6536,290 @@ mod tests {
         assert_eq!(shell.search.searched.as_deref(), Some("needle"));
         assert_eq!(shell.search.hits.len(), 1);
         assert_eq!(shell.search.hits[0].2, "hello needle");
+        assert_eq!(shell.search.fingerprints.len(), 1);
+        assert!(shell.search.selected.contains(&0));
+        assert!(!shell.search.truncated);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn wait_for_folder_work(shell: &mut Shell, ctx: &egui::Context, done: impl Fn(&Shell) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            shell.poll_background();
+            shell.refresh_replace_tabs(ctx);
+            if done(shell) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "folder background work did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn folder_replace_applies_selection_reloads_tabs_and_undoes_with_conflict() {
+        let root = std::env::temp_dir().join(format!("sodamd-bg-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = tabs::plain(&root);
+        let (a, b, c, d, e) = (
+            root.join("a.md"),
+            root.join("b.md"),
+            root.join("c.md"),
+            root.join("d.md"),
+            root.join("e.md"),
+        );
+        std::fs::write(&a, "needle one\nsecond needle\n").unwrap();
+        std::fs::write(&b, "needle B\n").unwrap();
+        std::fs::write(&c, "needle C\n").unwrap();
+        std::fs::write(&d, "needle D\n").unwrap();
+        std::fs::write(&e, "needle E\n").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.folder = Some(root.clone());
+        let ctx = egui::Context::default();
+        shell
+            .tabs
+            .push(Tab::open_with_wake(1, a.clone(), None).unwrap());
+        shell
+            .tabs
+            .push(Tab::open_with_wake(2, e.clone(), None).unwrap());
+        let mut dirty = Tab::open_with_wake(3, c.clone(), None).unwrap();
+        dirty.text = "needle C unsaved\n".into();
+        dirty.edited();
+        shell.tabs.push(dirty);
+        shell.active = Some(0);
+
+        shell.search.query = "needle".into();
+        shell.run_search();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            !s.search.searching && s.search.searched.is_some()
+        });
+        assert_eq!(shell.search.hits.len(), 6);
+        assert_eq!(shell.search.fingerprints.len(), 5);
+        assert_eq!(shell.search.selected.len(), 6);
+
+        // External change after the search: preview and apply must both refuse d.
+        std::fs::write(&d, "needle D changed\n").unwrap();
+        let first_a = shell
+            .search
+            .hits
+            .iter()
+            .position(|(path, _, _)| path == &a)
+            .unwrap();
+        let index_of = |shell: &Shell, path: &Path| {
+            shell
+                .search
+                .hits
+                .iter()
+                .position(|(candidate, _, _)| candidate == path)
+                .unwrap()
+        };
+        // Check one of a's two hits plus b, c, d, e: c is dirty and d changed on disk,
+        // while a's second hit must stay untouched.
+        let chosen = [
+            first_a,
+            index_of(&shell, &b),
+            index_of(&shell, &c),
+            index_of(&shell, &d),
+            index_of(&shell, &e),
+        ];
+        shell.search.selected = chosen.into_iter().collect();
+        shell.search.selected_file = Some(a.clone());
+        shell.search.mode = folder_replace::ReplaceMode::Replace;
+        shell.search.replacement = "pin".into();
+
+        shell.start_preview();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.matches.is_some() || p.error.is_some())
+        });
+        let preview = shell.search.preview.as_ref().unwrap();
+        assert_eq!(preview.file, a);
+        let matches = preview.matches.as_ref().unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].before, "needle one");
+        assert_eq!(matches[0].after("pin"), "pin one");
+        assert_eq!(matches[1].before, "second needle");
+        assert_eq!(matches[1].after("pin"), "second pin");
+
+        shell.start_replace(false);
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.searched.is_some()
+        });
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            "pin one\nsecond needle\n"
+        );
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "pin B\n");
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "needle C\n");
+        assert_eq!(std::fs::read_to_string(&d).unwrap(), "needle D changed\n");
+        assert_eq!(std::fs::read_to_string(&e).unwrap(), "pin E\n");
+
+        let en = strings(Lang::En);
+        assert_eq!(
+            shell.search.status.as_deref(),
+            Some(en.replace_partial(3, 3, 2, 0).as_str())
+        );
+        let mut kinds: Vec<(PathBuf, folder_replace::ProblemKind)> = shell
+            .search
+            .problems
+            .iter()
+            .map(|problem| (problem.path.clone(), problem.kind))
+            .collect();
+        kinds.sort_by(|x, y| x.0.cmp(&y.0));
+        assert_eq!(
+            kinds,
+            vec![
+                (c.clone(), folder_replace::ProblemKind::Unsaved),
+                (d.clone(), folder_replace::ProblemKind::Conflict),
+            ]
+        );
+        assert_eq!(shell.search.backups.len(), 3);
+        let backup_dir = shell.search.backups_dir.clone().unwrap();
+        let manifest = std::fs::read_to_string(backup_dir.join("manifest.tsv")).unwrap();
+        assert_eq!(manifest.lines().count(), 3);
+        for entry in &shell.search.backups {
+            let original = match entry.path.as_path() {
+                p if p == a => "needle one\nsecond needle\n",
+                p if p == b => "needle B\n",
+                p if p == e => "needle E\n",
+                other => panic!("unexpected backup {other:?}"),
+            };
+            assert_eq!(
+                std::fs::read_to_string(&entry.backup_path).unwrap(),
+                original
+            );
+        }
+        assert_eq!(shell.tabs[0].text, "pin one\nsecond needle\n");
+        assert_eq!(shell.tabs[1].text, "pin E\n");
+        assert_eq!(shell.tabs[2].text, "needle C unsaved\n");
+        assert!(shell.tabs[2].is_dirty());
+
+        // A clean tab changed on disk after replacement must not be overwritten by undo.
+        std::fs::write(&a, "pin one\nsecond needle\nexternal\n").unwrap();
+        shell.start_undo();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.searched.is_some()
+        });
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            "pin one\nsecond needle\nexternal\n"
+        );
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "needle B\n");
+        assert_eq!(std::fs::read_to_string(&e).unwrap(), "needle E\n");
+        assert_eq!(shell.search.backups.len(), 1);
+        assert_eq!(
+            shell.search.status.as_deref(),
+            Some(en.replace_undo_done(2, 1, 0).as_str())
+        );
+        assert_eq!(shell.search.problems.len(), 1);
+        assert_eq!(shell.search.problems[0].path, a);
+        assert_eq!(
+            shell.search.problems[0].kind,
+            folder_replace::ProblemKind::ConflictAfterReplace
+        );
+        assert_eq!(shell.tabs[1].text, "needle E\n");
+        assert!(!shell.tabs[1].is_dirty());
+
+        // Once the conflicting file is back to the replaced bytes, undo restores it too.
+        std::fs::write(&a, "pin one\nsecond needle\n").unwrap();
+        shell.start_undo();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.searched.is_some()
+        });
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            "needle one\nsecond needle\n"
+        );
+        assert_eq!(shell.tabs[0].text, "needle one\nsecond needle\n");
+        assert!(shell.search.backups.is_empty());
+        assert!(shell.search.problems.is_empty());
+        assert_eq!(
+            shell.search.status.as_deref(),
+            Some(en.replace_undo_done(1, 0, 0).as_str())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_replace_preview_and_apply_reject_external_change_and_stale_results() {
+        let root =
+            std::env::temp_dir().join(format!("sodamd-bg-replace-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = tabs::plain(&root);
+        let doc = root.join("note.md");
+        std::fs::write(&doc, "needle\n").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.folder = Some(root.clone());
+        let ctx = egui::Context::default();
+        shell.search.query = "needle".into();
+        shell.run_search();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            !s.search.searching && s.search.searched.is_some()
+        });
+        assert_eq!(shell.search.hits.len(), 1);
+
+        std::fs::write(&doc, "needle changed\n").unwrap();
+        shell.search.mode = folder_replace::ReplaceMode::Replace;
+        shell.search.replacement = "pin".into();
+        shell.search.selected_file = Some(doc.clone());
+        shell.start_preview();
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.matches.is_some() || p.error.is_some())
+        });
+        let preview = shell.search.preview.as_ref().unwrap();
+        assert_eq!(preview.error, Some(folder_replace::PreviewError::Conflict));
+        assert!(preview.matches.is_none());
+
+        // A late preview from an older job must not replace the current preview.
+        let _ = shell
+            .bg_tx
+            .send(BackgroundResult::FolderReplacePreview(PreviewOutcome {
+                job: shell.search.preview_job.wrapping_sub(1),
+                file: doc.clone(),
+                matches: Some(Vec::new()),
+                error: None,
+            }));
+        shell.poll_background();
+        assert_eq!(
+            shell.search.preview.as_ref().unwrap().error,
+            Some(folder_replace::PreviewError::Conflict)
+        );
+
+        shell.start_replace(false);
+        wait_for_folder_work(&mut shell, &ctx, |s| {
+            s.search.busy == folder_replace::Busy::Idle
+                && !s.search.searching
+                && s.search.searched.is_some()
+        });
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "needle changed\n");
+        assert!(shell.search.backups.is_empty());
+        assert_eq!(shell.search.problems.len(), 1);
+        assert_eq!(shell.search.problems[0].path, doc);
+        assert_eq!(
+            shell.search.problems[0].kind,
+            folder_replace::ProblemKind::Conflict
+        );
+        assert_eq!(
+            shell.search.status.as_deref(),
+            Some(strings(Lang::En).replace_partial(0, 0, 1, 0).as_str())
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -6813,6 +6985,40 @@ mod tests {
             empty_text.contains(strings(Lang::En).no_results),
             "got: {empty_text}"
         );
+
+        // Replace mode: file list, before/after preview, semantics and actions.
+        let note = PathBuf::from("note.md");
+        shell.search.mode = folder_replace::ReplaceMode::Replace;
+        shell.search.searched = Some("needle".into());
+        shell.search.hits = vec![(note.clone(), 0, "needle here".into())];
+        shell.search.fingerprints = vec![(note.clone(), 0)];
+        shell.search.selected.insert(0);
+        shell.search.selected_file = Some(note.clone());
+        shell.search.replacement = "pin".into();
+        shell.search.preview = Some(folder_replace::FolderPreview {
+            file: note,
+            matches: Some(vec![sodamd_fs::replace::MatchPreview {
+                line: 0,
+                before: "needle here".into(),
+                rel_start: 0,
+                rel_end: 6,
+            }]),
+            error: None,
+        });
+        let replace_text = run_two_frames(&ctx, &input, |ctx| {
+            shell.folder_search(ctx, &tokens);
+        });
+        for expected in [
+            strings(Lang::En).replace_selected,
+            strings(Lang::En).replace_all_matches,
+            strings(Lang::En).replace_semantics,
+            "note.md",
+        ] {
+            assert!(
+                replace_text.contains(expected),
+                "missing {expected:?} in {replace_text}"
+            );
+        }
     }
 
     #[test]

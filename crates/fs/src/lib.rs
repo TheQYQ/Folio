@@ -4,6 +4,7 @@
 pub mod encoding;
 pub mod io;
 pub mod media;
+pub mod replace;
 pub mod tree_ops;
 pub mod watcher;
 
