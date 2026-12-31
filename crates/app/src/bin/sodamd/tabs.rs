@@ -42,6 +42,10 @@ pub struct Tab {
     pub words: usize,
     pub chars: usize,
     pub non_ws_chars: usize,
+    /// Saved scroll offset to apply on the first frame after startup restore.
+    pub pending_scroll: Option<f32>,
+    /// Last drawn vertical scroll offset, mirrored into the saved session.
+    pub scroll_y: f32,
 }
 
 impl Tab {
@@ -66,6 +70,8 @@ impl Tab {
             words: 0,
             chars: 0,
             non_ws_chars: 0,
+            pending_scroll: None,
+            scroll_y: 0.0,
         }
     }
 

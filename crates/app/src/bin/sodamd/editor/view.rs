@@ -63,6 +63,9 @@ pub struct Page {
     pub readonly: bool,
     /// Skip laying out segments and tables far outside the scroll viewport.
     pub virtualize: bool,
+    /// Keep the sheet's restored scroll offset instead of scrolling a restored
+    /// caret or focused segment into view on the first frame.
+    pub restore_scroll: bool,
     /// UI language for inline editor controls (code copy button, table toolbar).
     pub lang: crate::Lang,
 }
@@ -1748,7 +1751,9 @@ fn draw_virtual_item(
             }
             if output.handled {
                 ctx.grid.pending = None;
-                if let Some(rect) = output.scroll {
+                if let Some(rect) = output.scroll
+                    && !ctx.page.restore_scroll
+                {
                     ui.scroll_to_rect(rect, Some(Align::Center));
                     frame.target_rect = Some(rect);
                 }
@@ -2522,7 +2527,13 @@ fn segment_editor(
     if !changed_now {
         segment_find_matches(ui, &output, global, ctx.page.found.as_ref(), ctx.tokens);
     }
-    finish_segment(ui, &output, &setup, &mut frame.drag_geoms)
+    finish_segment(
+        ui,
+        &output,
+        &setup,
+        &mut frame.drag_geoms,
+        !ctx.page.restore_scroll,
+    )
 }
 
 /// Whether the segment's text changed this frame; an edit or click also
@@ -2550,6 +2561,7 @@ fn finish_segment(
     output: &eframe::egui::widgets::text_edit::TextEditOutput,
     setup: &SegmentSetup,
     drag_geoms: &mut Vec<DragGeom>,
+    scroll: bool,
 ) -> Option<Rect> {
     let local_chars = setup.local.chars().count();
     drag_geoms.push(DragGeom {
@@ -2558,7 +2570,11 @@ fn finish_segment(
         galley_pos: output.galley_pos,
         rect: output.response.rect,
     });
-    segment_scroll_target(ui, output, setup.target.as_ref())
+    if scroll {
+        segment_scroll_target(ui, output, setup.target.as_ref())
+    } else {
+        None
+    }
 }
 
 /// Trims a pending whole-document selection to this segment's local character
@@ -2956,6 +2972,16 @@ pub fn select_chars(ctx: &egui::Context, id: egui::Id, range: Range<usize>, focu
         table_grid::request_selection(ctx, id, range, focus);
     } else {
         store_char_selection(ctx, id, range);
+    }
+}
+
+/// Stores a saved caret position without moving keyboard focus. Call before
+/// the page's first frame so segmented editors pick it up while initializing.
+pub fn restore_cursor(ctx: &egui::Context, id: egui::Id, cursor: usize) {
+    if table_grid::load_state(ctx, id).segmented {
+        table_grid::request_selection(ctx, id, cursor..cursor, false);
+    } else {
+        store_page_cursor(ctx, id, cursor..cursor);
     }
 }
 
