@@ -44,7 +44,7 @@ $pythonExe = Get-Python
 
 # fontTools lives in a scratch directory: nothing is installed into the
 # machine's Python environment.
-$scratch = Join-Path $env:TEMP 'sodamd-fonttools'
+$scratch = Join-Path $env:TEMP 'folio-fonttools'
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 $env:PYTHONPATH = $scratch
 

@@ -27,7 +27,7 @@ if (-not $command) { throw "python not found (looked for '$Python')" }
 
 # fontTools is not a project dependency: it lives in a scratch directory so the
 # machine's Python environment stays untouched.
-$scratch = Join-Path $env:TEMP 'sodamd-fonttools'
+$scratch = Join-Path $env:TEMP 'folio-fonttools'
 if (Test-Path $scratch) { $env:PYTHONPATH = $scratch }
 
 & $command.Source (Join-Path $scriptRoot 'check-coverage.py')

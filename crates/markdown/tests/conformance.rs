@@ -3,7 +3,7 @@
 //! Uses the GFM 0.29-gfm spec fixture vendored in tests/fixtures/.
 //! Tests round-trip consistency: parse → serialize → parse → compare blocks.
 
-use sodamd_document::Block;
+use folio_document::Block;
 
 /// A spec example.
 #[derive(serde::Deserialize)]
@@ -42,9 +42,9 @@ fn gfm_roundtrip_consistency() {
     let mut failures: Vec<(u32, &str, String)> = Vec::new();
 
     for ex in &examples {
-        let blocks1 = sodamd_markdown::parse(&ex.markdown);
-        let serialized = sodamd_markdown::serialize(&blocks1);
-        let blocks2 = sodamd_markdown::parse(&serialized);
+        let blocks1 = folio_markdown::parse(&ex.markdown);
+        let serialized = folio_markdown::serialize(&blocks1);
+        let blocks2 = folio_markdown::parse(&serialized);
 
         if blocks1 == blocks2 {
             pass += 1;
@@ -88,9 +88,9 @@ fn gfm_html_conformance_baseline() {
 
     for ex in &examples {
         let html_output = if ex.section.ends_with("(extension)") {
-            sodamd_markdown::export::to_html_gfm(&ex.markdown)
+            folio_markdown::export::to_html_gfm(&ex.markdown)
         } else {
-            sodamd_markdown::export::to_html_commonmark(&ex.markdown)
+            folio_markdown::export::to_html_commonmark(&ex.markdown)
         };
 
         if html_output == ex.html {
@@ -105,7 +105,7 @@ fn gfm_html_conformance_baseline() {
     }
 
     eprintln!(
-        "GFM HTML conformance (SodaMD HTML export): {pass} pass / {fail} fail / {} total",
+        "GFM HTML conformance (Folio HTML export): {pass} pass / {fail} fail / {} total",
         examples.len()
     );
     // Per GFM spec, extensions apply in the `(extension)` sections only; the
@@ -133,7 +133,7 @@ fn gfm_block_structure_sanity() {
     let mut checked_hr = false;
 
     for ex in &examples {
-        let blocks = sodamd_markdown::parse(&ex.markdown);
+        let blocks = folio_markdown::parse(&ex.markdown);
 
         for block in &blocks {
             match block {

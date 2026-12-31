@@ -1,6 +1,6 @@
 //! Theme model and presets.
 //!
-//! Key colors extracted from the original SodaMD's *.theme.css files.
+//! Key colors extracted from Folio's *.theme.css files.
 //!
 //! The app's own chrome and editor are styled from the design tokens
 //! (`Tokens`); `Theme` is the per-preset editor palette.
@@ -259,6 +259,11 @@ mod generated {
 /// `Light`, so an old `preferences.json` keeps opening on a valid theme.
 pub fn canonical_theme_name(name: &str) -> &'static str {
     let base = name.strip_suffix(" (Prism)").unwrap_or(name);
+    let base = if base == "Dark (SodaMD)" {
+        "Dark (Folio)"
+    } else {
+        base
+    };
     Theme::presets()
         .into_iter()
         .find(|theme| theme.name == base)
@@ -845,7 +850,8 @@ mod tests {
         assert_eq!(canonical_theme_name("Liber"), "Light");
         assert_eq!(canonical_theme_name("No Such Theme"), "Light");
         assert_eq!(canonical_theme_name("One Dark"), "One Dark");
-        assert_eq!(canonical_theme_name("Dark (SodaMD)"), "Dark (SodaMD)");
+        assert_eq!(canonical_theme_name("Dark (Folio)"), "Dark (Folio)");
+        assert_eq!(canonical_theme_name("Dark (SodaMD)"), "Dark (Folio)");
     }
 
     /// A CSS preset carries its own palette, but text must still be readable

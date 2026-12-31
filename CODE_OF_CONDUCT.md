@@ -1,6 +1,6 @@
 # Code of conduct
 
-SodaMD is a project for everyone. We want issues, pull requests, discussions,
+Folio is a project for everyone. We want issues, pull requests, discussions,
 and every other project space to stay welcoming, technical, and constructive.
 
 ## Expected behavior

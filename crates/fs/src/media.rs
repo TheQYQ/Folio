@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::io::atomic_write;
 
 /// Hidden directory inside an assets directory that holds quarantined images.
-const TRASH_DIR_NAME: &str = ".sodamd-trash";
+const TRASH_DIR_NAME: &str = ".folio-trash";
 
 /// Image extensions accepted for import and file pickers, in lowercase.
 ///
@@ -175,7 +175,7 @@ pub fn save_image(document: &Path, file_name: &str, bytes: &[u8]) -> io::Result<
 /// Lists the image attachments directly inside `document`'s assets directory.
 ///
 /// Only regular files whose names pass [`is_image_file`] are returned;
-/// subdirectories (including the `.sodamd-trash` quarantine), symbolic links
+/// subdirectories (including the `.folio-trash` quarantine), symbolic links
 /// and other entries are skipped. The paths are sorted so repeated scans of
 /// an unchanged directory return the same order. A missing assets directory
 /// yields an empty list; other I/O errors, such as permission failures or a
@@ -220,7 +220,7 @@ pub fn list_images(document: &Path) -> io::Result<Vec<PathBuf>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Quarantine {
     /// The freshly created directory inside
-    /// `<assets>/.sodamd-trash/` that now holds the moved images.
+    /// `<assets>/.folio-trash/` that now holds the moved images.
     pub directory: PathBuf,
     /// The source paths that were moved, in the order they were requested.
     pub moved: Vec<PathBuf>,
@@ -238,7 +238,7 @@ pub struct Quarantine {
 /// validated before anything is created or moved.
 ///
 /// The images are renamed one by one into a freshly created
-/// `<assets>/.sodamd-trash/<unique>/` directory. A new unique directory is
+/// `<assets>/.folio-trash/<unique>/` directory. A new unique directory is
 /// claimed with `create_dir` on every call, so existing quarantine
 /// directories, files and images are never overwritten. If a rename fails
 /// partway through, already moved images are renamed back on a best-effort
@@ -357,7 +357,7 @@ fn validate_quarantine_inputs(
     Ok(candidates)
 }
 
-/// Ensures `<assets>/.sodamd-trash` exists as a real directory, returning it
+/// Ensures `<assets>/.folio-trash` exists as a real directory, returning it
 /// together with whether this call created it.
 fn ensure_trash_dir(assets: &Path) -> io::Result<(PathBuf, bool)> {
     let trash_dir = assets.join(TRASH_DIR_NAME);
@@ -503,7 +503,7 @@ mod tests {
                 .expect("system clock before UNIX epoch")
                 .as_nanos();
             let dir = std::env::temp_dir().join(format!(
-                "sodamd-fs-media-{label}-{}-{unique}",
+                "folio-fs-media-{label}-{}-{unique}",
                 std::process::id()
             ));
             std::fs::create_dir_all(&dir).expect("create temp dir");
@@ -746,7 +746,7 @@ mod tests {
         let assets = tmp.path().join("notes.assets");
         std::fs::create_dir_all(assets.join("nested")).unwrap();
         std::fs::create_dir_all(assets.join("folder.png")).unwrap();
-        std::fs::create_dir_all(assets.join(".sodamd-trash").join("batch")).unwrap();
+        std::fs::create_dir_all(assets.join(".folio-trash").join("batch")).unwrap();
         for (relative, bytes) in [
             ("z.png", &b"z"[..]),
             ("notes.txt", b"text"),
@@ -755,7 +755,7 @@ mod tests {
             ("m.webp", b"m"),
             ("photo.png.bak", b"bak"),
             ("nested/deep.jpg", b"deep"),
-            (".sodamd-trash/batch/old.png", b"old"),
+            (".folio-trash/batch/old.png", b"old"),
         ] {
             std::fs::write(assets.join(relative), bytes).unwrap();
         }
@@ -802,7 +802,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(&target).unwrap(), b"outside");
         assert_eq!(std::fs::read(&real).unwrap(), b"real");
-        assert!(!assets.join(".sodamd-trash").exists());
+        assert!(!assets.join(".folio-trash").exists());
     }
 
     #[cfg(unix)]
@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(done.moved, selected);
         assert_eq!(
             done.directory.parent(),
-            Some(assets.join(".sodamd-trash").as_path())
+            Some(assets.join(".folio-trash").as_path())
         );
         assert!(done.directory.is_dir());
         for (source, name, bytes) in [
@@ -859,7 +859,7 @@ mod tests {
         let tmp = TempDir::new("quarantine-unique");
         let document = tmp.path().join("notes.md");
         let assets = tmp.path().join("notes.assets");
-        let trash = assets.join(".sodamd-trash");
+        let trash = assets.join(".folio-trash");
         std::fs::create_dir_all(trash.join("earlier")).unwrap();
         std::fs::write(trash.join("earlier").join("old.png"), b"earlier").unwrap();
         std::fs::write(trash.join("existing.txt"), b"existing").unwrap();
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn quarantine_directory_names_are_unique_and_never_overwrite() {
         let tmp = TempDir::new("unique-dir");
-        let trash = tmp.path().join(".sodamd-trash");
+        let trash = tmp.path().join(".folio-trash");
         std::fs::create_dir_all(&trash).unwrap();
 
         let first = create_unique_dir(&trash, "batch").unwrap();
@@ -973,7 +973,7 @@ mod tests {
         }
         assert!(folder_image.is_dir());
         assert!(
-            !assets.join(".sodamd-trash").exists(),
+            !assets.join(".folio-trash").exists(),
             "rejected requests must not create quarantine directories"
         );
     }
@@ -996,7 +996,7 @@ mod tests {
         let document = tmp.path().join("notes.md");
         let assets = tmp.path().join("notes.assets");
         std::fs::create_dir_all(&assets).unwrap();
-        let blocker = assets.join(".sodamd-trash");
+        let blocker = assets.join(".folio-trash");
         std::fs::write(&blocker, b"blocker").unwrap();
         let image = assets.join("photo.png");
         std::fs::write(&image, b"photo").unwrap();
@@ -1051,7 +1051,7 @@ mod tests {
         // still holds a handle on them. What must hold is that nothing stays
         // quarantined.
         assert!(
-            !holds_a_file(&assets.join(".sodamd-trash")),
+            !holds_a_file(&assets.join(".folio-trash")),
             "nothing may remain in quarantine"
         );
         assert_eq!(

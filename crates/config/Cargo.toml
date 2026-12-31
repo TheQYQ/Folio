@@ -1,5 +1,5 @@
 [package]
-name = "sodamd-config"
+name = "folio-config"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true

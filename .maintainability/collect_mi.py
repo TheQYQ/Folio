@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Maintainability Index (MI) collector for the SodaMD Rust workspace.
+"""Maintainability Index (MI) collector for the Folio Rust workspace.
 
 Only the Python standard library is used. The analyzer lexes Rust source
 (comments and literals are not mistaken for code), drops test-only regions
@@ -654,7 +654,7 @@ def crate_dependency_graph(root: Path) -> Tuple[Dict[str, Set[str]], int]:
         name = manifest.parent.name
         edges: Set[str] = set()
         for line in manifest.read_text(encoding="utf-8").splitlines():
-            m = re.search(r"sodamd-([a-z0-9_-]+)\s*=\s*\{\s*path", line)
+            m = re.search(r"folio-([a-z0-9_-]+)\s*=\s*\{\s*path", line)
             if m:
                 edges.add(m.group(1))
         graph[name] = edges
@@ -826,7 +826,7 @@ def build_report(
     commit = obs["commit"]
     short = commit[:7] if commit else "unknown"
     cfg = obs["thresholds"]
-    lines.append("# SodaMD Maintainability Index Report")
+    lines.append("# Folio Maintainability Index Report")
     lines.append("")
     lines.append("| Field | Value |")
     lines.append("|---|---|")
@@ -946,7 +946,7 @@ def build_report(
     lines.append("")
     lines.append("| Module | Ownership | Primary files |")
     lines.append("|---|---|---|")
-    lines.append("| `app::shell` | App lifecycle, window/event loop, tab model, workspace/session state | `crates/app/src/bin/sodamd/main.rs`, `tabs.rs`, `build.rs` |")
+    lines.append("| `app::shell` | App lifecycle, window/event loop, tab model, workspace/session state | `crates/app/src/bin/folio/main.rs`, `tabs.rs`, `build.rs` |")
     lines.append("| `app::ui` | Menus, dialogs, widgets, design-token styling, embedded fonts, icons, i18n | `dialogs.rs`, `menus.rs`, `widgets.rs`, `style.rs`, `fonts.rs`, `icons.rs`, `crates/app/src/i18n.rs` |")
     lines.append("| `app::platform` | OS-specific window chrome and shell integration (only Win32 boundary) | `chrome.rs` |")
     lines.append("| `app::editor` | Markdown editing surface: spans, layout, view, table grid, decorations, undo bridge, images | `editor/**`, `editor.rs` |")
