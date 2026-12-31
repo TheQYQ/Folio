@@ -948,45 +948,24 @@ fn show_cell(
         .inner_margin(Margin::symmetric(CELL_PAD_X, CELL_PAD_Y));
     let shown = frame.show(ui, |ui| {
         ui.set_width(visuals.inner_width);
-        let (presentation, focused) = cell_presentation(ui, widget_id, &raw, &spans, &visuals, tex);
-        let original = raw.clone();
-        let mut layouter = |ui: &Ui, text: &str, width: f32| {
-            layout_cell_text(
-                ui,
-                text,
-                &original,
-                &presentation,
-                &visuals,
-                width,
-                focus_mode && !focused,
-            )
-        };
-        // Read-only cells keep their selection and copying but drop edits.
-        let mut readonly_text = raw.as_str();
-        let text: &mut dyn TextBuffer = if readonly {
-            &mut readonly_text
-        } else {
-            &mut raw
-        };
-        let response = show_cell_editor(ui, state, widget_id, text, &visuals, &mut layouter);
+        let (response, presentation) = edit_cell(
+            ui, state, widget_id, &mut raw, &spans, &visuals, tex, focus_mode, readonly,
+        );
         let changed = response.response.changed();
-        cell_pointer_tooltip(ui, &response, links, encoded, cell.content.start, &map);
-        cell_pointer_open(ui, &response, links, encoded, cell.content.start, &map);
-        if !changed {
-            draw_cell_formulas(
-                ui,
-                &response.galley,
-                response.galley_pos,
-                &presentation.formulas,
-                tokens,
-                font_size,
-            );
-            if let Some(found) = found
-                && let Some(local) = cell_local_found(found, encoded, &cell.content, &map, &raw)
-            {
-                paint_matches(ui, response.galley_pos, &response.galley, &local, tokens);
-            }
-        }
+        cell_decorations(
+            ui,
+            &response,
+            &presentation,
+            found,
+            tokens,
+            font_size,
+            links,
+            encoded,
+            &cell.content,
+            &map,
+            &raw,
+            changed,
+        );
         finish_cell(
             ui, state, output, &response, location, base_char, cell, encoded, &raw, &map, readonly,
             changed, widget_id,
@@ -997,6 +976,72 @@ fn show_cell(
         response.response.rect
     });
     (shown.inner, handled, scroll)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edit_cell(
+    ui: &mut Ui,
+    state: &mut EditorState,
+    widget_id: Id,
+    raw: &mut String,
+    spans: &[markdown::Span],
+    visuals: &CellVisuals<'_>,
+    tex: &mut TexService,
+    focus_mode: bool,
+    readonly: bool,
+) -> (eframe::egui::widgets::text_edit::TextEditOutput, CellText) {
+    let (presentation, focused) = cell_presentation(ui, widget_id, raw, spans, visuals, tex);
+    let original = raw.clone();
+    let mut layouter = |ui: &Ui, text: &str, width: f32| {
+        layout_cell_text(
+            ui,
+            text,
+            &original,
+            &presentation,
+            visuals,
+            width,
+            focus_mode && !focused,
+        )
+    };
+    // Read-only cells keep their selection and copying but drop edits.
+    let mut readonly_text = raw.as_str();
+    let text: &mut dyn TextBuffer = if readonly { &mut readonly_text } else { raw };
+    let response = show_cell_editor(ui, state, widget_id, text, visuals, &mut layouter);
+    (response, presentation)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cell_decorations(
+    ui: &mut Ui,
+    response: &eframe::egui::widgets::text_edit::TextEditOutput,
+    presentation: &CellText,
+    found: Option<&Found>,
+    tokens: &Tokens,
+    font_size: f32,
+    links: &[markdown::Link],
+    encoded: &str,
+    content: &Range<usize>,
+    map: &CellMap,
+    raw: &str,
+    changed: bool,
+) {
+    cell_pointer_tooltip(ui, response, links, encoded, content.start, map);
+    cell_pointer_open(ui, response, links, encoded, content.start, map);
+    if !changed {
+        draw_cell_formulas(
+            ui,
+            &response.galley,
+            response.galley_pos,
+            &presentation.formulas,
+            tokens,
+            font_size,
+        );
+        if let Some(found) = found
+            && let Some(local) = cell_local_found(found, encoded, content, map, raw)
+        {
+            paint_matches(ui, response.galley_pos, &response.galley, &local, tokens);
+        }
+    }
 }
 
 /// The openable link under a click at `local`, a character boundary in the
