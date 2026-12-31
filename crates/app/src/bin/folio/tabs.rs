@@ -8,8 +8,8 @@ use std::{
 };
 
 use encoding_rs::Encoding;
-use sodamd_document::outline::{Heading, outline};
-use sodamd_fs::FileWatcher;
+use folio_document::outline::{Heading, outline};
+use folio_fs::FileWatcher;
 
 /// One open document.
 pub struct Tab {
@@ -89,7 +89,7 @@ impl Tab {
         path: PathBuf,
         wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     ) -> io::Result<Self> {
-        let file = sodamd_fs::read_text_file(&path)?;
+        let file = folio_fs::read_text_file(&path)?;
         // A binary file decodes to mojibake with NULs in it: refuse it rather
         // than show garbage in a text editor. A UTF-16 file is decoded, so its
         // NULs are gone by now and it passes.
@@ -196,7 +196,7 @@ impl Tab {
 
     /// Whether the buffer holds characters the file's encoding cannot write.
     pub fn unencodable(&self) -> bool {
-        sodamd_fs::unencodable(&self.text, self.encoding)
+        folio_fs::unencodable(&self.text, self.encoding)
     }
 
     /// Switches the next save to UTF-8 without a BOM, used when Save As has
@@ -219,8 +219,8 @@ impl Tab {
         } else {
             std::borrow::Cow::Borrowed(self.text.as_str())
         };
-        let bytes = sodamd_fs::encode_text(&text, self.encoding, self.had_bom);
-        sodamd_fs::atomic_write(&path, &bytes)?;
+        let bytes = folio_fs::encode_text(&text, self.encoding, self.had_bom);
+        folio_fs::atomic_write(&path, &bytes)?;
         self.name = file_name(&path);
         self.path = Some(path);
         self.dirty = false;
@@ -491,7 +491,7 @@ pub fn backup(dir: &Path, tabs: &[Tab]) -> io::Result<()> {
             return Ok(());
         }
         fs::create_dir_all(dir)?;
-        sodamd_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&[]))?;
+        folio_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&[]))?;
         // Commit an empty snapshot before deleting anything, so a crash during
         // cleanup cannot expose stale legacy files again.
         if remove_legacy_files(dir) {
@@ -500,7 +500,7 @@ pub fn backup(dir: &Path, tabs: &[Tab]) -> io::Result<()> {
         return Ok(());
     }
     fs::create_dir_all(dir)?;
-    sodamd_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&unsaved))?;
+    folio_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&unsaved))?;
     // Cleanup is best effort and only starts after the new snapshot is in
     // place; recover prefers the snapshot over any legacy files left behind.
     let _ = remove_legacy_files(dir);
@@ -542,7 +542,7 @@ pub fn backup_instance(dir: &Path, snapshot_name: &str, tabs: &[Tab]) -> io::Res
         return Ok(());
     }
     fs::create_dir_all(dir)?;
-    sodamd_fs::atomic_write(&target, &encode_snapshot(&unsaved))
+    folio_fs::atomic_write(&target, &encode_snapshot(&unsaved))
 }
 
 /// Recovers legacy snapshots and `instance-<pid>-<nonce>.snapshot` files whose
@@ -650,7 +650,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sodamd-tabs-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-tabs-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -706,7 +706,7 @@ mod tests {
 
     #[test]
     fn a_crlf_file_is_edited_with_lf_and_written_back_with_crlf() {
-        let dir = std::env::temp_dir().join("sodamd-tabs-test");
+        let dir = std::env::temp_dir().join("folio-tabs-test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("crlf.md");
         std::fs::write(&path, b"one\r\ntwo\r\n").unwrap();

@@ -6,7 +6,7 @@ use eframe::egui::{
     self, Color32, FontFamily, FontId, Frame, Margin, Response, Rounding, Stroke, Style, TextStyle,
     Theme, Ui, Visuals, WidgetText,
 };
-use sodamd_theme::{Rgba8, Tokens};
+use folio_theme::{Rgba8, Tokens};
 
 use super::fonts::BOLD;
 

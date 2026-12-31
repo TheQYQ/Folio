@@ -11,7 +11,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use eframe::egui;
-    use sodamd_theme::Tokens;
+    use folio_theme::Tokens;
 
     use crate::tabs::Tab;
     use crate::tex::service::{TexConfig, TexService};
@@ -230,7 +230,7 @@ mod tests {
         while doc.text.len() < 1_000_000 {
             doc.text.push_str(&format!("## 混合章节 {section}\n\n"));
             doc.text.push_str(
-                "第 {i} 节正文：SodaMD 的块级视口虚拟化把段落、表格、代码块、公式与图片拆成独立块；\
+                "第 {i} 节正文：Folio 的块级视口虚拟化把段落、表格、代码块、公式与图片拆成独立块；\
                  输入、滚动和窗口宽度变化会触发缓存失效、排版与可见块重绘。\
                  alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu.\n\n"
                     .replace("{i}", &section.to_string())
@@ -321,15 +321,13 @@ mod tests {
 
     /// Complex-document open/first-screen, input, scroll and reflow proxy.
     ///
-    /// Set `SODAMD_BENCH_COMPLEX_CSV` to a path to also write raw per-frame
+    /// Set `FOLIO_BENCH_COMPLEX_CSV` to a path to also write raw per-frame
     /// samples (`doc,phase,trial,sample,ms`).
     #[test]
     #[ignore = "manual release benchmark"]
     fn bench_complex_documents() {
-        let image_dir = std::env::temp_dir().join(format!(
-            "sodamd-bench-complex-images-{}",
-            std::process::id()
-        ));
+        let image_dir =
+            std::env::temp_dir().join(format!("folio-bench-complex-images-{}", std::process::id()));
         write_images(&image_dir).expect("write deterministic benchmark PNGs");
 
         let docs = [table_dense(), image_dense(), formula_dense(), mixed_large()];
@@ -445,7 +443,7 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&image_dir);
-        if let Ok(path) = std::env::var("SODAMD_BENCH_COMPLEX_CSV") {
+        if let Ok(path) = std::env::var("FOLIO_BENCH_COMPLEX_CSV") {
             std::fs::write(&path, csv_rows.join("\n") + "\n")
                 .unwrap_or_else(|error| panic!("write {path}: {error}"));
             println!("complex_csv path={path} rows={}", csv_rows.len() - 1);

@@ -105,7 +105,7 @@ mod tests {
     fn temp_root(tag: &str) -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "sodamd-tex-cache-{tag}-{}-{}",
+            "folio-tex-cache-{tag}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

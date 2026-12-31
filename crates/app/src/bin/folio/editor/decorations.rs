@@ -11,7 +11,7 @@ use eframe::egui::text::CCursor;
 use eframe::egui::{
     Align2, Color32, FontId, Galley, Id, Painter, Pos2, Rect, Response, Rounding, Stroke, Ui, vec2,
 };
-use sodamd_theme::Tokens;
+use folio_theme::Tokens;
 
 use super::markdown::{Span, Style};
 use crate::style;
@@ -630,7 +630,7 @@ fn task_box(start: usize, galley: &Galley, row: Rect, checked: bool) -> Option<B
 /// The tint applied to one band's chrome, fading it when it lies off the
 /// caret's line in focus mode.
 struct BandTint<'a> {
-    colors: &'a sodamd_theme::Colors,
+    colors: &'a folio_theme::Colors,
     faded: bool,
 }
 
@@ -1932,7 +1932,7 @@ mod tests {
 
     #[test]
     fn front_matter_emits_single_card_band() {
-        let text = "---\ntitle: SodaMD\nauthor: Dev\n---\n\n# Body\n";
+        let text = "---\ntitle: Folio\nauthor: Dev\n---\n\n# Body\n";
         let spans = super::super::markdown::spans(text);
         let galley = galley(text);
         let cards: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens())

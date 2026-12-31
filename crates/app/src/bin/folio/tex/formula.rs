@@ -129,9 +129,9 @@ fn render_formula_with(
     let image = result?;
 
     let _ = fs::create_dir_all(&formulas_dir);
-    sodamd_fs::atomic_write(&png_path, &image.png)
+    folio_fs::atomic_write(&png_path, &image.png)
         .map_err(|error| format!("cannot write formula cache: {error}"))?;
-    sodamd_fs::atomic_write(&meta_path, serialize_metrics(image.metrics).as_bytes())
+    folio_fs::atomic_write(&meta_path, serialize_metrics(image.metrics).as_bytes())
         .map_err(|error| format!("cannot write formula metadata: {error}"))?;
     static PRUNE_TICK: AtomicU64 = AtomicU64::new(0);
     if PRUNE_TICK
@@ -234,28 +234,28 @@ pub fn build_formula_source(tex: &str, display: bool, preamble: &str) -> String 
         out.push_str(preamble);
         out.push('\n');
     }
-    out.push_str("\\newsavebox{\\sodamdformulabox}\n");
+    out.push_str("\\newsavebox{\\folioformulabox}\n");
     out.push_str("\\begin{document}\n");
-    out.push_str("\\sbox{\\sodamdformulabox}{$");
+    out.push_str("\\sbox{\\folioformulabox}{$");
     out.push_str(style);
     out.push_str(tex);
     out.push_str("$}\n");
     out.push_str(
-        "\\typeout{SODAMD-METRICS: wd=\\the\\wd\\sodamdformulabox; \
-         ht=\\the\\ht\\sodamdformulabox; dp=\\the\\dp\\sodamdformulabox}\n",
+        "\\typeout{FOLIO-METRICS: wd=\\the\\wd\\folioformulabox; \
+         ht=\\the\\ht\\folioformulabox; dp=\\the\\dp\\folioformulabox}\n",
     );
-    out.push_str("\\usebox{\\sodamdformulabox}\n");
+    out.push_str("\\usebox{\\folioformulabox}\n");
     out.push_str("\\end{document}\n");
     out
 }
 
-/// Parses the `SODAMD-METRICS` line from a TeX log.
+/// Parses the `FOLIO-METRICS` line from a TeX log.
 pub fn parse_metrics_log(log: &str) -> Option<FormulaMetrics> {
     let line = log
         .lines()
         .rev()
-        .find(|line| line.contains("SODAMD-METRICS:"))?;
-    let rest = line.split_once("SODAMD-METRICS:")?.1.trim();
+        .find(|line| line.contains("FOLIO-METRICS:"))?;
+    let rest = line.split_once("FOLIO-METRICS:")?.1.trim();
     let mut wd = None;
     let mut ht = None;
     let mut dp = None;
@@ -291,14 +291,14 @@ pub fn metrics_from_box(wd: f32, ht: f32, dp: f32) -> Option<FormulaMetrics> {
 
 fn serialize_metrics(metrics: FormulaMetrics) -> String {
     format!(
-        "sodamd-formula-v1\nwidth_em={}\nheight_em={}\ndepth_em={}\n",
+        "folio-formula-v1\nwidth_em={}\nheight_em={}\ndepth_em={}\n",
         metrics.width_em, metrics.height_em, metrics.depth_em
     )
 }
 
 fn parse_metrics_meta(text: &str) -> Option<FormulaMetrics> {
     let mut lines = text.lines();
-    if lines.next()? != "sodamd-formula-v1" {
+    if lines.next()? != "folio-formula-v1" {
         return None;
     }
     let mut width = None;
@@ -469,7 +469,7 @@ mod tests {
                 let log = if self.fail_latex {
                     "! Undefined control sequence.\nl.3 \\bad\n"
                 } else {
-                    "SODAMD-METRICS: wd=24.0000pt; ht=9.0000pt; dp=3.0000pt\n"
+                    "FOLIO-METRICS: wd=24.0000pt; ht=9.0000pt; dp=3.0000pt\n"
                 };
                 fs::write(dir.join("formula.log"), log).unwrap();
                 ProcessOutput {
@@ -503,7 +503,7 @@ mod tests {
         fn new(tag: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!(
-                "sodamd-formula-test-{tag}-{}-{}",
+                "folio-formula-test-{tag}-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -524,12 +524,12 @@ mod tests {
         assert!(source.contains("\\documentclass[12pt,border=1pt]{standalone}"));
         assert!(source.contains("\\usepackage{bm}"));
         assert!(source.contains("$\\displaystyle \\frac{a}{b}$"));
-        assert!(source.contains("SODAMD-METRICS:"));
+        assert!(source.contains("FOLIO-METRICS:"));
     }
 
     #[test]
     fn parses_metrics_from_log_and_normalizes_border() {
-        let log = "SODAMD-METRICS: wd=24.0000pt; ht=9.0000pt; dp=3.0000pt\n";
+        let log = "FOLIO-METRICS: wd=24.0000pt; ht=9.0000pt; dp=3.0000pt\n";
         let metrics = parse_metrics_log(log).unwrap();
         assert!((metrics.width_em - (24.0 + 2.0) / 12.0).abs() < 1e-5);
         assert!((metrics.height_em - (9.0 + 3.0 + 2.0) / 12.0).abs() < 1e-5);

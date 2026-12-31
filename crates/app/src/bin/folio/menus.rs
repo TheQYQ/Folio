@@ -12,10 +12,10 @@ use super::{
     Command, HEADING_MARKERS, Shell, SidebarTab, ZOOM_STEP, byte_range, commands, editor, icons,
     strings, style, toggle_fullscreen,
 };
-use sodamd_theme::Tokens;
+use folio_theme::Tokens;
 
 /// Temporary id holding the active `menu_frame`'s per-pass navigation state.
-const ACTIVE_MENU_NAV: &str = "sodamd-active-menu-nav";
+const ACTIVE_MENU_NAV: &str = "folio-active-menu-nav";
 
 #[derive(Clone, Default)]
 struct MenuNav {
@@ -1505,7 +1505,7 @@ impl Shell {
         }
         menu_separator(ui);
         // The menu frame already scrolls, so the preset catalog just flows.
-        for theme in sodamd_theme::Theme::presets().into_iter().skip(2) {
+        for theme in folio_theme::Theme::presets().into_iter().skip(2) {
             if check_item(ui, current == theme.name, theme.name, "") {
                 chosen = Some(theme.name);
             }

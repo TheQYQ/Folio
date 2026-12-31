@@ -1,6 +1,6 @@
 //! Folder-wide search with a replacement preview, selective apply and undo.
 //!
-//! Search, preview and replacement all go through `sodamd_fs::replace`, so
+//! Search, preview and replacement all go through `folio_fs::replace`, so
 //! the matching rules (Unicode lowercase, literal, non-overlapping) are the
 //! same in every step. The search result carries each file's fingerprint;
 //! preview and apply refuse to touch a file whose bytes changed after the
@@ -17,8 +17,8 @@ use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Color32, FontFamily, FontId, Key, Rect, Response, RichText, Rounding, Sense, Stroke, Ui,
 };
-use sodamd_fs::replace::{self, BackupEntry, MatchPreview, ReplaceError};
-use sodamd_theme::Tokens;
+use folio_fs::replace::{self, BackupEntry, MatchPreview, ReplaceError};
+use folio_theme::Tokens;
 
 use super::widgets::{
     TextInputOptions, dialog_copy, dialog_footer, overlay_dialog, search_result_row, segmented,
@@ -209,7 +209,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 fn backup_root() -> PathBuf {
-    let base = sodamd_config::config_path()
+    let base = folio_config::config_path()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_else(std::env::temp_dir);
     base.join("replace-backups")
@@ -1115,7 +1115,7 @@ impl Shell {
         let wake = self.repaint_wake.clone();
         let worker_folder = folder.clone();
         let spawned = thread::Builder::new()
-            .name("sodamd-folder-search".into())
+            .name("folio-folder-search".into())
             .spawn(move || {
                 let mut hits: Vec<FolderHit> = Vec::new();
                 let mut fingerprints: Vec<(PathBuf, u128)> = Vec::new();
@@ -1246,7 +1246,7 @@ impl Shell {
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let spawned = thread::Builder::new()
-            .name("sodamd-folder-preview".into())
+            .name("folio-folder-preview".into())
             .spawn(move || {
                 let outcome = match replace::scan_file(&file, &query, limit) {
                     Ok(Some(scan)) if scan.fingerprint == expected => PreviewOutcome {
@@ -1344,7 +1344,7 @@ impl Shell {
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let spawned = thread::Builder::new()
-            .name("sodamd-folder-replace".into())
+            .name("folio-folder-replace".into())
             .spawn(move || {
                 let outcome = run_replace(ReplaceJob {
                     job,
@@ -1378,7 +1378,7 @@ impl Shell {
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let spawned = thread::Builder::new()
-            .name("sodamd-folder-undo".into())
+            .name("folio-folder-undo".into())
             .spawn(move || {
                 let outcome = run_undo(job, entries);
                 send_result(&tx, &wake, BackgroundResult::FolderReplaceUndone(outcome));

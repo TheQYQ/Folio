@@ -283,7 +283,7 @@ impl TexService {
         let (req_tx, req_rx) = mpsc::channel::<WorkerRequest>();
         let (res_tx, res_rx) = mpsc::channel::<WorkerResult>();
         let spawned = std::thread::Builder::new()
-            .name("sodamd-tex-render".into())
+            .name("folio-tex-render".into())
             .spawn(move || {
                 while let Ok(request) = req_rx.recv() {
                     let result = formula::render_formula_blocking(&FormulaRequest {
@@ -503,7 +503,7 @@ impl TexService {
         Self {
             config,
             tools,
-            cache_root: std::env::temp_dir().join("sodamd-tex-test-cache"),
+            cache_root: std::env::temp_dir().join("folio-tex-test-cache"),
             generation: 0,
             epoch: 0,
             states: HashMap::new(),
@@ -697,7 +697,7 @@ mod tests {
         let tools = tools::discover("");
         assert!(tools.formula_ready(), "TeX Live not discovered: {tools:?}");
         let cache =
-            std::env::temp_dir().join(format!("sodamd-html-real-math-{}", std::process::id()));
+            std::env::temp_dir().join(format!("folio-html-real-math-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache);
         let config = TexExportConfig {
             enabled: true,
@@ -707,16 +707,16 @@ mod tests {
         };
         let mut render = |tex: &str, display: bool| {
             let exported = config.formula(tex, display, [10, 20, 30]).ok()?;
-            Some(sodamd_markdown::export::HtmlMathImage {
+            Some(folio_markdown::export::HtmlMathImage {
                 png: exported.png,
                 width_em: exported.metrics.width_em,
                 height_em: exported.metrics.height_em,
                 depth_em: exported.metrics.depth_em,
             })
         };
-        let options = sodamd_markdown::export::HtmlExportOptions::default();
+        let options = folio_markdown::export::HtmlExportOptions::default();
         let (html, report) =
-            sodamd_markdown::export::to_html_document_with_local_images_options_and_math(
+            folio_markdown::export::to_html_document_with_local_images_options_and_math(
                 "Inline $x^2$ and\n\n$$y=1$$",
                 "Math",
                 None,

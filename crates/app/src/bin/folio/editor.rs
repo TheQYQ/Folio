@@ -29,7 +29,7 @@ pub use view::{
 
 #[cfg(test)]
 mod tests {
-    use sodamd_theme::Tokens;
+    use folio_theme::Tokens;
 
     use super::{layout, markdown};
 

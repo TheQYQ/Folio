@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, Vec2};
-use sodamd_theme::Tokens;
+use folio_theme::Tokens;
 
 use crate::{Shell, TextCommand, editor, fonts, style};
 
@@ -61,7 +61,7 @@ impl Harness {
         let ctx = egui::Context::default();
         fonts::install(&ctx);
         style::install(&ctx);
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut tab = crate::Tab::new(id);
         tab.text = text.to_owned();
         shell.tabs.push(tab);

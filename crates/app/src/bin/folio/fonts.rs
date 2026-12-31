@@ -2,7 +2,7 @@
 //! there). Nothing is read from the system, so every machine renders alike.
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
-use sodamd_theme::Typography;
+use folio_theme::Typography;
 
 /// Key of the bold family: egui never matches weights, it takes the first
 /// font in a family that has the glyph, so bold needs a family of its own.

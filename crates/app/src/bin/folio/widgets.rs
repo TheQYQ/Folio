@@ -7,8 +7,8 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, Layout, Painter, Pos2, Rect, Response,
     RichText, Rounding, Sense, Stroke, TextFormat, Ui, UiBuilder, ViewportCommand,
 };
-use sodamd_document::outline::Heading;
-use sodamd_theme::{Rgba8, Tokens};
+use folio_document::outline::Heading;
+use folio_theme::{Rgba8, Tokens};
 
 use super::{fonts, icons, style, tabs::TreeEntry};
 

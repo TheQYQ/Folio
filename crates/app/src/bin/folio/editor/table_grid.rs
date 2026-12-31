@@ -15,7 +15,7 @@ use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Id, Key, Margin, Modifiers, Rect, Sense, Stroke,
     TextEdit, Ui, Vec2,
 };
-use sodamd_theme::Tokens;
+use folio_theme::Tokens;
 
 use crate::commands::table_model::{
     CellLocation, TableBlock, TableCell, TableRow, escape_cell_input, tables,
@@ -1805,7 +1805,7 @@ mod tests {
     use crate::editor::view::char_index;
     use crate::tex::service::TexService;
     use eframe::egui::{self, FontFamily};
-    use sodamd_theme::Tokens;
+    use folio_theme::Tokens;
     use std::ops::Range;
     use std::sync::Arc;
 

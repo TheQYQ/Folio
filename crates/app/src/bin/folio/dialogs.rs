@@ -5,7 +5,7 @@
 //! what order they stack.
 
 use eframe::egui::{self, Align, FontFamily, FontId, Key, Layout, Modifiers, RichText, Sense, Ui};
-use sodamd_theme::Tokens;
+use folio_theme::Tokens;
 
 use super::widgets::{
     TextInputOptions, dialog_copy, dialog_footer, kbd, overlay_dialog, segmented, text_input,
@@ -1093,7 +1093,7 @@ fn asset_cleanup(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
         cancel = true;
     }
     if confirm {
-        match sodamd_fs::quarantine_images(&plan.document, &plan.orphans) {
+        match folio_fs::quarantine_images(&plan.document, &plan.orphans) {
             Ok(done) => {
                 shell.export_status =
                     Some(strings(shell.lang).assets_quarantined(done.moved.len()));
@@ -1339,7 +1339,7 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
     };
     let mut color = off_color.mix(on_color, on_t);
     if pressed {
-        color = color.mix(sodamd_theme::Rgba8::hex(0x000000), 0.12);
+        color = color.mix(folio_theme::Rgba8::hex(0x000000), 0.12);
     }
     ui.painter().rect_filled(
         track_rect,

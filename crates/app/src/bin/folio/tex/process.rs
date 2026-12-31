@@ -72,7 +72,7 @@ impl Runner for SystemRunner {
 fn temp_stream_path(tag: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(
-        "sodamd-tex-{tag}-{}-{}.log",
+        "folio-tex-{tag}-{}-{}.log",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn missing_program_reports_spawn_error() {
         let out = run_system(&spec(
-            Path::new("sodamd-definitely-missing-command"),
+            Path::new("folio-definitely-missing-command"),
             &[],
             Path::new("."),
         ));

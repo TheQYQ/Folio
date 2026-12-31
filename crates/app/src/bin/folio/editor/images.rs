@@ -78,7 +78,7 @@ impl Images {
         let (req_tx, req_rx) = mpsc::channel::<(PathBuf, egui::Context)>();
         let (res_tx, res_rx) = mpsc::channel::<(PathBuf, Option<DecodedImage>)>();
         let spawned = std::thread::Builder::new()
-            .name("sodamd-image-decode".into())
+            .name("folio-image-decode".into())
             .spawn(move || {
                 while let Ok((path, ctx)) = req_rx.recv() {
                     let decoded = decode_image(&path);
@@ -317,7 +317,7 @@ mod tests {
     /// A tiny PNG in the temp directory, written with the image crate.
     fn png(name: &str, width: u32, height: u32) -> PathBuf {
         let path =
-            std::env::temp_dir().join(format!("sodamd-images-{}-{name}.png", std::process::id()));
+            std::env::temp_dir().join(format!("folio-images-{}-{name}.png", std::process::id()));
         let image = image::RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
         });
@@ -411,9 +411,9 @@ mod tests {
     fn missing_cache_evicts_oldest_entries_over_cap() {
         let ctx = egui::Context::default();
         let mut images = Images::default();
-        let a = PathBuf::from("nonexistent-sodamd-a.png");
-        let b = PathBuf::from("nonexistent-sodamd-b.png");
-        let c = PathBuf::from("nonexistent-sodamd-c.png");
+        let a = PathBuf::from("nonexistent-folio-a.png");
+        let b = PathBuf::from("nonexistent-folio-b.png");
+        let c = PathBuf::from("nonexistent-folio-c.png");
         assert!(images.size(&ctx, &a).is_none());
         assert!(images.size(&ctx, &b).is_none());
         assert!(images.size(&ctx, &c).is_none());
@@ -448,7 +448,7 @@ mod tests {
     #[test]
     fn async_images_caches_missing_file_after_poll() {
         let path = std::env::temp_dir().join(format!(
-            "sodamd-images-{}-async-missing.png",
+            "folio-images-{}-async-missing.png",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);

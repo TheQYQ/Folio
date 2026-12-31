@@ -100,7 +100,7 @@ impl BuildLayout {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         let doc_hash = cache::hash_parts(&[
-            b"sodamd-document-v1",
+            b"folio-document-v1",
             request.source_path.to_string_lossy().as_bytes(),
         ]);
         let build_dir = request.build_root.join(&doc_hash);
@@ -471,7 +471,7 @@ mod tests {
             use std::sync::atomic::{AtomicU64, Ordering};
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!(
-                "sodamd-doc-test-{tag}-{}-{}",
+                "folio-doc-test-{tag}-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

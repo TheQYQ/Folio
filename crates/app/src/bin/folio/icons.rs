@@ -2,7 +2,7 @@
 //! 1.5px stroke (crisp at every DPI scale, zero external image dependencies).
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Rounding, Stroke};
-use sodamd_theme::Tokens;
+use folio_theme::Tokens;
 
 use crate::style;
 
@@ -353,7 +353,7 @@ pub fn restore(painter: &Painter, center: Pos2, color: Color32, fill: Color32) {
     painter.rect_stroke(front, Rounding::same(1.5), stroke);
 }
 
-/// Minimal geometric SodaMD brand mark matching `assets/icons/app.svg`:
+/// Minimal geometric Folio brand mark matching `assets/icons/app.svg`:
 /// paper squircle, fresh ice-blue `S` curve, and three rising soda bubbles.
 pub fn brand_mark(painter: &Painter, rect: Rect, tokens: &Tokens) {
     let s = rect.width().min(rect.height());

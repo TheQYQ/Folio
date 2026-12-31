@@ -16,7 +16,7 @@ use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Margin, Pos2, Rect, Stroke,
     TextEdit, Ui, UiBuilder, Vec2,
 };
-use sodamd_theme::Tokens;
+use folio_theme::Tokens;
 
 use super::images::Images;
 use super::table_grid::{self, EditorState};
@@ -1069,7 +1069,7 @@ fn paint_document_caret(
     if !cr.is_empty() {
         return;
     }
-    let key = egui::Id::new("sodamd-doc-caret-blink");
+    let key = egui::Id::new("folio-doc-caret-blink");
     let now = ui.ctx().input(|i| i.time);
     let cursor_idx = cr.primary.ccursor.index;
     let last_active = ui.ctx().data_mut(|d| {
@@ -1399,7 +1399,7 @@ fn estimate_segment_height(
     font_size: f32,
     width: f32,
     tokens: &Tokens,
-    tokens_typography: &sodamd_theme::Typography,
+    tokens_typography: &folio_theme::Typography,
 ) -> f32 {
     let scale = font_size / tokens_typography.body;
     let usable = (width - 8.0).max(32.0);
@@ -4547,7 +4547,7 @@ mod tests {
     };
     use crate::commands::table_model;
     use eframe::egui::Vec2;
-    use sodamd_theme::Tokens;
+    use folio_theme::Tokens;
     use std::path::{Path, PathBuf};
 
     fn formulas_in(text: &str, reveal: &std::ops::Range<usize>) -> super::Formulas {
@@ -6452,7 +6452,7 @@ after";
 
     fn temp_png(name: &str, width: u32, height: u32) -> PathBuf {
         let path =
-            std::env::temp_dir().join(format!("sodamd-view-{}-{name}.png", std::process::id()));
+            std::env::temp_dir().join(format!("folio-view-{}-{name}.png", std::process::id()));
         image::RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([x as u8, y as u8, 128, 255])
         })

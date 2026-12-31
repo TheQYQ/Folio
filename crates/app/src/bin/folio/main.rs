@@ -1,4 +1,4 @@
-//! SodaMD's application shell (egui).
+//! Folio's application shell (egui).
 //!
 //! The layout follows a paper desk: a menu bar, an independent strip of open
 //! documents, a sidebar with its own tabs and a centered sheet floating over
@@ -45,10 +45,10 @@ use eframe::egui::{
     ViewportCommand,
 };
 use folder_replace::{FolderHit, FolderSearch, PreviewOutcome, ReplaceOutcome, UndoOutcome};
+use folio_document::history::{HistoryEntry, VersionHistory};
+use folio_theme::Tokens;
 use i18n::{Lang, strings};
 use menus::{menu_item, menu_separator};
-use sodamd_document::history::{HistoryEntry, VersionHistory};
-use sodamd_theme::Tokens;
 use tabs::{Tab, TreeEntry};
 use widgets::{
     TextInputOptions, dialog_copy, document_tab, icon_button, kbd, modal_backdrop, outline_row,
@@ -138,14 +138,14 @@ fn wheel_zoom_steps(events: &[egui::Event], modifiers: egui::Modifiers, accum: &
 
 fn clamp_pref_line_height(value: f32) -> f32 {
     if !value.is_finite() {
-        return sodamd_config::Preferences::default().line_height;
+        return folio_config::Preferences::default().line_height;
     }
     value.clamp(1.2, 2.4)
 }
 
 fn clamp_pref_content_width(value: f32) -> f32 {
     if !value.is_finite() {
-        return sodamd_config::Preferences::default().content_width;
+        return folio_config::Preferences::default().content_width;
     }
     value.clamp(480.0, 1280.0)
 }
@@ -221,7 +221,7 @@ enum TextCommand {
 }
 
 fn main() -> ExitCode {
-    let mut prefs = sodamd_config::load();
+    let mut prefs = folio_config::load();
     let lang = if prefs.lang == "zh" {
         Lang::Zh
     } else {
@@ -250,7 +250,7 @@ fn main() -> ExitCode {
     options.wgpu_options.power_preference =
         wgpu::util::power_preference_from_env().unwrap_or(wgpu::PowerPreference::LowPower);
     match eframe::run_native(
-        "SodaMD",
+        "Folio",
         options,
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
@@ -281,7 +281,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let message = error.to_string();
-            eprintln!("SodaMD failed to start: {message}");
+            eprintln!("Folio failed to start: {message}");
             let s = strings(lang);
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
@@ -1058,7 +1058,7 @@ enum BackgroundResult {
     },
     HtmlExport {
         path: PathBuf,
-        result: Result<sodamd_markdown::export::HtmlImageReport, String>,
+        result: Result<folio_markdown::export::HtmlImageReport, String>,
     },
     PdfExport {
         path: PathBuf,
@@ -1103,7 +1103,7 @@ struct Shell {
     /// Name of the theme whose egui style is installed, so a switch
     /// reinstalls it exactly once.
     applied_theme: Option<&'static str>,
-    prefs: sodamd_config::Preferences,
+    prefs: folio_config::Preferences,
     tabs: Vec<Tab>,
     active: Option<usize>,
     next_id: u64,
@@ -1299,13 +1299,13 @@ impl SheetLayout {
 }
 
 fn prepare_blank(
-    mut prefs: sodamd_config::Preferences,
-) -> (sodamd_config::Preferences, Tokens, tex::service::TexConfig) {
+    mut prefs: folio_config::Preferences,
+) -> (folio_config::Preferences, Tokens, tex::service::TexConfig) {
     prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
     prefs.font_size = clamp_font_size(prefs.font_size);
     prefs.line_height = clamp_pref_line_height(prefs.line_height);
     prefs.content_width = clamp_pref_content_width(prefs.content_width);
-    let theme_name = sodamd_theme::canonical_theme_name(&prefs.theme);
+    let theme_name = folio_theme::canonical_theme_name(&prefs.theme);
     prefs.theme = theme_name.to_owned();
     let tokens = Tokens::preset(theme_name).unwrap_or_else(Tokens::light);
     let tex_config = tex::service::TexConfig {
@@ -1327,7 +1327,7 @@ fn new_recovery_name() -> String {
 }
 
 impl Shell {
-    fn new(ctx: &egui::Context, prefs: sodamd_config::Preferences) -> Self {
+    fn new(ctx: &egui::Context, prefs: folio_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
         let recovery_error =
             match tabs::recover_stale(&recovery_root(), &shell.recovery_name, chrome::pid_alive) {
@@ -1356,7 +1356,7 @@ impl Shell {
     }
 
     /// A fresh shell with no documents; [`Shell::new`] restores the session.
-    fn blank(prefs: sodamd_config::Preferences) -> Self {
+    fn blank(prefs: folio_config::Preferences) -> Self {
         let (prefs, tokens, tex_config) = prepare_blank(prefs);
         let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
@@ -1522,7 +1522,7 @@ impl Shell {
     fn apply_html_export(
         &mut self,
         path: PathBuf,
-        result: Result<sodamd_markdown::export::HtmlImageReport, String>,
+        result: Result<folio_markdown::export::HtmlImageReport, String>,
     ) {
         let report = match result {
             Ok(report) => report,
@@ -1715,7 +1715,7 @@ impl Shell {
             } else {
                 0.0
             };
-            tabs.push(sodamd_config::SessionTab {
+            tabs.push(folio_config::SessionTab {
                 path: path.to_string_lossy().into_owned(),
                 cursor: Some(cursor),
                 scroll: Some(scroll),
@@ -1814,7 +1814,7 @@ impl Shell {
     }
 
     fn persist(&self) {
-        sodamd_config::save(&self.prefs);
+        folio_config::save(&self.prefs);
     }
 
     // ── Text commands ────────────────────────────────────────────────
@@ -1922,13 +1922,13 @@ impl Shell {
         let tx = self.bg_tx.clone();
         let wake = self.repaint_wake.clone();
         let spawned = std::thread::Builder::new()
-            .name("sodamd-asset-scan".into())
+            .name("folio-asset-scan".into())
             .spawn(move || {
                 let refs: Vec<(Option<&Path>, &str)> = open
                     .iter()
                     .map(|(p, t)| (p.as_deref(), t.as_str()))
                     .collect();
-                let result = sodamd_fs::list_images(&path).and_then(|images| {
+                let result = folio_fs::list_images(&path).and_then(|images| {
                     editor::assets::plan_cleanup(&path, &images, &text, &refs, workspace.as_deref())
                 });
                 let _ = tx.send(BackgroundResult::AssetCleanup {
@@ -1971,7 +1971,7 @@ impl Shell {
             return;
         }
         let Some(image) = rfd::FileDialog::new()
-            .add_filter(strings(self.lang).image_filter, sodamd_fs::IMAGE_EXTENSIONS)
+            .add_filter(strings(self.lang).image_filter, folio_fs::IMAGE_EXTENSIONS)
             .pick_file()
         else {
             return;
@@ -2002,7 +2002,7 @@ impl Shell {
             self.image_error(source.to_path_buf(), message);
             return;
         };
-        let saved = match sodamd_fs::import_image(&document, source) {
+        let saved = match folio_fs::import_image(&document, source) {
             Ok(saved) => saved,
             Err(error) => {
                 self.image_error(source.to_path_buf(), error.to_string());
@@ -2184,7 +2184,7 @@ impl Shell {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or(0);
-        match sodamd_fs::save_image(&document, &format!("pasted-{stamp}.png"), png.get_ref()) {
+        match folio_fs::save_image(&document, &format!("pasted-{stamp}.png"), png.get_ref()) {
             Ok(saved) => self.insert_local_image(ctx, id, &document, &saved),
             Err(error) => self.image_error(document, error.to_string()),
         }
@@ -2278,7 +2278,7 @@ impl Shell {
 
     // ── Documents ─────────────────────────────────────────────────────
 
-    /// `sodamd [folder] [file…]` lists the folder in the sidebar and
+    /// `folio [folder] [file…]` lists the folder in the sidebar and
     /// opens the files.
     fn open_arguments(&mut self) {
         for arg in std::env::args_os().skip(1) {
@@ -2475,7 +2475,7 @@ impl Shell {
         let Some(path) = self.active_tab().and_then(|tab| tab.path.clone()) else {
             return;
         };
-        if let Err(error) = sodamd_fs::reveal_in_explorer(&path) {
+        if let Err(error) = folio_fs::reveal_in_explorer(&path) {
             self.error = Some((path, error.to_string()));
         }
     }
@@ -2515,7 +2515,7 @@ impl Shell {
         let result = std::env::current_exe()
             .and_then(|exe| std::process::Command::new(&exe).spawn().map(|_| exe));
         if let Err(error) = result {
-            self.error = Some((PathBuf::from("sodamd"), error.to_string()));
+            self.error = Some((PathBuf::from("folio"), error.to_string()));
         }
     }
 
@@ -2746,7 +2746,7 @@ impl Shell {
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
-            .name("sodamd-latex-compile".into())
+            .name("folio-latex-compile".into())
             .spawn(move || {
                 let outcome = config.compile_document(&worker_path, &text, &engine, None);
                 let _ = tx.send(BackgroundResult::LatexCompile {
@@ -2783,8 +2783,8 @@ impl Shell {
             .and_then(Path::parent)
             .map(Path::to_path_buf);
         let colors = self.tokens.colors;
-        let options = sodamd_markdown::export::HtmlExportOptions {
-            theme: sodamd_markdown::export::HtmlTheme {
+        let options = folio_markdown::export::HtmlExportOptions {
+            theme: folio_markdown::export::HtmlTheme {
                 background: css_color(colors.bg),
                 text: css_color(colors.text),
                 accent: css_color(colors.accent_text),
@@ -2803,22 +2803,22 @@ impl Shell {
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
-            .name("sodamd-html-export".into())
+            .name("folio-html-export".into())
             .spawn(move || {
                 let (html, report) = if use_tex {
                     let mut render =
                         |tex: &str,
                          display: bool|
-                         -> Option<sodamd_markdown::export::HtmlMathImage> {
+                         -> Option<folio_markdown::export::HtmlMathImage> {
                             let rendered = tex_config.formula(tex, display, rgb).ok()?;
-                            Some(sodamd_markdown::export::HtmlMathImage {
+                            Some(folio_markdown::export::HtmlMathImage {
                                 png: rendered.png,
                                 width_em: rendered.metrics.width_em,
                                 height_em: rendered.metrics.height_em,
                                 depth_em: rendered.metrics.depth_em,
                             })
                         };
-                    sodamd_markdown::export::to_html_document_with_local_images_options_and_math(
+                    folio_markdown::export::to_html_document_with_local_images_options_and_math(
                         &markdown,
                         &title,
                         base.as_deref(),
@@ -2826,14 +2826,14 @@ impl Shell {
                         &mut render,
                     )
                 } else {
-                    sodamd_markdown::export::to_html_document_with_local_images_and_options(
+                    folio_markdown::export::to_html_document_with_local_images_and_options(
                         &markdown,
                         &title,
                         base.as_deref(),
                         &options,
                     )
                 };
-                let result = sodamd_fs::atomic_write(&worker_path, html.as_bytes())
+                let result = folio_fs::atomic_write(&worker_path, html.as_bytes())
                     .map(|()| report)
                     .map_err(|error| error.to_string());
                 let _ = tx.send(BackgroundResult::HtmlExport {
@@ -2881,7 +2881,7 @@ impl Shell {
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
-            .name("sodamd-pdf-export".into())
+            .name("folio-pdf-export".into())
             .spawn(move || {
                 let result = pdf_export::write_pdf_with_style_and_math(
                     &markdown,
@@ -2913,7 +2913,7 @@ impl Shell {
         let markdown = tab.text.clone();
         let source = tab.path.clone();
         let path = std::env::temp_dir().join(format!(
-            "sodamd-print-{}-{}-{}.pdf",
+            "folio-print-{}-{}-{}.pdf",
             std::process::id(),
             self.active.unwrap_or(0),
             std::time::SystemTime::now()
@@ -2934,7 +2934,7 @@ impl Shell {
         let wake = self.repaint_wake.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
-            .name("sodamd-pdf-print".into())
+            .name("folio-pdf-print".into())
             .spawn(move || {
                 let result = pdf_export::write_pdf_with_style_and_math(
                     &markdown,
@@ -3091,7 +3091,7 @@ impl Shell {
     }
 
     fn create_tree_file(&mut self, path: PathBuf) {
-        match sodamd_fs::create_file(&path) {
+        match folio_fs::create_file(&path) {
             Ok(()) => {
                 self.refresh_tree();
                 self.open_file(path);
@@ -3101,7 +3101,7 @@ impl Shell {
     }
 
     fn create_tree_folder(&mut self, path: PathBuf) {
-        if let Err(error) = sodamd_fs::create_dir(&path) {
+        if let Err(error) = folio_fs::create_dir(&path) {
             self.report_tree_error(path, error);
         }
         self.refresh_tree();
@@ -3142,7 +3142,7 @@ impl Shell {
         for &(index, _) in &moving {
             self.tabs[index].disarm();
         }
-        match sodamd_fs::rename_path(&path, &to) {
+        match folio_fs::rename_path(&path, &to) {
             Ok(()) => self.finish_tree_rename(&path, &to, moving, moved_history),
             Err(error) => {
                 for (index, _) in moving {
@@ -3215,7 +3215,7 @@ impl Shell {
         for &index in &affected {
             self.tabs[index].disarm();
         }
-        match sodamd_fs::delete_path(&path) {
+        match folio_fs::delete_path(&path) {
             Ok(()) => {
                 for &index in affected.iter().rev() {
                     self.remove_tab(index);
@@ -3826,7 +3826,7 @@ impl Shell {
             };
             if path.is_dir() {
                 self.list_folder(path);
-            } else if sodamd_fs::is_image_file(&path) {
+            } else if folio_fs::is_image_file(&path) {
                 let Some((id, document)) = self
                     .active_tab()
                     .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
@@ -3993,8 +3993,8 @@ impl Shell {
         }
         self.titled = id;
         let title = match self.active_tab() {
-            Some(tab) => format!("{} - SodaMD", tab.name(self.untitled())),
-            None => "SodaMD".to_owned(),
+            Some(tab) => format!("{} - Folio", tab.name(self.untitled())),
+            None => "Folio".to_owned(),
         };
         ctx.send_viewport_cmd(ViewportCommand::Title(title));
     }
@@ -4129,7 +4129,7 @@ impl Shell {
             Some(TabMenu::CloseOthers(id)) => self.close_other_tabs(id),
             Some(TabMenu::CloseSaved) => self.close_saved_tabs(),
             Some(TabMenu::Reveal(path)) => {
-                if let Err(error) = sodamd_fs::reveal_in_explorer(&path) {
+                if let Err(error) = folio_fs::reveal_in_explorer(&path) {
                     self.error = Some((path, error.to_string()));
                 }
             }
@@ -4291,7 +4291,7 @@ impl Shell {
                 }
             }
             Some(TreeMenu::Reveal(path)) => {
-                if let Err(error) = sodamd_fs::reveal_in_explorer(&path) {
+                if let Err(error) = folio_fs::reveal_in_explorer(&path) {
                     self.error = Some((path, error.to_string()));
                 }
             }
@@ -5274,7 +5274,7 @@ impl Shell {
                 continue;
             }
             let Ok(done) =
-                sodamd_fs::quarantine_images(&asset.document, std::slice::from_ref(&asset.path))
+                folio_fs::quarantine_images(&asset.document, std::slice::from_ref(&asset.path))
             else {
                 continue;
             };
@@ -5652,14 +5652,14 @@ fn toggle_fullscreen(ctx: &egui::Context) {
 
 /// Root of the per-document version history, next to the preferences.
 fn history_root() -> PathBuf {
-    sodamd_config::config_path()
+    folio_config::config_path()
         .and_then(|path| path.parent().map(|dir| dir.join("history")))
         .unwrap_or_else(|| PathBuf::from("history"))
 }
 
 /// Where unsaved buffers are kept between runs.
 fn recovery_root() -> PathBuf {
-    sodamd_config::config_path()
+    folio_config::config_path()
         .and_then(|path| path.parent().map(|dir| dir.join("recovery")))
         .unwrap_or_else(|| PathBuf::from("recovery"))
 }
@@ -5688,7 +5688,7 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
 }
 
 /// A design-token colour as a CSS colour value for the HTML exporter.
-fn css_color(color: sodamd_theme::Rgba8) -> String {
+fn css_color(color: folio_theme::Rgba8) -> String {
     if color.a == 255 {
         format!("rgb({}, {}, {})", color.r, color.g, color.b)
     } else {
@@ -6259,7 +6259,7 @@ impl eframe::App for Shell {
 #[cfg(test)]
 mod tests {
     use eframe::egui::Pos2;
-    use sodamd_document::outline::Heading;
+    use folio_document::outline::Heading;
 
     use super::*;
 
@@ -6533,7 +6533,7 @@ mod tests {
         ctx.enable_accesskit();
         let (mut shell, _id) = shell_with_tab(23, "可访问的正文");
         let mut images = editor::images::Images::default();
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -6628,8 +6628,8 @@ mod tests {
 
     #[test]
     fn blank_shell_clamps_corrupt_preferences() {
-        let defaults = sodamd_config::Preferences::default();
-        let prefs = sodamd_config::Preferences {
+        let defaults = folio_config::Preferences::default();
+        let prefs = folio_config::Preferences {
             font_size: f32::NAN,
             line_height: 99.0,
             content_width: 10.0,
@@ -6647,10 +6647,10 @@ mod tests {
 
     #[test]
     fn tree_edit_rejects_traversal_and_separators() {
-        let root = std::env::temp_dir().join(format!("sodamd-tree-val-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("folio-tree-val-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         for bad in ["../evil.md", "a/b.md", "a\\b.md", ".", ".."] {
             shell.error = None;
             shell.apply_tree_edit(
@@ -6668,7 +6668,7 @@ mod tests {
 
     #[test]
     fn folder_rename_remaps_descendant_tab_expanded_and_recent() {
-        let root = std::env::temp_dir().join(format!("sodamd-tree-ren-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("folio-tree-ren-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let old_dir = root.join("old");
         let sub = old_dir.join("sub");
@@ -6679,7 +6679,7 @@ mod tests {
         let doc = sub.join("note.md");
         std::fs::write(&doc, "hello").unwrap();
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.open_file(doc.clone());
         shell.expanded.insert(old_dir.clone());
         shell.expanded.insert(sub.clone());
@@ -6706,7 +6706,7 @@ mod tests {
 
     #[test]
     fn multiple_external_conflicts_queue_and_promote_in_order() {
-        let root = std::env::temp_dir().join(format!("sodamd-conflict-q-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("folio-conflict-q-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let root = tabs::plain(&root);
@@ -6715,7 +6715,7 @@ mod tests {
         std::fs::write(&a, "a1").unwrap();
         std::fs::write(&b, "b1").unwrap();
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.open_file(a.clone());
         shell.open_file(b.clone());
         shell.tabs[0].edited();
@@ -6738,13 +6738,13 @@ mod tests {
 
     #[test]
     fn folder_search_runs_in_background_and_drops_stale_generation() {
-        let root = std::env::temp_dir().join(format!("sodamd-bg-search-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("folio-bg-search-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let doc = root.join("note.md");
         std::fs::write(&doc, "hello needle\nsecond line\n").unwrap();
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.folder = Some(root.clone());
         shell.search.query = "needle".into();
         shell.run_search();
@@ -6792,7 +6792,7 @@ mod tests {
 
     #[test]
     fn folder_replace_applies_selection_reloads_tabs_and_undoes_with_conflict() {
-        let root = std::env::temp_dir().join(format!("sodamd-bg-replace-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("folio-bg-replace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let root = tabs::plain(&root);
@@ -6809,7 +6809,7 @@ mod tests {
         std::fs::write(&d, "needle D\n").unwrap();
         std::fs::write(&e, "needle E\n").unwrap();
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.folder = Some(root.clone());
         let ctx = egui::Context::default();
         shell
@@ -6987,14 +6987,14 @@ mod tests {
     #[test]
     fn folder_replace_preview_and_apply_reject_external_change_and_stale_results() {
         let root =
-            std::env::temp_dir().join(format!("sodamd-bg-replace-bad-{}", std::process::id()));
+            std::env::temp_dir().join(format!("folio-bg-replace-bad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let root = tabs::plain(&root);
         let doc = root.join("note.md");
         std::fs::write(&doc, "needle\n").unwrap();
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.folder = Some(root.clone());
         let ctx = egui::Context::default();
         shell.search.query = "needle".into();
@@ -7057,7 +7057,7 @@ mod tests {
 
     #[test]
     fn asset_cleanup_runs_in_background_and_delivers_plan() {
-        let root = std::env::temp_dir().join(format!("sodamd-bg-assets-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("folio-bg-assets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let assets = root.join("note.assets");
         std::fs::create_dir_all(&assets).unwrap();
@@ -7066,7 +7066,7 @@ mod tests {
         let orphan = assets.join("unused.png");
         std::fs::write(&orphan, b"png").unwrap();
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut tab = Tab::new(1);
         tab.path = Some(doc.clone());
         tab.text = "no images here\n".into();
@@ -7095,7 +7095,7 @@ mod tests {
 
     #[test]
     fn pdf_export_and_print_background_results_update_shell_state() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let out_ok = PathBuf::from("report.pdf");
         let _ = shell.bg_tx.send(BackgroundResult::PdfExport {
             path: out_ok.clone(),
@@ -7159,7 +7159,7 @@ mod tests {
         fonts::install(&ctx);
         style::install(&ctx);
         let tokens = Tokens::light();
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.settings = true;
         let text = run_two_frames(&ctx, &input, |ctx| {
             ctx.set_zoom_factor(2.0);
@@ -7172,7 +7172,7 @@ mod tests {
         let ctx = egui::Context::default();
         fonts::install(&ctx);
         style::install(&ctx);
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.shortcuts_help = true;
         let text = run_two_frames(&ctx, &input, |ctx| {
             dialogs::show(&mut shell, ctx, &tokens, false);
@@ -7187,7 +7187,7 @@ mod tests {
         let ctx = egui::Context::default();
         fonts::install(&ctx);
         style::install(&ctx);
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.search.open = true;
         shell.search.query = "needle".into();
         let prompt_text = run_two_frames(&ctx, &input, |ctx| {
@@ -7229,7 +7229,7 @@ mod tests {
         shell.search.replacement = "pin".into();
         shell.search.preview = Some(folder_replace::FolderPreview {
             file: note,
-            matches: Some(vec![sodamd_fs::replace::MatchPreview {
+            matches: Some(vec![folio_fs::replace::MatchPreview {
                 line: 0,
                 before: "needle here".into(),
                 rel_start: 0,
@@ -7255,7 +7255,7 @@ mod tests {
 
     #[test]
     fn ctrl_tab_and_ctrl_shift_tab_cycle_tabs_wrapping() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         for id in 0..3 {
             shell.tabs.push(Tab::new(id));
         }
@@ -7379,7 +7379,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1040.0, 807.0))),
             ..egui::RawInput::default()
         };
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.settings = true;
         let mut run = |ctx: &egui::Context| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -7486,7 +7486,7 @@ mod tests {
 
     #[test]
     fn close_saved_tabs_keeps_dirty_tabs_and_close_others_prompts() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut t0 = Tab::new(1);
         t0.text = "keep".into();
         let mut t1 = Tab::new(2);
@@ -7516,7 +7516,7 @@ mod tests {
 
     #[test]
     fn close_others_prompts_every_dirty_tab() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut t0 = Tab::new(1);
         t0.text = "keep".into();
         let mut t1 = Tab::new(2);
@@ -7552,7 +7552,7 @@ mod tests {
         let ctx = egui::Context::default();
         fonts::install(&ctx);
         style::install(&ctx);
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.new_file();
         shell.editor_menu = Some(egui::pos2(120.0, 120.0));
         let tokens = shell.tokens();
@@ -7665,7 +7665,7 @@ mod tests {
 
     #[test]
     fn move_tab_reorders_tabs_and_preserves_active_tab() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.tabs = vec![Tab::new(1), Tab::new(2), Tab::new(3)];
         shell.active = Some(1);
 
@@ -7822,7 +7822,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "sodamd-image-insert-{}-{unique}",
+            "folio-image-insert-{}-{unique}",
             std::process::id()
         ));
         std::fs::create_dir_all(dir.join("notes.assets")).unwrap();
@@ -7851,7 +7851,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir =
-            std::env::temp_dir().join(format!("sodamd-image-undo-{}-{unique}", std::process::id()));
+            std::env::temp_dir().join(format!("folio-image-undo-{}-{unique}", std::process::id()));
         std::fs::create_dir_all(dir.join("notes.assets")).unwrap();
         let document = dir.join("notes.md");
         let image = dir.join("notes.assets").join("pic.png");
@@ -7876,7 +7876,7 @@ mod tests {
         assert_eq!(shell.tabs[0].text, "before");
         assert!(!image.exists(), "undo should remove the asset from .assets");
         assert!(
-            dir.join("notes.assets").join(".sodamd-trash").exists(),
+            dir.join("notes.assets").join(".folio-trash").exists(),
             "the asset is kept in quarantine"
         );
 
@@ -8017,7 +8017,7 @@ mod tests {
     }
 
     fn shell_with_tab(id: u64, text: &str) -> (Shell, egui::Id) {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut tab = Tab::new(id);
         tab.text = text.to_owned();
         shell.tabs.push(tab);
@@ -8042,7 +8042,7 @@ mod tests {
             Some(strings(Lang::En).latex_requires_file)
         );
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.tex = tex::service::TexService::default();
         let mut tab = Tab::new(3);
         tab.path = Some(PathBuf::from("paper.tex"));
@@ -8156,7 +8156,7 @@ mod tests {
         events: Vec<egui::Event>,
         prepare: impl Fn(&egui::Context),
     ) {
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let mut input = raw_input(events);
         shell.filter_ime_input(&mut input.events, input.focused);
         let _ = ctx.run(input, |ctx| {
@@ -8177,7 +8177,7 @@ mod tests {
     }
 
     fn palette_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<egui::Event>) {
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let mut input = raw_input(events);
         shell.filter_ime_input(&mut input.events, input.focused);
         let _ = ctx.run(input, |ctx| {
@@ -8399,10 +8399,10 @@ mod tests {
     #[test]
     fn ime_escape_cancels_the_composition_before_the_rename_dialog_closes() {
         let ctx = ime_test_ctx();
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let (mut shell, _) = shell_with_tab(15, "hello");
         shell.tree_edit = Some(TreeEdit::Rename {
-            path: std::env::temp_dir().join("sodamd-ime-rename-test.md"),
+            path: std::env::temp_dir().join("folio-ime-rename-test.md"),
             name: "old".into(),
         });
         shell.tree_focus = true;
@@ -8443,10 +8443,10 @@ mod tests {
     #[test]
     fn ime_enter_accepts_the_candidate_in_the_rename_dialog() {
         let ctx = ime_test_ctx();
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let (mut shell, _) = shell_with_tab(16, "hello");
         shell.tree_edit = Some(TreeEdit::Rename {
-            path: std::env::temp_dir().join("sodamd-ime-rename-test.md"),
+            path: std::env::temp_dir().join("folio-ime-rename-test.md"),
             name: "old".into(),
         });
         shell.tree_focus = true;
@@ -8502,7 +8502,7 @@ mod tests {
         assert!(shell.ime_composing);
         // The window loses focus mid-composition: the candidate window is
         // gone, so the next keys are ordinary editor keys again.
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let mut input = raw_input(vec![]);
         input.focused = false;
         shell.filter_ime_input(&mut input.events, input.focused);
@@ -8572,7 +8572,7 @@ mod tests {
         events: Vec<egui::Event>,
         prepare: impl Fn(&egui::Context),
     ) {
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let mut input = raw_input(events);
         shell.filter_ime_input(&mut input.events, input.focused);
         let _ = ctx.run(input, |ctx| {
@@ -8784,7 +8784,7 @@ mod tests {
     fn selection_toolbar_is_suppressed_during_ime_composition() {
         let ctx = ime_test_ctx();
         let (mut shell, _) = shell_with_tab(34, "selected text");
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         shell.tabs[0].selection_rect = Some(egui::Rect::from_min_size(
             egui::pos2(120.0, 160.0),
             egui::vec2(80.0, 20.0),
@@ -8818,7 +8818,7 @@ mod tests {
         images: &mut editor::images::Images,
         events: Vec<egui::Event>,
     ) {
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let mut input = raw_input(events);
         input.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -8976,7 +8976,7 @@ mod tests {
 
     #[test]
     fn pending_close_survives_earlier_tab_removal_without_panic() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let first = Tab::new(1);
         let mut second = Tab::new(2);
         second.text = "dirty".to_owned();
@@ -9008,7 +9008,7 @@ mod tests {
 
     #[test]
     fn shortcuts_are_blocked_while_modal_is_open() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let first = Tab::new(1);
         let mut second = Tab::new(2);
         second.text = "dirty".to_owned();
@@ -9039,7 +9039,7 @@ mod tests {
     #[test]
     fn pending_delete_transitions_to_delete_confirmation() {
         let dir = std::env::temp_dir().join(format!(
-            "sodamd-pending-delete-{}-{}",
+            "folio-pending-delete-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -9050,7 +9050,7 @@ mod tests {
         let path = dir.join("note.md");
         std::fs::write(&path, "original").expect("seed file");
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.open_file(path.clone());
         shell.tabs[0].text = "updated".to_owned();
         shell.tabs[0].edited();
@@ -9071,7 +9071,7 @@ mod tests {
     #[test]
     fn pending_delete_prompts_for_every_dirty_tab_under_the_folder() {
         let dir = std::env::temp_dir().join(format!(
-            "sodamd-pending-delete-many-{}-{}",
+            "folio-pending-delete-many-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -9085,7 +9085,7 @@ mod tests {
         std::fs::write(&second, "two").expect("seed file");
         let folder = tabs::plain(&dir);
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.open_file(first.clone());
         shell.open_file(second.clone());
         for tab in &mut shell.tabs {
@@ -9119,7 +9119,7 @@ mod tests {
 
     #[test]
     fn conflict_dialog_requires_an_explicit_choice() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut tab = Tab::new(1);
         tab.path = Some(PathBuf::from("draft.md"));
         tab.text = "mine".into();
@@ -9141,7 +9141,7 @@ mod tests {
 
     #[test]
     fn switching_tabs_drops_a_pending_jump_and_language_refreshes_title() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.tabs = vec![Tab::new(1), Tab::new(2)];
         shell.active = Some(0);
         shell.jump = Some(editor::Jump::Range(0..1));
@@ -9156,7 +9156,7 @@ mod tests {
 
     #[test]
     fn outline_keeps_a_pending_jump() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut tab = Tab::new(1);
         tab.text = "# Alpha\n\ntext\n".to_owned();
         tab.edited();
@@ -9179,13 +9179,13 @@ mod tests {
     #[test]
     fn save_as_switches_an_unencodable_legacy_document_to_utf8() {
         let dir =
-            std::env::temp_dir().join(format!("sodamd-encoding-save-as-{}", std::process::id()));
+            std::env::temp_dir().join(format!("folio-encoding-save-as-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let gbk_path = dir.join("legacy.md");
-        let bytes = sodamd_fs::encode_text("中文", encoding_rs::GBK, false);
+        let bytes = folio_fs::encode_text("中文", encoding_rs::GBK, false);
         std::fs::write(&gbk_path, &bytes).expect("seed gbk");
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.open_file(gbk_path);
         assert_eq!(shell.tabs[0].encoding_name(), "GBK");
         shell.tabs[0].text.push('😀');
@@ -9203,7 +9203,7 @@ mod tests {
         assert!(shell.error.is_none());
         assert!(!shell.tabs[0].is_dirty());
         assert_eq!(shell.tabs[0].encoding_name(), "UTF-8");
-        let saved = sodamd_fs::read_text_file(&utf8_path).expect("saved utf8");
+        let saved = folio_fs::read_text_file(&utf8_path).expect("saved utf8");
         assert_eq!(saved.text, "中文😀");
         assert_eq!(saved.encoding, encoding_rs::UTF_8);
         let _ = std::fs::remove_dir_all(&dir);
@@ -9211,13 +9211,12 @@ mod tests {
 
     #[test]
     fn save_as_refuses_a_path_another_tab_already_has_open() {
-        let dir =
-            std::env::temp_dir().join(format!("sodamd-save-duplicate-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-save-duplicate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let first = dir.join("first.md");
         std::fs::write(&first, "original").expect("seed");
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.open_file(first.clone());
         shell.new_file();
         if let Some(tab) = shell.tabs.get_mut(1) {
@@ -9241,14 +9240,14 @@ mod tests {
 
     #[test]
     fn renaming_the_active_file_refreshes_the_window_title() {
-        let dir = std::env::temp_dir().join(format!("sodamd-rename-title-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-rename-title-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         // The tree spells paths the way `tabs::plain` does; Windows can hand
         // out a short (8.3) temp path that canonicalization expands.
         let dir = tabs::plain(&dir);
         let old = dir.join("old.md");
         std::fs::write(&old, "text").expect("seed file");
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.open_file(old.clone());
         shell.titled = Some(shell.tabs[0].id);
         shell.apply_tree_edit(
@@ -9265,10 +9264,10 @@ mod tests {
 
     #[test]
     fn autosave_reports_a_failing_save_once_until_the_text_changes() {
-        let dir = std::env::temp_dir().join(format!("sodamd-autosave-fail-{}", std::process::id()));
-        let prefs = sodamd_config::Preferences {
+        let dir = std::env::temp_dir().join(format!("folio-autosave-fail-{}", std::process::id()));
+        let prefs = folio_config::Preferences {
             autosave: true,
-            ..sodamd_config::Preferences::default()
+            ..folio_config::Preferences::default()
         };
         let mut shell = Shell::blank(prefs);
         let mut tab = Tab::new(1);
@@ -9298,13 +9297,12 @@ mod tests {
 
     #[test]
     fn restore_keeps_unopenable_recovered_text_as_a_new_document() {
-        let dir =
-            std::env::temp_dir().join(format!("sodamd-restore-binary-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-restore-binary-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let binary = dir.join("binary.md");
         std::fs::write(&binary, b"a\0b").expect("seed binary");
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut open = Tab::new(1);
         open.text = "keep me".to_owned();
         shell.tabs.push(open);
@@ -9334,13 +9332,13 @@ mod tests {
 
     #[test]
     fn restore_puts_the_recovered_text_into_its_file() {
-        let dir = std::env::temp_dir().join(format!("sodamd-restore-file-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-restore-file-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("note.md");
         std::fs::write(&path, "on disk").expect("seed file");
         let plain = tabs::plain(&path);
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let ctx = egui::Context::default();
         // The session may already have the file open with a caret and state.
         shell.open_file(path.clone());
@@ -9417,7 +9415,7 @@ mod tests {
     #[test]
     fn remove_tab_schedules_and_flushes_editor_state_cleanup() {
         let ctx = egui::Context::default();
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let tab = Tab::new(77);
         let id = editor::edit_id(tab.id);
         shell.tabs.push(tab);
@@ -9434,7 +9432,7 @@ mod tests {
     #[test]
     fn edit_history_cache_invalidates_on_revision_change() {
         let ctx = egui::Context::default();
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut tab = Tab::new(90);
         tab.text = "hello".to_owned();
         let id = editor::edit_id(tab.id);
@@ -9461,7 +9459,7 @@ mod tests {
     #[test]
     fn command_palette_jump_top_and_bottom_go_to_expected_ends() {
         let ctx = egui::Context::default();
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut tab = Tab::new(91);
         tab.text = "alpha\nbeta\ngamma".to_owned();
         let len = tab.text.chars().count();
@@ -9498,7 +9496,7 @@ mod tests {
     #[test]
     fn legacy_theme_names_are_normalized_when_the_shell_starts() {
         for (stored, expected) in [("Dracula (Prism)", "Dracula"), ("Academic", "Light")] {
-            let prefs = sodamd_config::Preferences {
+            let prefs = folio_config::Preferences {
                 theme: stored.to_owned(),
                 ..Default::default()
             };
@@ -9510,17 +9508,15 @@ mod tests {
 
     #[test]
     fn restore_version_aborts_when_the_current_buffer_cannot_be_preserved() {
-        let dir = std::env::temp_dir().join(format!(
-            "sodamd-history-restore-fail-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("folio-history-restore-fail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let doc = dir.join("draft.md");
         std::fs::write(&doc, "current").expect("seed doc");
         let history_root = dir.join("history");
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.history = VersionHistory::new(&history_root);
         let entry = shell
             .history
@@ -9564,14 +9560,14 @@ mod tests {
     #[test]
     fn conflict_reload_keeps_a_version_and_aborts_when_it_cannot() {
         let dir =
-            std::env::temp_dir().join(format!("sodamd-history-conflict-{}", std::process::id()));
+            std::env::temp_dir().join(format!("folio-history-conflict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let doc = dir.join("note.md");
         std::fs::write(&doc, "disk version").expect("seed doc");
         let history_root = dir.join("history");
 
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.history = VersionHistory::new(&history_root);
         let mut tab = Tab::new(1);
         tab.path = Some(doc.clone());
@@ -9604,7 +9600,7 @@ mod tests {
 
     #[test]
     fn backup_state_tracks_success_and_failure() {
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         shell.record_backup_result(Err(std::io::Error::other("disk full")));
         assert!(matches!(
             &shell.backup_state,
@@ -9619,7 +9615,7 @@ mod tests {
         let ctx = egui::Context::default();
         fonts::install(&ctx);
         let (mut shell, _) = shell_with_tab(91, "hello");
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -9654,7 +9650,7 @@ mod tests {
     #[ignore = "manual release benchmark"]
     fn bench_edit_menu_history_check() {
         let ctx = egui::Context::default();
-        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut shell = Shell::blank(folio_config::Preferences::default());
         let mut tab = Tab::new(88);
         tab.text = "a".repeat(500_000);
         let id = editor::edit_id(tab.id);
@@ -9690,7 +9686,7 @@ mod tests {
     }
 
     fn session_temp_dir(tag: &str) -> PathBuf {
-        let raw = std::env::temp_dir().join(format!("sodamd-session-{tag}-{}", std::process::id()));
+        let raw = std::env::temp_dir().join(format!("folio-session-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&raw);
         std::fs::create_dir_all(&raw).expect("create session temp dir");
         tabs::plain(&raw)
@@ -9708,7 +9704,7 @@ mod tests {
         std::fs::write(&second, "beta\n").expect("write second");
         std::fs::create_dir_all(&sub).expect("create subdir");
 
-        let prefs = sodamd_config::Preferences {
+        let prefs = folio_config::Preferences {
             sidebar_visible: false,
             sidebar_panel: "outline".to_owned(),
             sidebar_folder: Some(dir.to_string_lossy().into_owned()),
@@ -9727,17 +9723,17 @@ mod tests {
                 second.to_string_lossy().into_owned(),
             ],
             session_tabs: Some(vec![
-                sodamd_config::SessionTab {
+                folio_config::SessionTab {
                     path: first.to_string_lossy().into_owned(),
                     cursor: Some(3),
                     scroll: Some(42.0),
                 },
-                sodamd_config::SessionTab {
+                folio_config::SessionTab {
                     path: missing.to_string_lossy().into_owned(),
                     cursor: Some(0),
                     scroll: Some(1.0),
                 },
-                sodamd_config::SessionTab {
+                folio_config::SessionTab {
                     path: second.to_string_lossy().into_owned(),
                     cursor: Some(9999),
                     scroll: Some(-8.0),
@@ -9796,7 +9792,7 @@ mod tests {
         std::fs::write(&second, "beta\n").expect("write second");
         std::fs::create_dir_all(&sub).expect("create subdir");
 
-        let prefs = sodamd_config::Preferences {
+        let prefs = folio_config::Preferences {
             session: vec![
                 first.to_string_lossy().into_owned(),
                 second.to_string_lossy().into_owned(),

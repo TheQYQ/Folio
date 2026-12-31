@@ -31,10 +31,10 @@ pub struct AssetCleanup {
 /// The scanned text is:
 /// - every regular `.md`, `.markdown` or `.txt` file below `workspace` (when
 ///   provided) and below `document`'s parent directory, decoded with
-///   `sodamd_fs::read_text_file`. Scanning both roots lets a sibling document
+///   `folio_fs::read_text_file`. Scanning both roots lets a sibling document
 ///   outside the workspace protect an image. Extension matching is ASCII
 ///   case-insensitive; directories named `.git`, `node_modules`, `target`,
-///   `.sodamd-trash` or ending in `.assets` are skipped, as are symbolic
+///   `.folio-trash` or ending in `.assets` are skipped, as are symbolic
 ///   links to directories. Symbolic links to files are read, and no directory
 ///   is visited twice;
 /// - every text in `open_documents`, including tabs outside the workspace,
@@ -171,7 +171,7 @@ fn scan_directory(
         if texts.contains_key(&file_key) {
             continue;
         }
-        texts.insert(file_key, sodamd_fs::read_text_file(&path)?.text);
+        texts.insert(file_key, folio_fs::read_text_file(&path)?.text);
     }
     Ok(())
 }
@@ -181,7 +181,7 @@ fn skip_directory(name: &OsStr) -> bool {
     let lower = name.to_string_lossy().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        ".git" | "node_modules" | "target" | ".sodamd-trash"
+        ".git" | "node_modules" | "target" | ".folio-trash"
     ) || lower.ends_with(".assets")
 }
 
@@ -319,7 +319,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_nanos());
             let dir = std::env::temp_dir().join(format!(
-                "sodamd-assets-{label}-{}-{nanos}-{unique}",
+                "folio-assets-{label}-{}-{nanos}-{unique}",
                 std::process::id()
             ));
             fs::create_dir_all(&dir).expect("create temp dir");
@@ -462,7 +462,7 @@ mod tests {
             ("modules.png", "node_modules/pkg/readme.md"),
             ("target.png", "target/out.md"),
             ("asset-note.png", "doc.assets/notes.md"),
-            ("trash.png", ".sodamd-trash/old.md"),
+            ("trash.png", ".folio-trash/old.md"),
             ("json.png", "notes.json"),
         ];
         for (name, fixture) in ignored {

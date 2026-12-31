@@ -1,5 +1,5 @@
 [package]
-name = "sodamd-app"
+name = "folio-app"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
@@ -9,11 +9,11 @@ publish.workspace = true
 [dependencies]
 arboard = "3.7"
 eframe.workspace = true
-sodamd-config = { path = "../config" }
-sodamd-document = { path = "../document" }
-sodamd-fs = { path = "../fs" }
-sodamd-markdown = { path = "../markdown" }
-sodamd-theme = { path = "../theme" }
+folio-config = { path = "../config" }
+folio-document = { path = "../document" }
+folio-fs = { path = "../fs" }
+folio-markdown = { path = "../markdown" }
+folio-theme = { path = "../theme" }
 encoding_rs.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pulldown-cmark.workspace = true

@@ -113,7 +113,7 @@ def main() -> int:
         "# UI strings). One `U+xxxx` or `U+xxxx-yyyy` range per line.",
         "#",
         "# Hanzi outside this set render as a missing-glyph box. To ship the",
-        "# full font instead, point crates/app/src/bin/sodamd/fonts.rs at",
+        "# full font instead, point crates/app/src/bin/folio/fonts.rs at",
         "# assets/fonts/upstream/.",
     ]
     for start, end in to_ranges(codepoints):

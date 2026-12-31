@@ -184,7 +184,7 @@ mod tests {
         fn new(tag: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!(
-                "sodamd-tex-tools-{tag}-{}-{}",
+                "folio-tex-tools-{tag}-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

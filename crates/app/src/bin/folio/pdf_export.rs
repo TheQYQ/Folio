@@ -92,7 +92,7 @@ impl Default for PdfStyle {
 
 impl PdfStyle {
     /// Builds a default-layout PDF palette from the active editor tokens.
-    pub fn from_tokens(tokens: &sodamd_theme::Tokens) -> Self {
+    pub fn from_tokens(tokens: &folio_theme::Tokens) -> Self {
         let colors = tokens.colors;
         Self {
             background: token_color(colors.bg),
@@ -112,7 +112,7 @@ impl PdfStyle {
     /// preferences. Values are relative to the default preferences so the
     /// default export keeps its existing layout.
     pub fn from_settings(
-        tokens: &sodamd_theme::Tokens,
+        tokens: &folio_theme::Tokens,
         font_size: f32,
         line_height: f32,
         content_width: f32,
@@ -172,7 +172,7 @@ impl PdfReport {
     }
 }
 
-fn token_color(color: sodamd_theme::Rgba8) -> Color {
+fn token_color(color: folio_theme::Rgba8) -> Color {
     rgb(
         f32::from(color.r) / 255.0,
         f32::from(color.g) / 255.0,
@@ -285,7 +285,7 @@ fn write_pdf_with_math_renderer(
         .into_iter()
         .map(|warning| format!("{warning:?}"))
         .collect();
-    sodamd_fs::atomic_write(destination, &bytes).map_err(|error| error.to_string())?;
+    folio_fs::atomic_write(destination, &bytes).map_err(|error| error.to_string())?;
     Ok(report)
 }
 
@@ -2004,7 +2004,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn destination(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("sodamd-pdf-{name}-{}.pdf", std::process::id()))
+        std::env::temp_dir().join(format!("folio-pdf-{name}-{}.pdf", std::process::id()))
     }
 
     fn export(markdown: &str, path: &Path) {
@@ -2087,7 +2087,7 @@ mod tests {
     #[test]
     fn relative_local_image_is_embedded_as_xobject() {
         let directory = std::env::temp_dir().join(format!(
-            "sodamd-pdf-image-{}-{}",
+            "folio-pdf-image-{}-{}",
             std::process::id(),
             line!()
         ));
@@ -2119,7 +2119,7 @@ mod tests {
         let tools = crate::tex::tools::discover("");
         assert!(tools.formula_ready(), "TeX Live not discovered: {tools:?}");
         let cache =
-            std::env::temp_dir().join(format!("sodamd-pdf-real-math-{}", std::process::id()));
+            std::env::temp_dir().join(format!("folio-pdf-real-math-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache);
         let config = crate::tex::service::TexExportConfig {
             enabled: true,
@@ -2255,8 +2255,8 @@ mod tests {
 
     #[test]
     fn style_from_tokens_uses_the_active_palette() {
-        let light = PdfStyle::from_tokens(&sodamd_theme::Tokens::light());
-        let dark = PdfStyle::from_tokens(&sodamd_theme::Tokens::dark());
+        let light = PdfStyle::from_tokens(&folio_theme::Tokens::light());
+        let dark = PdfStyle::from_tokens(&folio_theme::Tokens::dark());
         assert_ne!(
             format!("{:?}", light.background),
             format!("{:?}", dark.background)
@@ -2266,7 +2266,7 @@ mod tests {
 
     #[test]
     fn style_from_settings_scales_typography_and_margins() {
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         let defaults = PdfStyle::from_tokens(&tokens);
         let same = PdfStyle::from_settings(&tokens, 16.0, 1.75, 820.0);
         assert!((same.body_size - defaults.body_size).abs() < 0.001);
@@ -2288,7 +2288,7 @@ mod tests {
             .collect::<String>();
         let default_path = destination("typography-default");
         let large_path = destination("typography-large");
-        let tokens = sodamd_theme::Tokens::light();
+        let tokens = folio_theme::Tokens::light();
         write_pdf_with_style(
             &markdown,
             "typography",

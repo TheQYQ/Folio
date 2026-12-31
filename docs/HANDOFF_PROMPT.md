@@ -44,4 +44,4 @@
 - bash 的 `ls`/`grep`/`head`/`tail` 不在 PATH 上，要用 `/usr/bin/ls` 等绝对路径
 - 编辑文件用编辑工具，不要用 PowerShell 的 `Set-Content`（会写 BOM）
 - `git status` 可能因行尾把没改过的文件标成已修改（`core.autocrlf=true`，而文件被写成了 LF）：先看 `git diff`，为空就不是真改动
-- 本机能启动原生窗口（2026-12-26 实测），涉及界面的改动可以实机点验；启动时把 `SODAMD_CONFIG_DIR` 指向临时目录，免得改动真实的偏好设置
+- 本机能启动原生窗口（2026-12-26 实测），涉及界面的改动可以实机点验；启动时把 `FOLIO_CONFIG_DIR` 指向临时目录，免得改动真实的偏好设置
