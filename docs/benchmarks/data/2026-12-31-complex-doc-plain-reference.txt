@@ -1,0 +1,6 @@
+# Command: cargo test --release -p sodamd-app bench_plain_editing_frames -- --ignored --nocapture
+# Binary SHA-256: cf3ed3118af9f0001bfd837cce8507a32039ef73356ae3cdbe3a3d97d36ad08b
+# Exit code: 0
+plain_edit_frames (bytes=1000000, state=block): open=100.2 ms; typing median=57.07 ms p95=185.10 ms (ifps=17.5); scroll median=0.35 ms p95=37.58 ms (fps=2824.1)
+plain_edit_frames (bytes=5000000, state=block): open=456.9 ms; typing median=217.06 ms p95=449.83 ms (ifps=4.6); scroll median=1.47 ms p95=164.95 ms (fps=680.1)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 553 filtered out; finished in 5.46s

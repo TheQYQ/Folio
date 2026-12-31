@@ -5,6 +5,8 @@
 //! from the design tokens, and `view` draws the editable page.
 
 pub mod assets;
+#[cfg(test)]
+mod bench_complex;
 mod blocks;
 mod decorations;
 pub mod find;
